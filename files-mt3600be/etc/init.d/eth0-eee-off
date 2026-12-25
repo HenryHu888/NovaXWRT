@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+
+START=92
+
+start() {
+	if [ -d /sys/class/net/eth0 ] && command -v ethtool >/dev/null 2>&1; then
+		ethtool --set-eee eth0 eee off >/dev/null 2>&1 || true
+	fi
+}

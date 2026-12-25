@@ -1,0 +1,101 @@
+--- a/package/luci-app-fanctrl/Makefile
++++ b/package/luci-app-fanctrl/Makefile
+@@ -6,7 +6,7 @@ PKG_LICENSE:=GPL-2.0
+ PKG_MAINTAINER:=XIAOZHAOXSXH
+ LUCI_TITLE:=Fan Control for OpenWrt
+ LUCI_DESCRIPTION:=Safe PWM fan control with automatic thermal curve and manual override.
+-LUCI_DEPENDS:=+luci-base +rpcd +rpcd-mod-file +lua
++LUCI_DEPENDS:=+luci-base +luci-compat +luci-lua-runtime +rpcd +rpcd-mod-file +lua
+ LUCI_PKGARCH:=all
+ include $(TOPDIR)/feeds/luci/luci.mk
+-$(eval $(call BuildPackage,$(PKG_NAME)))
++# call BuildPackage - OpenWrt buildroot signature
+--- a/package/luci-app-fanctrl/root/usr/share/fanctrl/fanctrl-common.sh
++++ b/package/luci-app-fanctrl/root/usr/share/fanctrl/fanctrl-common.sh
+@@ -135,10 +135,10 @@ get_cooling_device() {
+ 	for dev in /sys/class/thermal/cooling_device*; do
+ 		[ -d "$dev" ] || continue
+ 		typ="$(read_first_line "$dev/type")"
+-		[ "$typ" = "pwm-fan" ] && [ -w "$dev/cur_state" ] && { printf '%s\n' "$dev"; return 0; }
+-	done
+-	for dev in /sys/class/thermal/cooling_device*; do
+-		[ -w "$dev/cur_state" ] && { printf '%s\n' "$dev"; return 0; }
++		case "$typ" in
++			pwm-fan|pwmfan|*fan*)
++				[ -w "$dev/cur_state" ] && { printf '%s\n' "$dev"; return 0; } ;;
++		esac
+ 	done
+ 	return 1
+ }
+@@ -255,26 +255,59 @@ write_pwm_percent() {
+ }
+ status_write() { local msg="$1"; ensure_run_dir; printf '%s\n' "$msg" > "$STATE_FILE"; }
+ 
++_zone_is_fan_only() {
++	local zone="$1" cdev typ has_fan=0 has_cpu=0
++	for cdev in "$zone"/cdev*; do
++		[ -d "$cdev" ] || continue
++		typ="$(read_first_line "$cdev/type" 2>/dev/null || true)"
++		case "$typ" in
++			*cpufreq*|*cpu*|*processor*) has_cpu=1 ;;
++			pwm-fan|pwmfan|*fan*) has_fan=1 ;;
++		esac
++	done
++	[ "$has_fan" -eq 1 ] && [ "$has_cpu" -eq 0 ]
++}
++
+ stop_thermal_governor() {
+-	local zone hwmon
++	local zone hwmon pol saved_file="$RUN_DIR/saved_policies"
++	ensure_run_dir
++	# Never disable kernel cpufreq thermal protection on CPU zones (e.g. MT7987A 117C throttle).
++	# Only switch thermal zones exclusively bound to fan cooling devices, or use hwmon pwm1_enable directly.
++	hwmon="$(get_hwmon_dir || true)"
++	if [ -n "$hwmon" ] && [ -w "$hwmon/pwm1_enable" ]; then
++		if [ ! -f "$RUN_DIR/saved_pwm1_enable" ] && [ -r "$hwmon/pwm1_enable" ]; then
++			read_first_line "$hwmon/pwm1_enable" > "$RUN_DIR/saved_pwm1_enable" 2>/dev/null || true
++		fi
++		printf '%s\n' "1" > "$hwmon/pwm1_enable" 2>/dev/null || true
++	fi
+ 	for zone in /sys/class/thermal/thermal_zone*; do
+ 		[ -d "$zone" ] || continue
+-		[ -w "$zone/policy" ] && printf '%s\n' "user_space" > "$zone/policy" 2>/dev/null || true
++		_zone_is_fan_only "$zone" || continue
++		if [ -w "$zone/policy" ]; then
++			pol="$(read_first_line "$zone/policy" 2>/dev/null || true)"
++			if [ -n "$pol" ] && [ "$pol" != "user_space" ]; then
++				grep -q "^${zone}=" "$saved_file" 2>/dev/null || printf '%s=%s\n' "$zone" "$pol" >> "$saved_file"
++			fi
++			printf '%s\n' "user_space" > "$zone/policy" 2>/dev/null || true
++		fi
+ 	done
+-	hwmon="$(get_hwmon_dir || true)"
+-	if [ -n "$hwmon" ] && [ -w "$hwmon/pwm1_enable" ]; then
+-		printf '%s\n' "1" > "$hwmon/pwm1_enable" 2>/dev/null || true
+-	fi
+ }
+ restore_thermal_governor() {
+-	local zone hwmon
+-	for zone in /sys/class/thermal/thermal_zone*; do
+-		[ -d "$zone" ] || continue
+-		[ -w "$zone/policy" ] && printf '%s\n' "step_wise" > "$zone/policy" 2>/dev/null || true
+-	done
++	local zone hwmon pol line saved_file="$RUN_DIR/saved_policies"
++	if [ -f "$saved_file" ]; then
++		while IFS='=' read -r zone pol; do
++			[ -n "$zone" ] && [ -n "$pol" ] && [ -w "$zone/policy" ] && \
++				printf '%s\n' "$pol" > "$zone/policy" 2>/dev/null || true
++		done < "$saved_file"
++		rm -f "$saved_file"
++	fi
+ 	hwmon="$(get_hwmon_dir || true)"
+ 	if [ -n "$hwmon" ] && [ -w "$hwmon/pwm1_enable" ]; then
+-		printf '%s\n' "2" > "$hwmon/pwm1_enable" 2>/dev/null || true
++		pol="2"
++		[ -r "$RUN_DIR/saved_pwm1_enable" ] && pol="$(read_first_line "$RUN_DIR/saved_pwm1_enable" 2>/dev/null || printf '2')"
++		is_uint "$pol" || pol="2"
++		printf '%s\n' "$pol" > "$hwmon/pwm1_enable" 2>/dev/null || true
++		rm -f "$RUN_DIR/saved_pwm1_enable"
+ 	fi
+ }
+ 

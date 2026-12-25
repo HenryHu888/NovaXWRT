@@ -1,0 +1,12 @@
+--- a/package/emortal/cpufreq/files/cpufreq.uci
++++ b/package/emortal/cpufreq/files/cpufreq.uci
+@@ -34,6 +34,9 @@ case "$DISTRIB_TARGET" in
+ 		# IPQ8064/5
+ 		echo "$CPU_POLICYS" | grep -q "1" && uci_write_config 1 performance 600000 1200000
+ 		;;
++	"mediatek/filogic")
++		uci_write_config 0 schedutil
++		;;
+ 	"mediatek/mt7622")
+ 		uci_write_config 0 ondemand 600000 1350000 10 50
+ 		;;

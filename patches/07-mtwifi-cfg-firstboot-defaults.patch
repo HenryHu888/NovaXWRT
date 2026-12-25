@@ -1,0 +1,26 @@
+--- a/package/mtk/applications/mtwifi-cfg-ucode/files/lib/wifi/mtwifi.uc
++++ b/package/mtk/applications/mtwifi-cfg-ucode/files/lib/wifi/mtwifi.uc
+@@ -54,11 +54,11 @@ let all_devnames = l1.list();
+  */
+ function get_band_defaults(band) {
+     if (band == "2g") {
+-        return { htmode: "EHT40", htbsscoex: 1, ssid: "ImmortalWrt-2.4G" };
++        return { channel: "auto", htmode: "EHT40", htbsscoex: 0, ssid: "ImmortalWrt-2.4G" };
+     } else if (band == "5g") {
+-        return { htmode: "EHT160", htbsscoex: 0, ssid: "ImmortalWrt-5G" };
++        return { channel: "149", htmode: "EHT80", htbsscoex: 0, ssid: "ImmortalWrt-5G" };
+     } else {
+-        return { htmode: "EHT160", htbsscoex: 0, ssid: "ImmortalWrt-6G" };
++        return { channel: "auto", htmode: "EHT160", htbsscoex: 0, ssid: "ImmortalWrt-6G" };
+     }
+ }
+ 
+@@ -106,7 +106,7 @@ for (let devname in all_devnames) {
+     set_section_options("wireless", devname, {
+         "type": "mtwifi",
+         "band": band,
+-        "channel": "auto",
++        "channel": defs.channel,
+         "txpower": 100,
+         "htmode": defs.htmode,
+         "country": "CN",

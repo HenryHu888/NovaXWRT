@@ -1,0 +1,62 @@
+--- a/package/mtk/applications/luci-app-eqos-mtk/root/usr/sbin/eqos
++++ b/package/mtk/applications/luci-app-eqos-mtk/root/usr/sbin/eqos
+@@ -16,8 +16,8 @@ HNAT_BIND_THRESHOLD=5
+ HNAT_RESTART_DELAY=3
+ 
+ QDMA_QUEUE_COUNT=64
+-QDMA_RATE_MAX=1000000
+-TOTAL_RATE_MAX=1000
++QDMA_RATE_MAX=2500000
++TOTAL_RATE_MAX=2500
+ UP_SCH=2
+ DL_SCH=3
+ UP_QID_BASE=1
+--- a/package/mtk/applications/luci-app-eqos-mtk/root/etc/init.d/eqos
++++ b/package/mtk/applications/luci-app-eqos-mtk/root/etc/init.d/eqos
+@@ -4,8 +4,8 @@
+ START=50
+ USE_PROCD=1
+ 
+-QDMA_RATE_MAX=1000000
+-TOTAL_RATE_MAX=1000
++QDMA_RATE_MAX=2500000
++TOTAL_RATE_MAX=2500
+ 
+ is_uinteger() {
+ 	case "$1" in
+--- a/package/mtk/applications/luci-app-eqos-mtk/htdocs/luci-static/resources/view/eqos.js
++++ b/package/mtk/applications/luci-app-eqos-mtk/htdocs/luci-static/resources/view/eqos.js
+@@ -106,13 +106,13 @@ return view.extend({
+ 
+ 		o = s.option(form.Value, 'download', '%s (Mbit/s)'.format(_('Download')),
+ 			_('Total download bandwidth.'));
+-		o.datatype = 'and(uinteger,min(1),max(1000))';
++		o.datatype = 'and(uinteger,min(1),max(2500))';
+ 		o.rmempty = false;
+ 		o.write = integerWrite;
+ 
+ 		o = s.option(form.Value, 'upload', '%s (Mbit/s)'.format(_('Upload')),
+ 			_('Total upload bandwidth.'));
+-		o.datatype = 'and(uinteger,min(1),max(1000))';
++		o.datatype = 'and(uinteger,min(1),max(2500))';
+ 		o.rmempty = false;
+ 		o.write = integerWrite;
+ 
+@@ -177,7 +177,7 @@ return view.extend({
+ 
+ 		o = s.taboption('general', form.Value, 'download', _('Download'),
+ 			_('Maximum rate in Mbit/s. Use 0 for no limit.'));
+-		o.datatype = 'and(ufloat,min(0),max(1000))';
++		o.datatype = 'and(ufloat,min(0),max(2500))';
+ 		o.rmempty = false;
+ 		o.cfgvalue = rateCfgvalue;
+ 		o.write = rateWrite;
+@@ -185,7 +185,7 @@ return view.extend({
+ 
+ 		o = s.taboption('general', form.Value, 'upload', _('Upload'),
+ 			_('Maximum rate in Mbit/s. Use 0 for no limit.'));
+-		o.datatype = 'and(ufloat,min(0),max(1000))';
++		o.datatype = 'and(ufloat,min(0),max(2500))';
+ 		o.rmempty = false;
+ 		o.cfgvalue = rateCfgvalue;
+ 		o.write = rateWrite;

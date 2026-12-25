@@ -1,0 +1,151 @@
+#!/bin/sh
+
+. /lib/functions.sh
+
+WAN_ZONE=""
+LAN_WAN_FWD=""
+
+find_wan_zone() {
+	local sec="$1" name
+	config_get name "$sec" name
+	[ "$name" = "wan" ] && WAN_ZONE="$sec"
+}
+
+find_lan_wan_fwd() {
+	local sec="$1" src dest
+	config_get src "$sec" src
+	config_get dest "$sec" dest
+	[ "$src" = "lan" ] && [ "$dest" = "wan" ] && LAN_WAN_FWD="$sec"
+}
+
+config_load firewall
+config_foreach find_wan_zone zone
+config_foreach find_lan_wan_fwd forwarding
+
+# Global SONiC FullCone gate (IPv4 only; fullcone6 stays disabled by default)
+uci -q set firewall.@defaults[0].fullcone='1'
+
+if [ -n "$WAN_ZONE" ]; then
+	uci -q batch <<-EOF
+		set firewall.${WAN_ZONE}.masq='1'
+		set firewall.${WAN_ZONE}.masq6='1'
+		set firewall.${WAN_ZONE}.mtu_fix='1'
+		set firewall.${WAN_ZONE}.fullcone='1'
+		set firewall.${WAN_ZONE}.fullcone6='0'
+		delete firewall.${WAN_ZONE}.fullcone_proto
+		add_list firewall.${WAN_ZONE}.fullcone_proto='udp'
+	EOF
+fi
+
+# Keep lan -> wan forwarding for hnat-detect, but restrict to IPv4 only
+if [ -n "$LAN_WAN_FWD" ]; then
+	uci -q set firewall.${LAN_WAN_FWD}.family='ipv4'
+else
+	uci -q batch <<-EOF
+		set firewall.fwd_lan_wan_v4=forwarding
+		set firewall.fwd_lan_wan_v4.src='lan'
+		set firewall.fwd_lan_wan_v4.dest='wan'
+		set firewall.fwd_lan_wan_v4.family='ipv4'
+	EOF
+fi
+
+# Dual fw4 native ipsets for IPv6 strict allowlist
+uci -q batch <<-EOF
+	set firewall.ipv6_allow_static=ipset
+	set firewall.ipv6_allow_static.name='ipv6_allow_static'
+	set firewall.ipv6_allow_static.family='ipv6'
+	set firewall.ipv6_allow_static.match='dest_net'
+
+	set firewall.ipv6_allow_dyn=ipset
+	set firewall.ipv6_allow_dyn.name='ipv6_allow_dyn'
+	set firewall.ipv6_allow_dyn.family='ipv6'
+	set firewall.ipv6_allow_dyn.match='dest_ip'
+	set firewall.ipv6_allow_dyn.timeout='7200'
+
+	# LAN port 53 transparent DNS hijack (unified under fw4)
+	set firewall.v6dns_hijack_53=redirect
+	set firewall.v6dns_hijack_53.name='Intercept-LAN-DNS-53'
+	set firewall.v6dns_hijack_53.src='lan'
+	set firewall.v6dns_hijack_53.proto='tcp udp'
+	set firewall.v6dns_hijack_53.src_dport='53'
+	set firewall.v6dns_hijack_53.dest_port='53'
+	set firewall.v6dns_hijack_53.target='DNAT'
+	set firewall.v6dns_hijack_53.enabled='1'
+
+	# Ordered LAN -> WAN rules:
+	# 1. Block outbound DoT (853)
+	set firewall.v6dns_block_853=rule
+	set firewall.v6dns_block_853.name='Block-LAN-WAN-DoT-853'
+	set firewall.v6dns_block_853.src='lan'
+	set firewall.v6dns_block_853.dest='wan'
+	set firewall.v6dns_block_853.proto='tcp udp'
+	set firewall.v6dns_block_853.dest_port='853'
+	set firewall.v6dns_block_853.target='REJECT'
+	set firewall.v6dns_block_853.enabled='1'
+
+	# 2. Allow ICMPv6 for PMTU discovery and diagnostics
+	set firewall.v6dns_allow_icmpv6=rule
+	set firewall.v6dns_allow_icmpv6.name='Allow-LAN-WAN-ICMPv6'
+	set firewall.v6dns_allow_icmpv6.src='lan'
+	set firewall.v6dns_allow_icmpv6.dest='wan'
+	set firewall.v6dns_allow_icmpv6.family='ipv6'
+	set firewall.v6dns_allow_icmpv6.proto='icmpv6'
+	set firewall.v6dns_allow_icmpv6.target='ACCEPT'
+
+	# 3. Allow LAN -> WAN IPv6 matching @ipv6_allow_static
+	set firewall.v6dns_allow_static=rule
+	set firewall.v6dns_allow_static.name='Allow-LAN-WAN-IPv6-Static'
+	set firewall.v6dns_allow_static.src='lan'
+	set firewall.v6dns_allow_static.dest='wan'
+	set firewall.v6dns_allow_static.family='ipv6'
+	set firewall.v6dns_allow_static.proto='all'
+	set firewall.v6dns_allow_static.ipset='ipv6_allow_static'
+	set firewall.v6dns_allow_static.target='ACCEPT'
+
+	# 4. Allow LAN -> WAN IPv6 matching @ipv6_allow_dyn
+	set firewall.v6dns_allow_dyn=rule
+	set firewall.v6dns_allow_dyn.name='Allow-LAN-WAN-IPv6-Dynamic'
+	set firewall.v6dns_allow_dyn.src='lan'
+	set firewall.v6dns_allow_dyn.dest='wan'
+	set firewall.v6dns_allow_dyn.family='ipv6'
+	set firewall.v6dns_allow_dyn.proto='all'
+	set firewall.v6dns_allow_dyn.ipset='ipv6_allow_dyn'
+	set firewall.v6dns_allow_dyn.target='ACCEPT'
+
+	# 5. Default-deny all other LAN -> WAN IPv6 (proto all is mandatory!)
+	set firewall.v6dns_reject_wan6=rule
+	set firewall.v6dns_reject_wan6.name='Reject-LAN-WAN-IPv6-Default'
+	set firewall.v6dns_reject_wan6.src='lan'
+	set firewall.v6dns_reject_wan6.dest='wan'
+	set firewall.v6dns_reject_wan6.family='ipv6'
+	set firewall.v6dns_reject_wan6.proto='all'
+	set firewall.v6dns_reject_wan6.target='REJECT'
+
+	# WireGuard zone + bidirectional LAN <-> WG forwarding for ULA mesh
+	set firewall.zone_wg=zone
+	set firewall.zone_wg.name='wg'
+	set firewall.zone_wg.input='ACCEPT'
+	set firewall.zone_wg.output='ACCEPT'
+	set firewall.zone_wg.forward='REJECT'
+	set firewall.zone_wg.mtu_fix='1'
+	delete firewall.zone_wg.network
+	add_list firewall.zone_wg.network='wg0'
+
+	set firewall.fwd_lan_wg=forwarding
+	set firewall.fwd_lan_wg.src='lan'
+	set firewall.fwd_lan_wg.dest='wg'
+
+	set firewall.fwd_wg_lan=forwarding
+	set firewall.fwd_wg_lan.src='wg'
+	set firewall.fwd_wg_lan.dest='lan'
+
+	# Firewall reload hook to re-populate @ipv6_allow_static after fw4 restart/reload
+	set firewall.v6dns_policy_reload=include
+	set firewall.v6dns_policy_reload.type='script'
+	set firewall.v6dns_policy_reload.path='/usr/share/v6dns-policy/firewall-reload.sh'
+	set firewall.v6dns_policy_reload.fw4_compatible='1'
+
+	commit firewall
+EOF
+
+exit 0

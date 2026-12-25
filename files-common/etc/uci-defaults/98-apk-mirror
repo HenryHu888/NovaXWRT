@@ -1,0 +1,15 @@
+#!/bin/sh
+
+# Switch apk/opkg feed mirror host to a fast domestic mirror while preserving
+# the original architecture paths and packages.adb repository layout.
+for f in /etc/apk/repositories.d/distfeeds.list /etc/opkg/distfeeds.conf; do
+	[ -f "$f" ] || continue
+	sed -i \
+		-e 's|https://downloads\.immortalwrt\.org|https://mirrors.ustc.edu.cn/immortalwrt|g' \
+		-e 's|http://downloads\.immortalwrt\.org|https://mirrors.ustc.edu.cn/immortalwrt|g' \
+		-e 's|https://downloads\.openwrt\.org|https://mirrors.ustc.edu.cn/openwrt|g' \
+		-e 's|http://downloads\.openwrt\.org|https://mirrors.ustc.edu.cn/openwrt|g' \
+		"$f"
+done
+
+exit 0

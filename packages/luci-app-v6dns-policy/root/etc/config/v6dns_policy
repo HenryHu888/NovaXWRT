@@ -1,0 +1,8 @@
+config global 'global'
+	option enabled '1'
+	option hijack_dns53 '1'
+	option block_dot853 '1'
+	option mosdns_port '5335'
+	option passwall_socks_port '1070'
+	option cache_size '16384'
+	option lazy_cache_ttl '86400'

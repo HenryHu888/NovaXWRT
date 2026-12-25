@@ -1,0 +1,252 @@
+#!/bin/sh
+
+set -u
+
+ACTION="${1:-apply}"
+RUNTIME_DIR="/var/etc/v6dns-policy"
+CONF_TARGET="/var/etc/mosdns-v6dns.yaml"
+CONF_BACKUP="/tmp/mosdns-v6dns.yaml.bak"
+STATE_FILE="/var/run/v6dns-policy.state"
+CACHE_DUMP="/tmp/mosdns_cache.dump"
+
+log_msg() {
+	logger -t v6dns-policy "$*"
+	echo "v6dns-policy: $*"
+}
+
+check_port_listening() {
+	local port="$1" hex_port
+	case "$port" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	hex_port="$(printf '%04X' "$port")"
+	if grep -qiE "^[[:space:]]*[0-9]+:[[:space:]]+[0-9A-F]+:${hex_port}[[:space:]]+[0-9A-F:]+[[:space:]]+0A" /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+		return 0
+	fi
+	return 1
+}
+
+ensure_geodata_dumped() {
+	mkdir -p /var/mosdns
+	if [ -s /usr/share/v2ray/geosite.dat ] && [ ! -s /var/mosdns/geosite_cn.txt ]; then
+		[ -x /usr/share/mosdns/mosdns.uc ] && /usr/share/mosdns/mosdns.uc v2dat_dump >/dev/null 2>&1 || true
+	fi
+	touch /var/mosdns/geosite_cn.txt /var/mosdns/geosite_geolocation-!cn.txt /var/mosdns/geoip_cn.txt
+}
+
+sync_nft_static_set() {
+	local list_file="$RUNTIME_DIR/static_ip6.list"
+	nft list set inet fw4 ipv6_allow_static >/dev/null 2>&1 || return 0
+	nft flush set inet fw4 ipv6_allow_static 2>/dev/null || true
+	[ -s "$list_file" ] || return 0
+
+	local line
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		nft add element inet fw4 ipv6_allow_static "{ $line }" 2>/dev/null || true
+	done < "$list_file"
+}
+
+sync_fw4_toggles() {
+	local enabled="$1" hijack53="$2" block853="$3"
+	local want_hijack="0" want_block="0" changed="0" cur
+
+	if [ "$enabled" = "1" ] && [ "$hijack53" = "1" ]; then
+		want_hijack="1"
+	fi
+	if [ "$enabled" = "1" ] && [ "$block853" = "1" ]; then
+		want_block="1"
+	fi
+
+	if uci -q get firewall.v6dns_hijack_53 >/dev/null 2>&1; then
+		cur="$(uci -q get firewall.v6dns_hijack_53.enabled || echo 1)"
+		if [ "$cur" != "$want_hijack" ]; then
+			uci -q set firewall.v6dns_hijack_53.enabled="$want_hijack"
+			changed="1"
+		fi
+	fi
+
+	if uci -q get firewall.v6dns_block_853 >/dev/null 2>&1; then
+		cur="$(uci -q get firewall.v6dns_block_853.enabled || echo 1)"
+		if [ "$cur" != "$want_block" ]; then
+			uci -q set firewall.v6dns_block_853.enabled="$want_block"
+			changed="1"
+		fi
+	fi
+
+	if [ "$changed" = "1" ]; then
+		uci -q commit firewall
+		/etc/init.d/firewall reload >/dev/null 2>&1 || true
+	fi
+}
+
+sync_dnsmasq_rebind() {
+	local port="$1"
+	local list_file="$RUNTIME_DIR/rebind_domains.list"
+	local changed="0"
+
+	if [ "$(uci -q get dhcp.@dnsmasq[0].dns_redirect || echo 0)" != "0" ]; then
+		uci -q set dhcp.@dnsmasq[0].dns_redirect='0'
+		changed="1"
+	fi
+	if [ "$(uci -q get dhcp.@dnsmasq[0].noresolv || echo 0)" != "1" ]; then
+		uci -q set dhcp.@dnsmasq[0].noresolv='1'
+		changed="1"
+	fi
+	if [ "$(uci -q get dhcp.@dnsmasq[0].cachesize || echo 0)" != "0" ]; then
+		uci -q set dhcp.@dnsmasq[0].cachesize='0'
+		changed="1"
+	fi
+	if [ "$(uci -q get dhcp.@dnsmasq[0].filter_aaaa || echo 0)" != "0" ]; then
+		uci -q set dhcp.@dnsmasq[0].filter_aaaa='0'
+		changed="1"
+	fi
+	if [ "$(uci -q get dhcp.@dnsmasq[0].rebind_protection || echo 1)" != "1" ]; then
+		uci -q set dhcp.@dnsmasq[0].rebind_protection='1'
+		changed="1"
+	fi
+
+	uci -q delete dhcp.@dnsmasq[0].min_cache_ttl 2>/dev/null || true
+	uci -q delete dhcp.@dnsmasq[0].use_stale_cache 2>/dev/null || true
+
+	local want_srv="127.0.0.1#${port}"
+	local cur_srv
+	cur_srv="$(uci -q get dhcp.@dnsmasq[0].server || true)"
+	if [ "$cur_srv" != "$want_srv" ]; then
+		uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+		uci -q add_list dhcp.@dnsmasq[0].server="$want_srv"
+		changed="1"
+	fi
+
+	local cur_rebind want_rebind=""
+	cur_rebind="$(uci -q get dhcp.@dnsmasq[0].rebind_domain || true)"
+	if [ -s "$list_file" ]; then
+		want_rebind="$(tr '\n' ' ' < "$list_file" | sed 's/[[:space:]]*$//')"
+	fi
+	if [ "$cur_rebind" != "$want_rebind" ]; then
+		uci -q delete dhcp.@dnsmasq[0].rebind_domain 2>/dev/null || true
+		if [ -s "$list_file" ]; then
+			local d
+			while IFS= read -r d; do
+				[ -n "$d" ] || continue
+				uci -q add_list dhcp.@dnsmasq[0].rebind_domain="$d"
+			done < "$list_file"
+		fi
+		changed="1"
+	fi
+
+	if [ "$changed" = "1" ]; then
+		uci -q commit dhcp
+		/etc/init.d/dnsmasq reload >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+	fi
+}
+
+do_reload_fw() {
+	sync_nft_static_set
+	log_msg "Reloaded static IPv6 firewall allowlist"
+}
+
+do_apply() {
+	local enabled hijack53 block853 mosdns_port pw_port pw_active="0"
+	enabled="$(uci -q get v6dns_policy.global.enabled || echo 1)"
+	hijack53="$(uci -q get v6dns_policy.global.hijack_dns53 || echo 1)"
+	block853="$(uci -q get v6dns_policy.global.block_dot853 || echo 1)"
+	mosdns_port="$(uci -q get v6dns_policy.global.mosdns_port || echo 5335)"
+	pw_port="$(uci -q get passwall.@global[0].node_socks_port || uci -q get v6dns_policy.global.passwall_socks_port || echo 1070)"
+
+	if [ "$enabled" != "1" ]; then
+		sync_fw4_toggles "0" "0" "0"
+		echo "disabled ($(date '+%Y-%m-%d %H:%M:%S'))" > "$STATE_FILE"
+		log_msg "Policy takeover disabled"
+		return 0
+	fi
+
+	ensure_geodata_dumped
+
+	if check_port_listening "$pw_port"; then
+		pw_active="1"
+	fi
+
+	local stage_dir="/tmp/v6dns-policy.stage.$$"
+	rm -rf "$stage_dir"
+	mkdir -p "$stage_dir"
+
+	if ! /usr/share/v6dns-policy/gen-config.uc "$stage_dir" "$pw_active" "$pw_port" >/dev/null; then
+		rm -rf "$stage_dir"
+		log_msg "ERROR: config generation failed, keeping previous config"
+		return 1
+	fi
+
+	if [ ! -s "$stage_dir/mosdns-v6dns.yaml" ] || ! grep -q "main_sequence" "$stage_dir/mosdns-v6dns.yaml"; then
+		rm -rf "$stage_dir"
+		log_msg "ERROR: generated MosDNS YAML failed sanity check"
+		return 1
+	fi
+
+	# Backup previous active config for rollback
+	[ -f "$CONF_TARGET" ] && cp -f "$CONF_TARGET" "$CONF_BACKUP"
+
+	mkdir -p "$RUNTIME_DIR/rules"
+	rm -f "$RUNTIME_DIR/rules"/*.txt 2>/dev/null || true
+	cp -f "$stage_dir/rules"/*.txt "$RUNTIME_DIR/rules/" 2>/dev/null || true
+	cp -f "$stage_dir/static_ip6.list" "$RUNTIME_DIR/static_ip6.list"
+	cp -f "$stage_dir/rebind_domains.list" "$RUNTIME_DIR/rebind_domains.list"
+	mv -f "$stage_dir/mosdns-v6dns.yaml" "$CONF_TARGET"
+	rm -rf "$stage_dir"
+
+	# Point mosdns UCI at our managed config without letting mosdns clobber dnsmasq/fw4
+	uci -q batch <<-EOF
+		set mosdns.config.enabled='1'
+		set mosdns.config.configfile='$CONF_TARGET'
+		set mosdns.config.redirect='0'
+		set mosdns.config.local_dns_redirect='0'
+		commit mosdns
+	EOF
+
+	rm -f "$CACHE_DUMP"
+	/etc/init.d/mosdns restart >/dev/null 2>&1 || true
+	sleep 1
+
+	if ! pidof mosdns >/dev/null 2>&1; then
+		log_msg "ERROR: mosdns failed to start with new config, rolling back"
+		if [ -f "$CONF_BACKUP" ]; then
+			cp -f "$CONF_BACKUP" "$CONF_TARGET"
+			/etc/init.d/mosdns restart >/dev/null 2>&1 || true
+		fi
+		echo "rollback ($(date '+%Y-%m-%d %H:%M:%S'))" > "$STATE_FILE"
+		return 1
+	fi
+
+	sync_dnsmasq_rebind "$mosdns_port"
+	sync_fw4_toggles "$enabled" "$hijack53" "$block853"
+	sync_nft_static_set
+
+	echo "ok ($(date '+%Y-%m-%d %H:%M:%S'), passwall_socks=${pw_active})" > "$STATE_FILE"
+	log_msg "Applied policy successfully (passwall_socks=${pw_active}, port=${pw_port})"
+	return 0
+}
+
+do_flush() {
+	rm -f "$CACHE_DUMP"
+	nft flush set inet fw4 ipv6_allow_dyn 2>/dev/null || true
+	/etc/init.d/mosdns restart >/dev/null 2>&1 || true
+	sync_nft_static_set
+	log_msg "Flushed DNS cache and dynamic IPv6 allowlist"
+	return 0
+}
+
+case "$ACTION" in
+	apply)
+		do_apply
+		;;
+	reload-fw)
+		do_reload_fw
+		;;
+	flush)
+		do_flush
+		;;
+	*)
+		echo "Usage: $0 {apply|reload-fw|flush}" >&2
+		exit 1
+		;;
+esac

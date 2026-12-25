@@ -1,0 +1,59 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "IPv6 & DNS Policy"
+msgstr ""
+
+msgid "Overview & Diagnostics"
+msgstr ""
+
+msgid "Forced DNS Records"
+msgstr ""
+
+msgid "Custom DNS Forwards"
+msgstr ""
+
+msgid "IPv6 Whitelist"
+msgstr ""
+
+msgid "Global Switches"
+msgstr ""
+
+msgid "Enable IPv6 & DNS policy takeover"
+msgstr ""
+
+msgid "Enable LAN port 53 DNS hijack"
+msgstr ""
+
+msgid "Block LAN outbound DoT (port 853)"
+msgstr ""
+
+msgid "Runtime Status"
+msgstr ""
+
+msgid "MosDNS v5 Engine"
+msgstr ""
+
+msgid "PassWall SOCKS5 Tunnel"
+msgstr ""
+
+msgid "Firewall IPv6 Allowlists"
+msgstr ""
+
+msgid "Static Allowlist (@ipv6_allow_static)"
+msgstr ""
+
+msgid "Dynamic Allowlist (@ipv6_allow_dyn)"
+msgstr ""
+
+msgid "Diagnostics & Tools"
+msgstr ""
+
+msgid "Flush DNS Cache & Dynamic Allowlist"
+msgstr ""
+
+msgid "Re-apply Policy Now"
+msgstr ""
+
+msgid "Run DNS Self-Test"
+msgstr ""

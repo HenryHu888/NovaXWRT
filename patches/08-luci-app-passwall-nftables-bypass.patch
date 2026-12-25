@@ -1,0 +1,29 @@
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/nftables.sh
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/nftables.sh
+@@ -1221,6 +1221,8 @@ add_firewall_rule() {
+ 	nft "add rule $NFTABLE_NAME PSW_MANGLE ip daddr @$NFTSET_LAN counter return"
+ 	nft "add rule $NFTABLE_NAME PSW_MANGLE ip daddr @$NFTSET_VPS counter return"
+ 	nft "add rule $NFTABLE_NAME PSW_MANGLE ct direction reply counter return"
++	nft "add rule $NFTABLE_NAME PSW_MANGLE ip daddr 10.0.0.0/24 counter return"
++	nft "add rule $NFTABLE_NAME PSW_MANGLE meta l4proto { tcp, udp } th dport { 53, 853 } counter return"
+ 
+ 	nft "add chain $NFTABLE_NAME PSW_OUTPUT_MANGLE"
+ 	nft "flush chain $NFTABLE_NAME PSW_OUTPUT_MANGLE"
+@@ -1242,6 +1244,8 @@ add_firewall_rule() {
+ 		nft "flush chain $NFTABLE_NAME PSW_NAT"
+ 		nft "add rule $NFTABLE_NAME PSW_NAT ip daddr @$NFTSET_LAN counter return"
+ 		nft "add rule $NFTABLE_NAME PSW_NAT ip daddr @$NFTSET_VPS counter return"
++		nft "add rule $NFTABLE_NAME PSW_NAT ip daddr 10.0.0.0/24 counter return"
++		nft "add rule $NFTABLE_NAME PSW_NAT meta l4proto { tcp, udp } th dport { 53, 853 } counter return"
+ 		nft "add rule $NFTABLE_NAME dstnat ip protocol tcp counter jump PSW_NAT"
+ 
+ 		nft "add chain $NFTABLE_NAME PSW_OUTPUT_NAT"
+@@ -1288,6 +1292,8 @@ add_firewall_rule() {
+ 	nft "add rule $NFTABLE_NAME PSW_MANGLE_V6 ip6 daddr @$NFTSET_LAN6 counter return"
+ 	nft "add rule $NFTABLE_NAME PSW_MANGLE_V6 ip6 daddr @$NFTSET_VPS6 counter return"
+ 	nft "add rule $NFTABLE_NAME PSW_MANGLE_V6 ct direction reply counter return"
++	nft "add rule $NFTABLE_NAME PSW_MANGLE_V6 ip6 daddr fd00::/8 counter return"
++	nft "add rule $NFTABLE_NAME PSW_MANGLE_V6 meta l4proto { tcp, udp } th dport { 53, 853 } counter return"
+ 
+ 	nft "add chain $NFTABLE_NAME PSW_OUTPUT_MANGLE_V6"
+ 	nft "flush chain $NFTABLE_NAME PSW_OUTPUT_MANGLE_V6"

@@ -1,0 +1,29 @@
+#!/bin/sh
+
+uci -q batch <<-EOF
+	set dhcp.@dnsmasq[0].dns_redirect='0'
+	set dhcp.@dnsmasq[0].noresolv='1'
+	set dhcp.@dnsmasq[0].cachesize='0'
+	set dhcp.@dnsmasq[0].filter_aaaa='0'
+	set dhcp.@dnsmasq[0].rebind_protection='1'
+	delete dhcp.@dnsmasq[0].min_cache_ttl
+	delete dhcp.@dnsmasq[0].use_stale_cache
+	delete dhcp.@dnsmasq[0].server
+	add_list dhcp.@dnsmasq[0].server='127.0.0.1#5335'
+	commit dhcp
+EOF
+
+if [ -f /etc/config/mosdns ]; then
+	uci -q batch <<-EOF
+		set mosdns.config.enabled='1'
+		set mosdns.config.configfile='/var/etc/mosdns-v6dns.yaml'
+		set mosdns.config.redirect='0'
+		set mosdns.config.local_dns_redirect='0'
+		set mosdns.config.log_file='/tmp/mosdns-v6dns.log'
+		set mosdns.config.dump_file='0'
+		set mosdns.config.stats_dump_file='0'
+		commit mosdns
+	EOF
+fi
+
+exit 0

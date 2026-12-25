@@ -1,0 +1,10 @@
+#!/bin/sh
+
+uci -q batch <<-EOF
+	set ucitrack.@v6dns_policy[-1]=v6dns_policy
+	set ucitrack.@v6dns_policy[-1].init='v6dns_policy'
+	commit ucitrack
+EOF
+
+/etc/init.d/v6dns_policy enable 2>/dev/null || true
+exit 0

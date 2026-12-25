@@ -1,0 +1,9 @@
+#!/bin/sh
+
+if [ -f /etc/config/upnpd ]; then
+	uci -q set upnpd.config.enabled='0'
+	uci -q commit upnpd
+	/etc/init.d/miniupnpd disable 2>/dev/null || true
+fi
+
+exit 0

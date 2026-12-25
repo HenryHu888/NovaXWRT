@@ -1,0 +1,24 @@
+#!/bin/sh
+
+uci -q batch <<-EOF
+	set system.@system[0].hostname='GL-MT3600BE'
+	set system.@system[0].zram_comp_algo='zstd'
+	commit system
+
+	set firewall.@defaults[0].flow_offloading='0'
+	set firewall.@defaults[0].flow_offloading_hw='0'
+	commit firewall
+EOF
+
+if [ -f /etc/config/turboacc ]; then
+	uci -q batch <<-EOF
+		set turboacc.config.fastpath='mediatek_hnat'
+		set turboacc.config.tcpcca='bbr'
+		commit turboacc
+	EOF
+fi
+
+/etc/init.d/eth0-eee-off enable 2>/dev/null || true
+/etc/init.d/fanctrl enable 2>/dev/null || true
+
+exit 0

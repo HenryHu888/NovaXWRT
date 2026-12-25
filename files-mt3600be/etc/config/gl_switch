@@ -1,0 +1,4 @@
+# Side physical toggle switch (GPIO 3, BTN_0 EV_SW)
+# Supported modes: none | wireguard | passwall | wifi
+config switch 'mode'
+	option action 'none'

@@ -1,0 +1,28 @@
+#!/bin/sh
+
+uci -q batch <<-EOF
+	set network.lan.ipaddr='10.0.0.1'
+	set network.lan.netmask='255.255.255.0'
+	set network.globals.ula_prefix='fd00:3600:be::/48'
+	set network.lan.ip6assign='64'
+	delete network.lan.ip6class
+	add_list network.lan.ip6class='local'
+	set network.wan6.sourcefilter='0'
+
+	set network.wg0=interface
+	set network.wg0.proto='wireguard'
+	set network.wg0.disabled='1'
+	set network.wg0.mtu='1412'
+	set network.wg0.listen_port='51820'
+	delete network.wg0.addresses
+	add_list network.wg0.addresses='fd00:3600:be:ff::1/64'
+	commit network
+
+	set dhcp.lan.ra='server'
+	set dhcp.lan.dhcpv6='server'
+	set dhcp.lan.ra_slaac='1'
+	set dhcp.lan.ra_default='1'
+	commit dhcp
+EOF
+
+exit 0

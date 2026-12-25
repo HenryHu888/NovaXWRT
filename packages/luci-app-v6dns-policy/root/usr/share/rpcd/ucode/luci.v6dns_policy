@@ -1,0 +1,204 @@
+'use strict';
+
+import { popen, stat, readfile } from 'fs';
+import { cursor } from 'uci';
+
+function run_cmd(cmd) {
+	let p = popen(cmd + ' 2>&1', 'r');
+	if (!p)
+		return { code: -1, out: '' };
+	let out = p.read('all') || '';
+	let code = p.close();
+	return { code, out: trim(out) };
+}
+
+function parse_nft_set(set_name) {
+	let res = run_cmd(`nft -j list set inet fw4 ${set_name} 2>/dev/null`);
+	if (res.code !== 0 || !res.out)
+		return { count: 0, entries: [] };
+
+	let parsed = null;
+	try {
+		parsed = json(res.out);
+	} catch (e) {
+		return { count: 0, entries: [] };
+	}
+
+	let entries = [];
+	for (let item in (parsed?.nftables || [])) {
+		let elems = item?.set?.elem;
+		if (!elems || type(elems) != 'array')
+			continue;
+		for (let el in elems) {
+			if (type(el) == 'string') {
+				push(entries, el);
+			} else if (type(el) == 'object') {
+				if (el.prefix) {
+					push(entries, `${el.prefix.addr}/${el.prefix.len}`);
+				} else if (el.elem) {
+					let v = el.elem.val;
+					let addr = (type(v) == 'object' && v.prefix)
+						? `${v.prefix.addr}/${v.prefix.len}`
+						: `${v}`;
+					if (el.elem.expires != null)
+						push(entries, `${addr} (TTL ${el.elem.expires}s)`);
+					else
+						push(entries, addr);
+				}
+			}
+		}
+	}
+
+	return {
+		count: length(entries),
+		entries: slice(entries, 0, 100)
+	};
+}
+
+function check_port_listening(port) {
+	let pnum = int(port);
+	if (pnum <= 0 || pnum > 65535)
+		return false;
+	let hex_port = sprintf('%04X', pnum);
+	for (let proc_path in [ '/proc/net/tcp', '/proc/net/tcp6' ]) {
+		let data = readfile(proc_path);
+		if (!data)
+			continue;
+		for (let line in split(data, '\n')) {
+			let cols = split(trim(line), /\s+/);
+			if (length(cols) < 4)
+				continue;
+			let local = cols[1] || '';
+			let state = cols[3] || '';
+			if (uc(state) == '0A' && index(uc(local), ':' + hex_port) >= 0)
+				return true;
+		}
+	}
+	return false;
+}
+
+function check_nft_hit(set_name, ip6) {
+	if (!ip6 || !match(ip6, /^[0-9a-fA-F:]+$/))
+		return false;
+	let r = run_cmd(`nft get element inet fw4 ${set_name} "{ ${ip6} }" >/dev/null 2>&1`);
+	return (r.code === 0);
+}
+
+const methods = {
+	status: {
+		call: function() {
+			let cur = cursor();
+			cur.load('v6dns_policy');
+			cur.load('passwall');
+
+			let enabled = cur.get('v6dns_policy', 'global', 'enabled') || '1';
+			let mosdns_port = cur.get('v6dns_policy', 'global', 'mosdns_port') || '5335';
+			let pw_port = cur.get('passwall', '@global[0]', 'node_socks_port') ||
+				cur.get('v6dns_policy', 'global', 'passwall_socks_port') || '1070';
+
+			let pid_res = run_cmd('pidof mosdns');
+			let mosdns_running = (pid_res.code === 0 && length(pid_res.out) > 0);
+			let mosdns_listening = check_port_listening(mosdns_port);
+			let passwall_socks_active = check_port_listening(pw_port);
+
+			let static_set = parse_nft_set('ipv6_allow_static');
+			let dyn_set = parse_nft_set('ipv6_allow_dyn');
+
+			let last_apply = readfile('/var/run/v6dns-policy.state') || '';
+
+			return {
+				enabled: enabled === '1',
+				mosdns_running: mosdns_running,
+				mosdns_pid: pid_res.out || '',
+				mosdns_port: mosdns_port,
+				mosdns_listening: mosdns_listening,
+				passwall_socks_port: pw_port,
+				passwall_socks_active: passwall_socks_active,
+				static_set: static_set,
+				dyn_set: dyn_set,
+				last_apply: trim(last_apply)
+			};
+		}
+	},
+
+	flush: {
+		call: function() {
+			let r = run_cmd('/usr/sbin/v6dns-policy-apply flush');
+			return {
+				ok: (r.code === 0),
+				output: r.out
+			};
+		}
+	},
+
+	apply: {
+		call: function() {
+			let r = run_cmd('/usr/sbin/v6dns-policy-apply apply');
+			return {
+				ok: (r.code === 0),
+				output: r.out
+			};
+		}
+	},
+
+	dig_test: {
+		args: { domain: 'service.example.internal' },
+		call: function(req) {
+			let domain = trim(req.args?.domain || '');
+			if (!length(domain) || length(domain) > 253 || !match(domain, /^[A-Za-z0-9._-]+$/)) {
+				return {
+					ok: false,
+					error: 'Invalid domain format'
+				};
+			}
+
+			let cur = cursor();
+			cur.load('v6dns_policy');
+			let mosdns_port = cur.get('v6dns_policy', 'global', 'mosdns_port') || '5335';
+			if (!match(mosdns_port, /^[0-9]+$/))
+				mosdns_port = '5335';
+
+			let query = function(port, qtype) {
+				let r = run_cmd(`dig +short +time=2 +tries=1 @127.0.0.1 -p ${port} ${domain} ${qtype}`);
+				if (r.code !== 0 || !length(r.out))
+					return [];
+				let lines = [];
+				for (let l in split(r.out, '\n')) {
+					let t = trim(l);
+					if (length(t) && substr(t, 0, 1) != ';')
+						push(lines, t);
+				}
+				return lines;
+			};
+
+			let p53_a = query('53', 'A');
+			let p53_aaaa = query('53', 'AAAA');
+			let p5335_a = query(mosdns_port, 'A');
+			let p5335_aaaa = query(mosdns_port, 'AAAA');
+
+			let ip6_seen = {};
+			let fw_hits = [];
+			for (let addr in [ ...p53_aaaa, ...p5335_aaaa ]) {
+				if (!match(addr, /^[0-9a-fA-F:]+$/) || ip6_seen[addr])
+					continue;
+				ip6_seen[addr] = true;
+				push(fw_hits, {
+					ip6: addr,
+					in_static: check_nft_hit('ipv6_allow_static', addr),
+					in_dyn: check_nft_hit('ipv6_allow_dyn', addr)
+				});
+			}
+
+			return {
+				ok: true,
+				domain: domain,
+				mosdns_port: mosdns_port,
+				port53: { A: p53_a, AAAA: p53_aaaa },
+				port5335: { A: p5335_a, AAAA: p5335_aaaa },
+				fw_hits: fw_hits
+			};
+		}
+	}
+};
+
+return { 'luci.v6dns_policy': methods };

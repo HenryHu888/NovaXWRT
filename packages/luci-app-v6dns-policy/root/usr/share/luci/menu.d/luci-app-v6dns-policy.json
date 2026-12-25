@@ -1,0 +1,45 @@
+{
+	"admin/network/v6dns_policy": {
+		"title": "IPv6 & DNS Policy",
+		"order": 65,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-v6dns-policy" ],
+			"uci": { "v6dns_policy": true }
+		}
+	},
+	"admin/network/v6dns_policy/status": {
+		"title": "Overview & Diagnostics",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "v6dns_policy/status"
+		}
+	},
+	"admin/network/v6dns_policy/overrides": {
+		"title": "Forced DNS Records",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "v6dns_policy/overrides"
+		}
+	},
+	"admin/network/v6dns_policy/forwards": {
+		"title": "Custom DNS Forwards",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "v6dns_policy/forwards"
+		}
+	},
+	"admin/network/v6dns_policy/whitelist": {
+		"title": "IPv6 Whitelist",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "v6dns_policy/whitelist"
+		}
+	}
+}

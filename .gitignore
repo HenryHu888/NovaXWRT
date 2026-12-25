@@ -1,0 +1,23 @@
+# Build outputs and firmware binaries (never commit large binaries)
+output/
+*.bin
+*.img
+*.img.gz
+*.qcow2
+*.vmdk
+*.vdi
+*.itb
+*.ipk
+*.apk
+
+# Local private environment overrides
+.env
+.env.local
+
+# Local temporary and OS files
+.DS_Store
+*.swp
+*.swo
+*~
+tmp/
+.tmp/

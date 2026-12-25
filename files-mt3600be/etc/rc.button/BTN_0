@@ -1,0 +1,59 @@
+#!/bin/sh
+
+# Idempotent position-based handler for GL-MT3600BE side toggle switch (GPIO 3 EV_SW).
+# ACTION=pressed  -> desired state ON
+# ACTION=released -> desired state OFF
+# Checking current UCI state before applying avoids unintended toggles on boot.
+
+MODE="$(uci -q get gl_switch.mode.action || echo none)"
+[ "$MODE" = "none" ] && exit 0
+
+case "$ACTION" in
+	pressed)  DESIRED="1" ;;
+	released) DESIRED="0" ;;
+	*) exit 0 ;;
+esac
+
+logger -t gl_switch "BTN_0 action=$ACTION mode=$MODE desired=$DESIRED"
+
+case "$MODE" in
+	wireguard)
+		CUR_DISABLED="$(uci -q get network.wg0.disabled || echo 1)"
+		WANT_DISABLED="$([ "$DESIRED" = "1" ] && echo 0 || echo 1)"
+		if [ "$CUR_DISABLED" != "$WANT_DISABLED" ]; then
+			uci -q set network.wg0.disabled="$WANT_DISABLED"
+			uci -q commit network
+			if [ "$WANT_DISABLED" = "0" ]; then
+				ifup wg0 >/dev/null 2>&1 || true
+			else
+				ifdown wg0 >/dev/null 2>&1 || true
+			fi
+		fi
+		;;
+	passwall)
+		[ -f /etc/config/passwall ] || exit 0
+		CUR_EN="$(uci -q get passwall.@global[0].enabled || echo 0)"
+		if [ "$CUR_EN" != "$DESIRED" ]; then
+			uci -q set passwall.@global[0].enabled="$DESIRED"
+			uci -q commit passwall
+			/etc/init.d/passwall restart >/dev/null 2>&1 || true
+		fi
+		;;
+	wifi)
+		WANT_DISABLED="$([ "$DESIRED" = "1" ] && echo 0 || echo 1)"
+		CHANGED=0
+		for sec in $(uci -q show wireless | awk -F'[.=]' '$3 == "wifi-device" {print $2}'); do
+			CUR_DIS="$(uci -q get wireless."$sec".disabled || echo 0)"
+			if [ "$CUR_DIS" != "$WANT_DISABLED" ]; then
+				uci -q set wireless."$sec".disabled="$WANT_DISABLED"
+				CHANGED=1
+			fi
+		done
+		if [ "$CHANGED" = "1" ]; then
+			uci -q commit wireless
+			wifi reload >/dev/null 2>&1 || true
+		fi
+		;;
+esac
+
+exit 0

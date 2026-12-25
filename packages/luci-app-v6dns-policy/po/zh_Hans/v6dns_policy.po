@@ -1,0 +1,226 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+
+msgid "IPv6 & DNS Policy"
+msgstr "IPv6 与 DNS 策略"
+
+msgid "Overview & Diagnostics"
+msgstr "全局开关与状态自测"
+
+msgid "Forced DNS Records"
+msgstr "强制 DNS 记录"
+
+msgid "Custom DNS Forwards"
+msgstr "自定义 DNS 转发"
+
+msgid "IPv6 Whitelist"
+msgstr "IPv6 访问与解析白名单"
+
+msgid "Zero-leak MosDNS v5 pipeline, forced A/AAAA overrides, custom DNS forwarding, and strict nftables IPv6 allowlist management."
+msgstr "零泄露 MosDNS v5 解析流水线、强制 A/AAAA 覆盖、自定义 DNS 转发与严格 nftables IPv6 白名单管控。"
+
+msgid "Global Switches"
+msgstr "全局开关"
+
+msgid "Enable IPv6 & DNS policy takeover"
+msgstr "启用 IPv6 与 DNS 策略接管"
+
+msgid "Manage MosDNS v5 pipeline, dnsmasq forwarding, and nftables IPv6 allowlists automatically."
+msgstr "自动接管 MosDNS v5 流水线、dnsmasq 转发与 firewall4 IPv6 白名单集合。"
+
+msgid "Enable LAN port 53 DNS hijack"
+msgstr "启用局域网 53 端口 DNS 防绕过劫持"
+
+msgid "Redirect LAN TCP/UDP port 53 traffic to local dnsmasq via firewall4 to prevent DNS bypass."
+msgstr "通过 firewall4 将局域网 TCP/UDP 53 端口 DNS 请求透明重定向至本地 dnsmasq，防止终端私设 DNS 绕过。"
+
+msgid "Block LAN outbound DoT (port 853)"
+msgstr "阻断局域网 853 私自 DoT"
+
+msgid "Reject LAN TCP/UDP port 853 traffic toward WAN so clients cannot bypass local DNS policy via external DoT."
+msgstr "拒绝局域网发往 WAN 的 TCP/UDP 853 端口流量，防止终端通过外部 DoT 绕过本地 DNS 策略。"
+
+msgid "Runtime Status"
+msgstr "实时运行状态"
+
+msgid "MosDNS v5 Engine"
+msgstr "MosDNS v5 引擎"
+
+msgid "Running (127.0.0.1:%s)"
+msgstr "运行中 (127.0.0.1:%s)"
+
+msgid "Stopped"
+msgstr "未运行"
+
+msgid "PassWall SOCKS5 Tunnel"
+msgstr "PassWall SOCKS5 代理隧道"
+
+msgid "Connected (127.0.0.1:%s)"
+msgstr "已就绪 (127.0.0.1:%s)"
+
+msgid "Offline (Overseas SERVFAIL)"
+msgstr "未启动（境外快速返回 SERVFAIL 防泄露）"
+
+msgid "Firewall IPv6 Allowlists"
+msgstr "防火墙 IPv6 放行集合"
+
+msgid "@ipv6_allow_static: %d | @ipv6_allow_dyn: %d"
+msgstr "静态集合 @ipv6_allow_static：%d 条 | 动态集合 @ipv6_allow_dyn：%d 条"
+
+msgid "Last apply: %s"
+msgstr "最近应用：%s"
+
+msgid "Static Allowlist (@ipv6_allow_static)"
+msgstr "静态放行集合 (@ipv6_allow_static)"
+
+msgid "Dynamic Allowlist (@ipv6_allow_dyn)"
+msgstr "动态解析放行集合 (@ipv6_allow_dyn)"
+
+msgid "%d entries"
+msgstr "%d 条"
+
+msgid "Empty"
+msgstr "暂无条目"
+
+msgid "Diagnostics & Tools"
+msgstr "操作与诊断工具"
+
+msgid "Flush DNS Cache & Dynamic Allowlist"
+msgstr "清空 DNS 缓存与动态放行表"
+
+msgid "Re-apply Policy Now"
+msgstr "立即重新应用策略"
+
+msgid "Run DNS Self-Test"
+msgstr "域名解析自测"
+
+msgid "DNS cache and dynamic IPv6 allowlist flushed."
+msgstr "已清空 DNS 缓存与动态 IPv6 放行表。"
+
+msgid "Policy applied and services reloaded."
+msgstr "策略已原子应用并完成服务重载。"
+
+msgid "Please enter a domain name to test."
+msgstr "请输入需要自测的域名。"
+
+msgid "Querying..."
+msgstr "正在查询..."
+
+msgid "Define custom static A or AAAA record overrides. Each rule is isolated by query type (qtype 1 / qtype 28) so normal records of the other address family are preserved unless explicitly blocked."
+msgstr "自定义强制 A 或 AAAA 静态解析记录。每条规则严格按查询类型（qtype 1 / qtype 28）隔离，未勾选屏蔽另一协议时不会误吞另一协议栈的正常解析。"
+
+msgid "Forced A / AAAA Override Rules"
+msgstr "强制 A / AAAA 覆盖规则表"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "Match Type"
+msgstr "匹配方式"
+
+msgid "Exact domain (full)"
+msgstr "精确域名 (full)"
+
+msgid "Domain suffix (domain)"
+msgstr "泛域名后缀 (domain)"
+
+msgid "Keyword (keyword)"
+msgstr "关键字 (keyword)"
+
+msgid "Domain"
+msgstr "域名"
+
+msgid "Record Type"
+msgstr "记录类型"
+
+msgid "Target IP Address"
+msgstr "目标 IP 地址"
+
+msgid "Must be a valid IPv6 address (e.g. 2001:db8::1)"
+msgstr "请输入合法的 IPv6 地址（例如 2001:db8::1）"
+
+msgid "Must be a valid IPv4 address (e.g. 192.0.2.10)"
+msgstr "请输入合法的 IPv4 地址（例如 192.0.2.10）"
+
+msgid "Block Other Family"
+msgstr "屏蔽另一协议记录"
+
+msgid "When checked, returns RCODE 0 empty answer for the opposite record type (e.g. blocks A when forcing AAAA so clients use IPv6 100%)."
+msgstr "勾选后，对同域名的另一协议栈查询返回 RCODE 0 空记录（如配置强制 AAAA 时屏蔽 A 记录，强制终端 100% 走指定 IPv6）。"
+
+msgid "Sync to Firewall IPv6 Allowlist"
+msgstr "自动同步放行防火墙 IPv6 白名单"
+
+msgid "Automatically add this IPv6 /128 address to @ipv6_allow_static (effective for AAAA records)."
+msgstr "自动将该 IPv6 /128 地址写入防火墙静态集合 @ipv6_allow_static（仅对 AAAA 记录生效）。"
+
+msgid "Remark"
+msgstr "备注"
+
+msgid "Optional note"
+msgstr "可选备注"
+
+msgid "Route specific domains to a custom upstream DNS server, direct domestic DoH, or PassWall SOCKS5 proxy DNS."
+msgstr "为指定域名配置自定义上游 DNS 服务器、强制国内直连 DoH 或强制走 PassWall 代理解析。"
+
+msgid "Custom Forwarding Rules"
+msgstr "自定义 DNS 转发规则表"
+
+msgid "Domain Rule"
+msgstr "域名规则"
+
+msgid "Forward Target"
+msgstr "转发目标类型"
+
+msgid "Custom Upstream DNS"
+msgstr "自定义上游 DNS 地址"
+
+msgid "Force Direct Domestic DoH"
+msgstr "强制国内直连 DoH"
+
+msgid "Force PassWall Proxy DNS"
+msgstr "强制走 PassWall 代理解析"
+
+msgid "Custom Upstream Address"
+msgstr "自定义上游地址"
+
+msgid "Examples: 10.0.0.53:53, [fd00:3600:be::1]:53, https://223.5.5.5/dns-query"
+msgstr "示例：10.0.0.53:53、[fd00:3600:be::1]:53、https://223.5.5.5/dns-query"
+
+msgid "Allow IPv6 (AAAA)"
+msgstr "允许解析并放行 IPv6 (AAAA)"
+
+msgid "Permit AAAA resolution for matched domains and dynamically add resolved IPv6 /128 addresses to @ipv6_allow_dyn."
+msgstr "放行命中域名的 AAAA 解析，并将解析出的 IPv6 /128 自动写入防火墙动态集合 @ipv6_allow_dyn。"
+
+msgid "Allow Private IP (Rebind Exempt)"
+msgstr "允许返回私网地址"
+
+msgid "Automatically sync domain to dnsmasq rebind_domain so private/WireGuard internal addresses are accepted."
+msgstr "自动同步写入 dnsmasq rebind_domain，方便 WireGuard 等异地内网域名正常返回私网 IP。"
+
+msgid "IPv6 Access & Resolution Whitelist"
+msgstr "IPv6 访问与解析白名单"
+
+msgid "By default, all non-whitelisted AAAA queries are answered with RCODE 0 empty replies and outbound LAN->WAN IPv6 is rejected. Add allowed domains or static destination IPv6/CIDR prefixes below."
+msgstr "默认拦截所有非白名单域名的 AAAA 查询（返回 RCODE 0 空应答）并拒绝局域网主动访问公网 IPv6。请在下方按需添加白名单域名或静态放行目标 IPv6 网段。"
+
+msgid "Table A — Whitelisted IPv6 Domains"
+msgstr "表 A — 白名单域名"
+
+msgid "Force IPv6 (Block A Record)"
+msgstr "强制走 IPv6（屏蔽其 A 记录）"
+
+msgid "Default unchecked. When enabled, A queries return RCODE 0 empty answer so ULA LAN clients always prefer IPv6 instead of falling back to IPv4 per RFC 6724."
+msgstr "默认不勾选。勾选后对该域名的 A 查询返回 RCODE 0 空应答，解决内网纯 ULA 终端按 RFC 6724 默认优先走 IPv4 的问题。"
+
+msgid "Table B — Static Allowed Destination IPv6 / CIDR"
+msgstr "表 B — 静态放行目标 IPv6 / CIDR 网段"
+
+msgid "Destination IPv6 or CIDR"
+msgstr "目标 IPv6 或 CIDR"
+
+msgid "Directly populated into firewall4 set @ipv6_allow_static (e.g. 2001:db8::/32 or 2001:db8::1)."
+msgstr "直接写入防火墙静态集合 @ipv6_allow_static（例如 2001:db8::/32 或 2001:db8::1）。"

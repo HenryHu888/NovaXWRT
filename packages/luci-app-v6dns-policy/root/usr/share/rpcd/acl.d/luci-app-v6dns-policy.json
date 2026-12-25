@@ -1,0 +1,17 @@
+{
+	"luci-app-v6dns-policy": {
+		"description": "Grant access to IPv6 & DNS Policy manager",
+		"read": {
+			"ubus": {
+				"luci.v6dns_policy": [ "status", "dig_test" ]
+			},
+			"uci": [ "v6dns_policy" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.v6dns_policy": [ "flush", "apply" ]
+			},
+			"uci": [ "v6dns_policy" ]
+		}
+	}
+}
