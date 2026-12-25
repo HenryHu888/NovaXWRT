@@ -1,0 +1,2 @@
+config onboarding 'config'
+	option completed '0'

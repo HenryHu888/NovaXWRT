@@ -1,0 +1,17 @@
+{
+	"luci-app-onboarding": {
+		"description": "Grant access to NovaXWRT Quick Setup Wizard",
+		"read": {
+			"ubus": {
+				"luci.onboarding": [ "check", "get_state", "scan_wifi" ]
+			},
+			"uci": [ "onboarding" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.onboarding": [ "skip", "apply" ]
+			},
+			"uci": [ "onboarding" ]
+		}
+	}
+}

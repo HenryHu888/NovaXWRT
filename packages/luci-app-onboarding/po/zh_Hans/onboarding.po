@@ -1,0 +1,226 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+
+msgid "Quick Setup Wizard"
+msgstr "开箱配网向导"
+
+msgid "Welcome to NovaXWRT"
+msgstr "欢迎使用 NovaXWRT"
+
+msgid "Performance, hardware offload, NAT66, UDP FullCone, and zero-leak DNS are pre-configured out of the box."
+msgstr "满血性能、硬件加速、NAT66、UDP FullCone 与 MosDNS 防泄露缓存出厂已全部就绪，按需填写即可开始使用。"
+
+msgid "Skip Wizard (Use Default Config)"
+msgstr "跳过向导（直接使用默认配置）"
+
+msgid "CPU 2.0GHz Full Speed"
+msgstr "CPU 2.0GHz 满血"
+
+msgid "Wi-Fi 7 160MHz + 40MHz"
+msgstr "Wi-Fi 7 160MHz + 40MHz"
+
+msgid "HNAT & Hardware NAT66"
+msgstr "硬件 NAT & NAT66"
+
+msgid "UDP FullCone"
+msgstr "UDP FullCone"
+
+msgid "MosDNS Zero-Leak"
+msgstr "MosDNS 防泄露"
+
+msgid "Silent Fan Curve"
+msgstr "静音智能温控"
+
+msgid "Wi-Fi 7 Ready"
+msgstr "Wi-Fi 7 就绪"
+
+msgid "NAT66 & UDP FullCone"
+msgstr "NAT66 & UDP FullCone"
+
+msgid "TCP BBR"
+msgstr "TCP BBR 加速"
+
+msgid "x86_64 EFI + QCOW2"
+msgstr "x86_64 EFI + QCOW2"
+
+msgid "Flow Offloading & BBR"
+msgstr "软件流量卸载 & BBR"
+
+msgid "Internet Connection"
+msgstr "上网方式"
+
+msgid "WAN Connected"
+msgstr "WAN 已插线"
+
+msgid "WAN Unplugged"
+msgstr "WAN 未插线"
+
+msgid "Dynamic IP (DHCP)"
+msgstr "动态 IP (DHCP)"
+
+msgid "Broadband (PPPoE)"
+msgstr "宽带拨号 (PPPoE)"
+
+msgid "Static IP"
+msgstr "静态 IP"
+
+msgid "Wireless Repeater (WISP)"
+msgstr "无线中继 (WISP)"
+
+msgid "Side Router Mode"
+msgstr "旁路由模式"
+
+msgid "No configuration needed when connected behind an ISP modem/router with DHCP. Just plug in the WAN cable and go."
+msgstr "上级光猫已拨号或接上级路由时无需填写任何参数，插线即通。"
+
+msgid "ISP broadband account"
+msgstr "请输入运营商宽带账号"
+
+msgid "ISP broadband password"
+msgstr "请输入运营商宽带密码"
+
+msgid "Broadband Account"
+msgstr "宽带账号"
+
+msgid "Broadband Password"
+msgstr "宽带密码"
+
+msgid "IPv4 Address"
+msgstr "IPv4 地址"
+
+msgid "Subnet Mask"
+msgstr "子网掩码"
+
+msgid "Default Gateway"
+msgstr "默认网关"
+
+msgid "Scan Nearby Wi-Fi"
+msgstr "扫描附近 Wi-Fi"
+
+msgid "Scanning nearby Wi-Fi networks..."
+msgstr "正在扫描附近无线热点..."
+
+msgid "No nearby networks found. You can enter the SSID manually."
+msgstr "未扫描到附近热点，可手动输入上级 Wi-Fi 名称。"
+
+msgid "Found %d networks. Click one to select:"
+msgstr "共发现 %d 个无线热点，点击选择："
+
+msgid "Scan failed. Please enter the upstream SSID manually."
+msgstr "扫描失败，请手动输入上级 Wi-Fi 名称。"
+
+msgid "Encrypted"
+msgstr "加密"
+
+msgid "Open"
+msgstr "开放"
+
+msgid "Select from scan results or type SSID"
+msgstr "从扫描结果选择或手动输入名称"
+
+msgid "Leave blank if upstream Wi-Fi is open"
+msgstr "若上级热点无密码请留空"
+
+msgid "Upstream Wi-Fi Name (SSID)"
+msgstr "上级 Wi-Fi 名称"
+
+msgid "Upstream Wi-Fi Password"
+msgstr "上级 Wi-Fi 密码"
+
+msgid "Assign an unused IP in your main router subnet. LAN DHCP/RA on NovaXWRT will be disabled automatically to avoid conflicts."
+msgstr "请填写与主路由同网段的空闲 IP 及主路由网关，保存后将自动关闭本机 LAN DHCP/RA 避免冲突。"
+
+msgid "NovaXWRT LAN IP"
+msgstr "本机同网段 IP"
+
+msgid "Main Router Gateway IP"
+msgstr "主路由网关 IP"
+
+msgid "Wi-Fi 7 Wireless"
+msgstr "Wi-Fi 7 无线设置"
+
+msgid "Smart Dual-Band (Single SSID NovaXWRT)"
+msgstr "双频合一（使用统一名称 NovaXWRT）"
+
+msgid "Unified Wi-Fi Name (2.4G + 5G)"
+msgstr "统一 Wi-Fi 名称（2.4G + 5G）"
+
+msgid "5GHz Wi-Fi Name (160MHz)"
+msgstr "5GHz 无线名称（160MHz 满血）"
+
+msgid "2.4GHz Wi-Fi Name (40MHz)"
+msgstr "2.4GHz 无线名称（40MHz 满血）"
+
+msgid "Wi-Fi Password"
+msgstr "Wi-Fi 密码"
+
+msgid "Leave blank to keep current Wi-Fi password, or enter ≥8 chars to change"
+msgstr "留空保持当前密码不变；输入 ≥8 位将更新为 WPA2/WPA3 混合加密"
+
+msgid "Leave blank for open Wi-Fi, or enter ≥8 chars for WPA2/WPA3"
+msgstr "留空保持无密码开放热点；填写 ≥8 位自动启用 WPA2/WPA3 混合加密"
+
+msgid "Admin Password"
+msgstr "后台管理密码"
+
+msgid "Use same password as Wi-Fi"
+msgstr "后台管理密码与 Wi-Fi 密码相同"
+
+msgid "Leave blank to keep current router password"
+msgstr "留空保持原密码不变"
+
+msgid "Router Admin Password (root)"
+msgstr "后台管理密码（root）"
+
+msgid "Admin password will automatically match the Wi-Fi password entered above (if left blank, router password stays unchanged)."
+msgstr "保存时将自动使用上方填写的 Wi-Fi 密码作为后台登录密码（若 Wi-Fi 密码留空则保持原密码不变）。"
+
+msgid "Show"
+msgstr "显示"
+
+msgid "Hide"
+msgstr "隐藏"
+
+msgid "Please enter both your broadband account and password."
+msgstr "请填写完整的宽带账号和密码。"
+
+msgid "Please enter a valid static IPv4 address and gateway."
+msgstr "请填写有效的静态 IPv4 地址和默认网关。"
+
+msgid "Please select or enter an upstream Wi-Fi network name."
+msgstr "请选择或填写上级 Wi-Fi 名称。"
+
+msgid "Please enter both the side-router IP and main router gateway IP."
+msgstr "请填写完整的本机同网段 IP 和主路由网关 IP。"
+
+msgid "Wi-Fi password must be at least 8 characters."
+msgstr "Wi-Fi 密码长度至少为 8 位。"
+
+msgid "Saving & Applying..."
+msgstr "正在保存并应用..."
+
+msgid "Failed to save settings."
+msgstr "保存配置失败。"
+
+msgid "Save & Launch NovaXWRT"
+msgstr "一键保存并开启 NovaXWRT"
+
+msgid "NovaXWRT is Ready"
+msgstr "NovaXWRT 已就绪"
+
+msgid "Configuration saved! Wi-Fi is restarting — please reconnect to your new Wi-Fi network, then open %s."
+msgstr "配置已保存！无线正在重启，请重新连接新 Wi-Fi 后访问 %s。"
+
+msgid "Configuration saved! Network services are reloading and will automatically open the NovaXWRT dashboard."
+msgstr "配置已保存！网络服务正在应用，即将自动进入 NovaXWRT 实时仪表盘。"
+
+msgid "Open Dashboard Now"
+msgstr "立即进入仪表盘"
+
+msgid "Request failed: "
+msgstr "请求失败："
+
+msgid "You can reopen this wizard anytime under System → Quick Setup Wizard."
+msgstr "随时可在侧边栏「系统 → 开箱配网向导」重新打开修改。"

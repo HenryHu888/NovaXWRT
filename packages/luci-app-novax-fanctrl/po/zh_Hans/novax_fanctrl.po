@@ -1,0 +1,112 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+
+msgid "Fan Control"
+msgstr "风扇温控"
+
+msgid "Running"
+msgstr "运行中"
+
+msgid "Stopped"
+msgstr "已停止"
+
+msgid "Manual"
+msgstr "手动模式"
+
+msgid "Silent Curve"
+msgstr "静音曲线"
+
+msgid "Target"
+msgstr "目标"
+
+msgid "Target Duty"
+msgstr "目标占空比"
+
+msgid "Silent Stop (0%)"
+msgstr "低温静音停转 (0%)"
+
+msgid "Start Temp (°C)"
+msgstr "起转温度 (°C)"
+
+msgid "Mid Temp (°C)"
+msgstr "中速温度 (°C)"
+
+msgid "Full Speed Temp (°C)"
+msgstr "满速温度 (°C)"
+
+msgid "Hysteresis (°C)"
+msgstr "停转迟滞 (°C)"
+
+msgid "Start Duty (%)"
+msgstr "起转转速 (%)"
+
+msgid "Mid Duty (%)"
+msgstr "中速转速 (%)"
+
+msgid "Max Duty (%)"
+msgstr "最高转速 (%)"
+
+msgid "Safety Override (°C)"
+msgstr "高温强制满速 (°C)"
+
+msgid "Fixed Fan Speed"
+msgstr "固定转速"
+
+msgid "Silent 0%"
+msgstr "静音 0%"
+
+msgid "Low 30%"
+msgstr "低速 30%"
+
+msgid "Medium 60%"
+msgstr "中速 60%"
+
+msgid "Full 100%"
+msgstr "满速 100%"
+
+msgid "Silent Smart Curve"
+msgstr "静音智能曲线"
+
+msgid "Manual Fixed Speed"
+msgstr "手动固定转速"
+
+msgid "Save & Apply"
+msgstr "保存并应用"
+
+msgid "Fan control settings saved and applied."
+msgstr "风扇温控配置已保存并生效。"
+
+msgid "Failed to apply settings: "
+msgstr "保存失败："
+
+msgid "Monitors CPU, Wi-Fi 7, and 2.5G PHY temperatures simultaneously while preserving kernel 117°C hardware thermal throttle protection."
+msgstr "同步采集 CPU、Wi-Fi 7 与 2.5G 网口温度取最高值调速，完整保留内核 117°C 硬件过热降频保护。"
+
+msgid "CPU Temperature"
+msgstr "CPU 温度"
+
+msgid "MT7987A SoC"
+msgstr "MT7987A 处理器"
+
+msgid "Wi-Fi 7 Temperature"
+msgstr "Wi-Fi 7 温度"
+
+msgid "MT7993 Radio"
+msgstr "MT7993 无线芯片"
+
+msgid "2.5G PHY Temperature"
+msgstr "2.5G 网口温度"
+
+msgid "Ethernet PHY"
+msgstr "以太网 PHY"
+
+msgid "Fan Speed"
+msgstr "当前风扇转速"
+
+msgid "Enable Fan Control"
+msgstr "启用风扇温控"
+
+msgid "Emergency overheat override forces 100% fan speed regardless of mode when temperature reaches safety threshold."
+msgstr "无论自动或手动模式，温度达到安全阈值时都会自动强制 100% 满速散热。"

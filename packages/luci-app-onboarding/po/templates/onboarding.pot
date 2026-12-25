@@ -1,0 +1,224 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Quick Setup Wizard"
+msgstr ""
+
+msgid "Welcome to NovaXWRT"
+msgstr ""
+
+msgid "Performance, hardware offload, NAT66, UDP FullCone, and zero-leak DNS are pre-configured out of the box."
+msgstr ""
+
+msgid "Skip Wizard (Use Default Config)"
+msgstr ""
+
+msgid "CPU 2.0GHz Full Speed"
+msgstr ""
+
+msgid "Wi-Fi 7 160MHz + 40MHz"
+msgstr ""
+
+msgid "HNAT & Hardware NAT66"
+msgstr ""
+
+msgid "UDP FullCone"
+msgstr ""
+
+msgid "MosDNS Zero-Leak"
+msgstr ""
+
+msgid "Silent Fan Curve"
+msgstr ""
+
+msgid "Wi-Fi 7 Ready"
+msgstr ""
+
+msgid "NAT66 & UDP FullCone"
+msgstr ""
+
+msgid "TCP BBR"
+msgstr ""
+
+msgid "x86_64 EFI + QCOW2"
+msgstr ""
+
+msgid "Flow Offloading & BBR"
+msgstr ""
+
+msgid "Internet Connection"
+msgstr ""
+
+msgid "WAN Connected"
+msgstr ""
+
+msgid "WAN Unplugged"
+msgstr ""
+
+msgid "Dynamic IP (DHCP)"
+msgstr ""
+
+msgid "Broadband (PPPoE)"
+msgstr ""
+
+msgid "Static IP"
+msgstr ""
+
+msgid "Wireless Repeater (WISP)"
+msgstr ""
+
+msgid "Side Router Mode"
+msgstr ""
+
+msgid "No configuration needed when connected behind an ISP modem/router with DHCP. Just plug in the WAN cable and go."
+msgstr ""
+
+msgid "ISP broadband account"
+msgstr ""
+
+msgid "ISP broadband password"
+msgstr ""
+
+msgid "Broadband Account"
+msgstr ""
+
+msgid "Broadband Password"
+msgstr ""
+
+msgid "IPv4 Address"
+msgstr ""
+
+msgid "Subnet Mask"
+msgstr ""
+
+msgid "Default Gateway"
+msgstr ""
+
+msgid "Scan Nearby Wi-Fi"
+msgstr ""
+
+msgid "Scanning nearby Wi-Fi networks..."
+msgstr ""
+
+msgid "No nearby networks found. You can enter the SSID manually."
+msgstr ""
+
+msgid "Found %d networks. Click one to select:"
+msgstr ""
+
+msgid "Scan failed. Please enter the upstream SSID manually."
+msgstr ""
+
+msgid "Encrypted"
+msgstr ""
+
+msgid "Open"
+msgstr ""
+
+msgid "Select from scan results or type SSID"
+msgstr ""
+
+msgid "Leave blank if upstream Wi-Fi is open"
+msgstr ""
+
+msgid "Upstream Wi-Fi Name (SSID)"
+msgstr ""
+
+msgid "Upstream Wi-Fi Password"
+msgstr ""
+
+msgid "Assign an unused IP in your main router subnet. LAN DHCP/RA on NovaXWRT will be disabled automatically to avoid conflicts."
+msgstr ""
+
+msgid "NovaXWRT LAN IP"
+msgstr ""
+
+msgid "Main Router Gateway IP"
+msgstr ""
+
+msgid "Wi-Fi 7 Wireless"
+msgstr ""
+
+msgid "Smart Dual-Band (Single SSID NovaXWRT)"
+msgstr ""
+
+msgid "Unified Wi-Fi Name (2.4G + 5G)"
+msgstr ""
+
+msgid "5GHz Wi-Fi Name (160MHz)"
+msgstr ""
+
+msgid "2.4GHz Wi-Fi Name (40MHz)"
+msgstr ""
+
+msgid "Wi-Fi Password"
+msgstr ""
+
+msgid "Leave blank to keep current Wi-Fi password, or enter ≥8 chars to change"
+msgstr ""
+
+msgid "Leave blank for open Wi-Fi, or enter ≥8 chars for WPA2/WPA3"
+msgstr ""
+
+msgid "Admin Password"
+msgstr ""
+
+msgid "Use same password as Wi-Fi"
+msgstr ""
+
+msgid "Leave blank to keep current router password"
+msgstr ""
+
+msgid "Router Admin Password (root)"
+msgstr ""
+
+msgid "Admin password will automatically match the Wi-Fi password entered above (if left blank, router password stays unchanged)."
+msgstr ""
+
+msgid "Show"
+msgstr ""
+
+msgid "Hide"
+msgstr ""
+
+msgid "Please enter both your broadband account and password."
+msgstr ""
+
+msgid "Please enter a valid static IPv4 address and gateway."
+msgstr ""
+
+msgid "Please select or enter an upstream Wi-Fi network name."
+msgstr ""
+
+msgid "Please enter both the side-router IP and main router gateway IP."
+msgstr ""
+
+msgid "Wi-Fi password must be at least 8 characters."
+msgstr ""
+
+msgid "Saving & Applying..."
+msgstr ""
+
+msgid "Failed to save settings."
+msgstr ""
+
+msgid "Save & Launch NovaXWRT"
+msgstr ""
+
+msgid "NovaXWRT is Ready"
+msgstr ""
+
+msgid "Configuration saved! Wi-Fi is restarting — please reconnect to your new Wi-Fi network, then open %s."
+msgstr ""
+
+msgid "Configuration saved! Network services are reloading and will automatically open the NovaXWRT dashboard."
+msgstr ""
+
+msgid "Open Dashboard Now"
+msgstr ""
+
+msgid "Request failed: "
+msgstr ""
+
+msgid "You can reopen this wizard anytime under System → Quick Setup Wizard."
+msgstr ""

@@ -1,0 +1,179 @@
+'use strict';
+
+import { popen, readfile, access } from 'fs';
+import { cursor } from 'uci';
+
+function run_sh(cmd) {
+	let p = popen(cmd + ' 2>/dev/null', 'r');
+	if (!p)
+		return { code: -1, out: '' };
+	let out = p.read('all') || '';
+	let code = p.close();
+	return { code, out: trim(out) };
+}
+
+function parse_int_or_null(v) {
+	if (v == null || v == '' || v == '-')
+		return null;
+	if (!match(`${v}`, /^[0-9]+$/))
+		return null;
+	return int(v);
+}
+
+function clamp(val, lo, hi, fallback) {
+	let n = parse_int_or_null(val);
+	if (n == null)
+		return fallback;
+	if (n < lo) return lo;
+	if (n > hi) return hi;
+	return n;
+}
+
+function read_state_file() {
+	let raw = readfile('/var/run/fanctrl/state');
+	let info = {};
+	if (!raw)
+		return info;
+	for (let tok in split(trim(raw), /\s+/)) {
+		let idx = index(tok, '=');
+		if (idx > 0)
+			info[substr(tok, 0, idx)] = substr(tok, idx + 1);
+	}
+	return info;
+}
+
+function live_probe_temps() {
+	let r = run_sh('. /usr/share/novax-fanctrl/fanctrl-common.sh; c=$(read_cpu_temp_c 2>/dev/null || echo -); w=$(read_wifi_temp_c 2>/dev/null || echo -); p=$(read_phy_temp_c 2>/dev/null || echo -); cool=$(get_cooling_device 2>/dev/null || true); hw=$(get_hwmon_dir 2>/dev/null || true); pwm=$(read_pwm_percent "$cool" 2>/dev/null || echo 0); rpm=$(read_rpm "$hw" 2>/dev/null || echo 0); printf "%s %s %s %s %s" "$c" "$w" "$p" "$pwm" "$rpm"');
+	let parts = split(r.out, /\s+/);
+	return {
+		cpu: parse_int_or_null(parts[0]),
+		wifi: parse_int_or_null(parts[1]),
+		phy: parse_int_or_null(parts[2]),
+		pwm: parse_int_or_null(parts[3]) ?? 0,
+		rpm: parse_int_or_null(parts[4]) ?? 0
+	};
+}
+
+function is_daemon_running() {
+	let pid = trim(readfile('/var/run/fanctrl/daemon.pid') || '');
+	if (!match(pid, /^[0-9]+$/))
+		return false;
+	return access(`/proc/${pid}`) ? true : false;
+}
+
+const methods = {
+	status: {
+		call: function() {
+			let cur = cursor();
+			cur.load('fanctrl');
+
+			let cfg = {
+				enabled: (cur.get('fanctrl', 'globals', 'enabled') || '1') == '1',
+				mode: cur.get('fanctrl', 'globals', 'mode') || 'auto',
+				start_temp: clamp(cur.get('fanctrl', 'globals', 'start_temp'), 35, 80, 55),
+				mid_temp: clamp(cur.get('fanctrl', 'globals', 'mid_temp'), 40, 90, 65),
+				wall_temp: clamp(cur.get('fanctrl', 'globals', 'wall_temp'), 45, 95, 76),
+				critical_temp: clamp(cur.get('fanctrl', 'globals', 'critical_temp'), 55, 105, 85),
+				hysteresis: clamp(cur.get('fanctrl', 'globals', 'hysteresis'), 1, 10, 3),
+				start_percent: clamp(cur.get('fanctrl', 'globals', 'start_percent'), 5, 100, 20),
+				mid_percent: clamp(cur.get('fanctrl', 'globals', 'mid_percent'), 10, 100, 45),
+				max_percent: clamp(cur.get('fanctrl', 'globals', 'max_percent'), 20, 100, 100),
+				manual_percent: clamp(cur.get('fanctrl', 'globals', 'manual_percent'), 0, 100, 40),
+				poll_interval: clamp(cur.get('fanctrl', 'globals', 'poll_interval'), 1, 30, 2)
+			};
+
+			let running = is_daemon_running();
+			let st = read_state_file();
+			let cpu = parse_int_or_null(st.cpu);
+			let wifi = parse_int_or_null(st.wifi);
+			let phy = parse_int_or_null(st.phy);
+			let pwm = parse_int_or_null(st.pwm);
+			let target = parse_int_or_null(st.target);
+			let rpm = parse_int_or_null(st.rpm);
+
+			if (!running || (cpu == null && wifi == null && phy == null)) {
+				let live = live_probe_temps();
+				if (cpu == null) cpu = live.cpu;
+				if (wifi == null) wifi = live.wifi;
+				if (phy == null) phy = live.phy;
+				if (pwm == null) pwm = live.pwm;
+				if (rpm == null) rpm = live.rpm;
+			}
+
+			let max_t = null;
+			for (let v in [ cpu, wifi, phy ]) {
+				if (v != null && (max_t == null || v > max_t))
+					max_t = v;
+			}
+
+			return {
+				running: running,
+				status: st.status || (running ? 'running' : 'stopped'),
+				mode: st.mode || cfg.mode,
+				cpu_temp: cpu,
+				wifi_temp: wifi,
+				phy_temp: phy,
+				max_temp: max_t,
+				pwm_percent: pwm ?? 0,
+				target_percent: target ?? pwm ?? 0,
+				rpm: rpm ?? 0,
+				config: cfg
+			};
+		}
+	},
+
+	set_config: {
+		args: {
+			enabled: true,
+			mode: 'auto',
+			start_temp: 55,
+			mid_temp: 65,
+			wall_temp: 76,
+			critical_temp: 85,
+			hysteresis: 3,
+			start_percent: 20,
+			mid_percent: 45,
+			max_percent: 100,
+			manual_percent: 40,
+			poll_interval: 2
+		},
+		call: function(req) {
+			let a = req.args || {};
+			let enabled = (a.enabled === true || a.enabled === 1 || a.enabled === '1') ? '1' : '0';
+			let mode = (a.mode == 'manual') ? 'manual' : 'auto';
+
+			let start_temp = clamp(a.start_temp, 35, 80, 55);
+			let mid_temp = clamp(a.mid_temp, start_temp + 3, 90, 65);
+			let wall_temp = clamp(a.wall_temp, mid_temp + 3, 95, 76);
+			let critical_temp = clamp(a.critical_temp, wall_temp + 3, 105, 85);
+			let hysteresis = clamp(a.hysteresis, 1, 10, 3);
+			let start_percent = clamp(a.start_percent, 5, 100, 20);
+			let mid_percent = clamp(a.mid_percent, start_percent, 100, 45);
+			let max_percent = clamp(a.max_percent, mid_percent, 100, 100);
+			let manual_percent = clamp(a.manual_percent, 0, 100, 40);
+			let poll_interval = clamp(a.poll_interval, 1, 30, 2);
+
+			let cur = cursor();
+			cur.load('fanctrl');
+			cur.set('fanctrl', 'globals', 'fanctrl');
+			cur.set('fanctrl', 'globals', 'enabled', enabled);
+			cur.set('fanctrl', 'globals', 'mode', mode);
+			cur.set('fanctrl', 'globals', 'start_temp', `${start_temp}`);
+			cur.set('fanctrl', 'globals', 'mid_temp', `${mid_temp}`);
+			cur.set('fanctrl', 'globals', 'wall_temp', `${wall_temp}`);
+			cur.set('fanctrl', 'globals', 'critical_temp', `${critical_temp}`);
+			cur.set('fanctrl', 'globals', 'hysteresis', `${hysteresis}`);
+			cur.set('fanctrl', 'globals', 'start_percent', `${start_percent}`);
+			cur.set('fanctrl', 'globals', 'mid_percent', `${mid_percent}`);
+			cur.set('fanctrl', 'globals', 'max_percent', `${max_percent}`);
+			cur.set('fanctrl', 'globals', 'manual_percent', `${manual_percent}`);
+			cur.set('fanctrl', 'globals', 'poll_interval', `${poll_interval}`);
+			cur.commit('fanctrl');
+
+			run_sh('/etc/init.d/fanctrl reload');
+			return { ok: true };
+		}
+	}
+};
+
+return { 'luci.novax_fanctrl': methods };

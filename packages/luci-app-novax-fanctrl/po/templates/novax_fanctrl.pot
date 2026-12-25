@@ -1,0 +1,110 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Fan Control"
+msgstr ""
+
+msgid "Running"
+msgstr ""
+
+msgid "Stopped"
+msgstr ""
+
+msgid "Manual"
+msgstr ""
+
+msgid "Silent Curve"
+msgstr ""
+
+msgid "Target"
+msgstr ""
+
+msgid "Target Duty"
+msgstr ""
+
+msgid "Silent Stop (0%)"
+msgstr ""
+
+msgid "Start Temp (°C)"
+msgstr ""
+
+msgid "Mid Temp (°C)"
+msgstr ""
+
+msgid "Full Speed Temp (°C)"
+msgstr ""
+
+msgid "Hysteresis (°C)"
+msgstr ""
+
+msgid "Start Duty (%)"
+msgstr ""
+
+msgid "Mid Duty (%)"
+msgstr ""
+
+msgid "Max Duty (%)"
+msgstr ""
+
+msgid "Safety Override (°C)"
+msgstr ""
+
+msgid "Fixed Fan Speed"
+msgstr ""
+
+msgid "Silent 0%"
+msgstr ""
+
+msgid "Low 30%"
+msgstr ""
+
+msgid "Medium 60%"
+msgstr ""
+
+msgid "Full 100%"
+msgstr ""
+
+msgid "Silent Smart Curve"
+msgstr ""
+
+msgid "Manual Fixed Speed"
+msgstr ""
+
+msgid "Save & Apply"
+msgstr ""
+
+msgid "Fan control settings saved and applied."
+msgstr ""
+
+msgid "Failed to apply settings: "
+msgstr ""
+
+msgid "Monitors CPU, Wi-Fi 7, and 2.5G PHY temperatures simultaneously while preserving kernel 117°C hardware thermal throttle protection."
+msgstr ""
+
+msgid "CPU Temperature"
+msgstr ""
+
+msgid "MT7987A SoC"
+msgstr ""
+
+msgid "Wi-Fi 7 Temperature"
+msgstr ""
+
+msgid "MT7993 Radio"
+msgstr ""
+
+msgid "2.5G PHY Temperature"
+msgstr ""
+
+msgid "Ethernet PHY"
+msgstr ""
+
+msgid "Fan Speed"
+msgstr ""
+
+msgid "Enable Fan Control"
+msgstr ""
+
+msgid "Emergency overheat override forces 100% fan speed regardless of mode when temperature reaches safety threshold."
+msgstr ""

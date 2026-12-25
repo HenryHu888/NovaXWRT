@@ -1,0 +1,14 @@
+{
+	"admin/system/fanctrl": {
+		"title": "Fan Control",
+		"order": 75,
+		"action": {
+			"type": "view",
+			"path": "novax_fanctrl/index"
+		},
+		"depends": {
+			"acl": [ "luci-app-novax-fanctrl" ],
+			"uci": { "fanctrl": true }
+		}
+	}
+}

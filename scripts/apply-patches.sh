@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Apply all custom patches, external sources, feeds, and self-developed packages
+# Apply all NovaXWRT custom patches, external sources, feeds, and self-developed packages
 # onto an ImmortalWrt 25.12 (chasey-dev/immortalwrt-mt798x-rebase 25.12-dev-wifi7) source tree.
 #
 # Usage:
@@ -46,8 +46,12 @@ cp -a "$EXT_DIR/luci-app-mosdns/mosdns" "$SRC_DIR/package/mosdns"
 cp -a "$EXT_DIR/luci-app-mosdns/geo2txt" "$SRC_DIR/package/geo2txt"
 cp -a "$EXT_DIR/luci-app-mosdns/luci-app-mosdns" "$SRC_DIR/package/luci-app-mosdns"
 
-echo "==> [5/9] Integrating self-developed luci-app-v6dns-policy..."
-rm -rf "$SRC_DIR/package/luci-app-v6dns-policy"
+echo "==> [5/9] Integrating native JS+ucode NovaXWRT packages (v6dns-policy, onboarding, novax-fanctrl)..."
+rm -rf "$SRC_DIR/package/luci-app-fanctrl" \
+       "$SRC_DIR/package/luci-app-v6dns-policy" \
+       "$SRC_DIR/package/luci-app-onboarding" \
+       "$SRC_DIR/package/luci-app-novax-fanctrl"
+
 cp -a "$REPO_ROOT/packages/luci-app-v6dns-policy" "$SRC_DIR/package/luci-app-v6dns-policy"
 chmod +x \
 	"$SRC_DIR/package/luci-app-v6dns-policy/root/etc/init.d/v6dns_policy" \
@@ -55,11 +59,23 @@ chmod +x \
 	"$SRC_DIR/package/luci-app-v6dns-policy/root/usr/sbin/v6dns-policy-apply" \
 	"$SRC_DIR/package/luci-app-v6dns-policy/root/usr/share/v6dns-policy/gen-config.uc"
 
-echo "==> [6/9] Integrating dailook/mt3600be-fanctrl with thermal safety & Makefile fix..."
-rm -rf "$SRC_DIR/package/luci-app-fanctrl"
-cp -a "$EXT_DIR/mt3600be-fanctrl" "$SRC_DIR/package/luci-app-fanctrl"
-rm -rf "$SRC_DIR/package/luci-app-fanctrl/.git"
-patch -d "$SRC_DIR" -p1 --forward < "$REPO_ROOT/patches/09-luci-app-fanctrl-fix-thermal-and-makefile.patch"
+cp -a "$REPO_ROOT/packages/luci-app-onboarding" "$SRC_DIR/package/luci-app-onboarding"
+
+cp -a "$REPO_ROOT/packages/luci-app-novax-fanctrl" "$SRC_DIR/package/luci-app-novax-fanctrl"
+chmod +x \
+	"$SRC_DIR/package/luci-app-novax-fanctrl/root/etc/init.d/fanctrl" \
+	"$SRC_DIR/package/luci-app-novax-fanctrl/root/etc/uci-defaults/99-novax-fanctrl" \
+	"$SRC_DIR/package/luci-app-novax-fanctrl/root/usr/sbin/fanctrl-daemon" \
+	"$SRC_DIR/package/luci-app-novax-fanctrl/root/usr/share/novax-fanctrl/fanctrl-common.sh"
+
+echo "==> [6/9] Resetting patch target files to clean upstream state before re-applying..."
+(
+	cd "$SRC_DIR"
+	git checkout -- \
+		package/emortal/cpufreq/files/cpufreq.uci \
+		package/mtk/applications/mtwifi-cfg-ucode/files/lib/wifi/mtwifi.uc \
+		2>/dev/null || true
+)
 
 echo "==> [7/9] Applying MT7987/MT3600BE Wi-Fi 7 MLO (#154), EQoS 2500M, TurboACC, cpufreq, mtwifi & PassWall patches..."
 if ! grep -rq "Set the BSS index for each peer MLD link" "$SRC_DIR/package/mtk/drivers/mt_wifi7/patches/"; then
@@ -84,7 +100,6 @@ apply_once "$REPO_ROOT/patches/07-mtwifi-cfg-firstboot-defaults.patch"
 apply_once "$REPO_ROOT/patches/08-luci-app-passwall-nftables-bypass.patch"
 
 echo "==> [8/9] Integrating mufeng05/openwrt-sonic-fullcone (IPv4 WAN UDP FullCone only, IPv6 FullCone disabled)..."
-# Remove conflicting legacy fullcone patches & hard dependencies
 rm -f "$SRC_DIR/package/network/config/firewall4/patches/001-firewall4-add-support-for-fullcone-nat.patch"
 rm -f "$SRC_DIR/package/network/config/firewall/patches/fullconenat.patch"
 sed -i 's/+kmod-nft-fullcone//g' "$SRC_DIR/package/network/config/firewall4/Makefile"
@@ -92,14 +107,12 @@ if [ -f "$SRC_DIR/package/network/config/firewall/Makefile" ]; then
 	sed -i 's/+iptables-mod-fullconenat//g' "$SRC_DIR/package/network/config/firewall/Makefile"
 fi
 
-# Kernel 6.12 SONiC fullcone patches (984~987)
 mkdir -p "$SRC_DIR/target/linux/generic/hack-6.12"
 cp -f "$EXT_DIR/openwrt-sonic-fullcone/kernel/984-add-sonic-fullcone-support.patch" "$SRC_DIR/target/linux/generic/hack-6.12/"
 cp -f "$EXT_DIR/openwrt-sonic-fullcone/kernel/985-add-sonic-fullcone-to-ipt.patch" "$SRC_DIR/target/linux/generic/hack-6.12/"
 cp -f "$EXT_DIR/openwrt-sonic-fullcone/kernel/986-add-sonic-fullcone-to-nft.patch" "$SRC_DIR/target/linux/generic/hack-6.12/"
 cp -f "$EXT_DIR/openwrt-sonic-fullcone/kernel/987-sonic-fullcone-fix-races-and-drops.patch" "$SRC_DIR/target/linux/generic/hack-6.12/"
 
-# libnftnl, nftables, iptables patches
 cp -f "$EXT_DIR/openwrt-sonic-fullcone/patches/libnftnl/001-libnftnl-add-fullcone-expression-support.patch" \
 	"$SRC_DIR/package/libs/libnftnl/patches/"
 cp -f "$EXT_DIR/openwrt-sonic-fullcone/patches/nftables/002-nftables-add-fullcone-expression-support.patch" \
@@ -109,12 +122,10 @@ cp -f "$EXT_DIR/openwrt-sonic-fullcone/patches/nftables/003-nftables-handle-full
 cp -f "$EXT_DIR/openwrt-sonic-fullcone/patches/iptables/901-sonic-fullcone.patch" \
 	"$SRC_DIR/package/network/utils/iptables/patches/"
 
-# firewall4 patch with independent fullcone6 (default off)
 mkdir -p "$SRC_DIR/package/network/config/firewall4/patches"
 cp -f "$REPO_ROOT/patches/03-firewall4-001-sonic-fullcone-ipv4-only.patch" \
 	"$SRC_DIR/package/network/config/firewall4/patches/001-sonic-fullcone.patch"
 
-# LuCI firewall UI + Chinese translation merge
 apply_once "$REPO_ROOT/patches/04-luci-app-firewall-sonic-fullcone.patch"
 FW_ZH_PO="$SRC_DIR/feeds/luci/applications/luci-app-firewall/po/zh_Hans/firewall.po"
 if [ -f "$FW_ZH_PO" ] && ! grep -q "BEGIN openwrt-sonic-fullcone" "$FW_ZH_PO"; then
@@ -129,4 +140,4 @@ echo "==> [9/9] Re-indexing packages after custom additions..."
 	rm -rf tmp
 )
 
-echo "==> All patches and external sources applied successfully!"
+echo "==> All NovaXWRT patches and packages applied successfully!"

@@ -1,0 +1,22 @@
+{
+	"admin/onboarding": {
+		"action": {
+			"type": "view",
+			"path": "onboarding/index"
+		},
+		"depends": {
+			"acl": [ "luci-app-onboarding" ]
+		}
+	},
+	"admin/system/onboarding": {
+		"title": "Quick Setup Wizard",
+		"order": 5,
+		"action": {
+			"type": "view",
+			"path": "onboarding/index"
+		},
+		"depends": {
+			"acl": [ "luci-app-onboarding" ]
+		}
+	}
+}

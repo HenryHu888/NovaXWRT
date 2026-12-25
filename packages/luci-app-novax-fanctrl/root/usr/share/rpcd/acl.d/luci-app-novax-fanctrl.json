@@ -1,0 +1,17 @@
+{
+	"luci-app-novax-fanctrl": {
+		"description": "Grant access to NovaXWRT Fan Control",
+		"read": {
+			"ubus": {
+				"luci.novax_fanctrl": [ "status" ]
+			},
+			"uci": [ "fanctrl" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.novax_fanctrl": [ "set_config" ]
+			},
+			"uci": [ "fanctrl" ]
+		}
+	}
+}

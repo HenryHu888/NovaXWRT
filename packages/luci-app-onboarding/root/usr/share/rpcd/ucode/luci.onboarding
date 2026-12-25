@@ -1,0 +1,658 @@
+'use strict';
+
+import { popen, readfile, access } from 'fs';
+import { cursor } from 'uci';
+import { connect } from 'ubus';
+
+function read_trim(path) {
+	let data = readfile(path);
+	return data ? trim(data) : '';
+}
+
+function is_ipv4(addr) {
+	if (type(addr) != 'string')
+		return false;
+	let parts = split(trim(addr), '.');
+	if (length(parts) != 4)
+		return false;
+	for (let p in parts) {
+		if (!match(p, /^[0-9]{1,3}$/))
+			return false;
+		let n = int(p);
+		if (n < 0 || n > 255)
+			return false;
+	}
+	return true;
+}
+
+function list_radios(cur) {
+	let radios = [];
+	cur.foreach('wireless', 'wifi-device', function(sec) {
+		push(radios, {
+			name: sec['.name'],
+			type: sec.type || '',
+			band: sec.band || '',
+			htmode: sec.htmode || '',
+			channel: sec.channel || 'auto',
+			disabled: sec.disabled == '1'
+		});
+	});
+	return radios;
+}
+
+function find_ap_ifaces(cur, radios) {
+	let radio_band = {};
+	for (let r in radios)
+		radio_band[r.name] = r.band;
+
+	let ap_2g = null;
+	let ap_5g = null;
+	let all_aps = [];
+
+	cur.foreach('wireless', 'wifi-iface', function(sec) {
+		if ((sec.mode || 'ap') != 'ap')
+			return;
+		let dev = (type(sec.device) == 'array') ? sec.device[0] : sec.device;
+		let band = radio_band[dev] || '';
+		let item = {
+			section: sec['.name'],
+			device: dev || '',
+			band: band,
+			ssid: sec.ssid || '',
+			encryption: sec.encryption || 'none',
+			has_key: (type(sec.key) == 'string' && length(sec.key) > 0)
+		};
+		push(all_aps, item);
+		if (band == '2g' && !ap_2g)
+			ap_2g = item;
+		else if (band == '5g' && !ap_5g)
+			ap_5g = item;
+	});
+
+	return { ap_2g, ap_5g, all_aps };
+}
+
+function find_wan_zone(cur) {
+	let zone_sec = null;
+	cur.foreach('firewall', 'zone', function(sec) {
+		if (sec.name == 'wan' && !zone_sec)
+			zone_sec = sec['.name'];
+	});
+	return zone_sec;
+}
+
+function ensure_wan_zone_integrity(cur, with_wwan) {
+	let zone = find_wan_zone(cur);
+	if (!zone)
+		return;
+	cur.set('firewall', zone, 'masq', '1');
+	cur.set('firewall', zone, 'masq6', '1');
+	cur.set('firewall', zone, 'mtu_fix', '1');
+	cur.set('firewall', zone, 'fullcone', '1');
+	cur.set('firewall', zone, 'fullcone6', '0');
+
+	let nets = cur.get('firewall', zone, 'network');
+	let net_list = [];
+	if (type(nets) == 'array') {
+		for (let n in nets)
+			push(net_list, n);
+	} else if (type(nets) == 'string' && length(nets)) {
+		for (let n in split(nets, /\s+/))
+			if (length(n)) push(net_list, n);
+	}
+
+	let cleaned = [];
+	let seen = {};
+	for (let n in net_list) {
+		if (!with_wwan && (n == 'wwan' || n == 'wwan6'))
+			continue;
+		if (!seen[n]) {
+			seen[n] = true;
+			push(cleaned, n);
+		}
+	}
+	for (let req_net in [ 'wan', 'wan6' ]) {
+		if (!seen[req_net]) {
+			seen[req_net] = true;
+			push(cleaned, req_net);
+		}
+	}
+	if (with_wwan) {
+		for (let wn in [ 'wwan', 'wwan6' ]) {
+			if (!seen[wn]) {
+				seen[wn] = true;
+				push(cleaned, wn);
+			}
+		}
+	}
+	cur.set('firewall', zone, 'network', cleaned);
+}
+
+function get_wan_link_info(cur, ub) {
+	let dev = cur.get('network', 'wan', 'device') ||
+		cur.get('onboarding', 'config', 'wan_device') || '';
+
+	let wan_status = ub ? (ub.call('network.interface.wan', 'status', {}) || {}) : {};
+	let wwan_status = ub ? (ub.call('network.interface.wwan', 'status', {}) || {}) : {};
+
+	if (!length(dev) && wan_status.device)
+		dev = wan_status.device;
+
+	let carrier = false;
+	let speed = 0;
+	let operstate = 'unknown';
+
+	if (length(dev) && access(`/sys/class/net/${dev}`)) {
+		carrier = (read_trim(`/sys/class/net/${dev}/carrier`) == '1');
+		let sp = read_trim(`/sys/class/net/${dev}/speed`);
+		if (match(sp, /^[0-9]+$/))
+			speed = int(sp);
+		operstate = read_trim(`/sys/class/net/${dev}/operstate`) || 'unknown';
+	}
+
+	let ipv4 = '';
+	let active_st = wan_status.up ? wan_status : (wwan_status.up ? wwan_status : wan_status);
+	if (active_st['ipv4-address'] && length(active_st['ipv4-address']) > 0)
+		ipv4 = active_st['ipv4-address'][0].address || '';
+
+	return {
+		device: dev,
+		carrier: carrier,
+		speed: speed,
+		operstate: operstate,
+		up: !!(wan_status.up || wwan_status.up),
+		ipv4: ipv4
+	};
+}
+
+function set_root_password(pwd) {
+	if (type(pwd) != 'string' || !length(pwd))
+		return { ok: true, changed: false };
+	if (match(pwd, /[\r\n\0]/))
+		return { ok: false, error: 'Password contains invalid control characters' };
+
+	let p = popen('/bin/busybox passwd root >/dev/null 2>&1', 'w');
+	if (!p)
+		return { ok: false, error: 'Unable to invoke passwd' };
+	p.write(`${pwd}\n${pwd}\n`);
+	p.flush();
+	let rc = p.close();
+	if (rc !== 0)
+		return { ok: false, error: 'Failed to update root password' };
+	return { ok: true, changed: true };
+}
+
+function normalize_scan_enc(enc) {
+	if (!enc || !enc.enabled)
+		return 'none';
+	let wpa = enc.wpa;
+	if (type(wpa) == 'array') {
+		let has3 = false;
+		let has2 = false;
+		for (let v in wpa) {
+			if (v == 3) has3 = true;
+			if (v == 2) has2 = true;
+		}
+		if (has3 && has2) return 'sae-mixed';
+		if (has3) return 'sae';
+		if (has2) return 'psk2';
+		return 'psk';
+	}
+	return 'psk2';
+}
+
+function schedule_reload(reload_wifi) {
+	let cmd = reload_wifi
+		? '(sleep 2; /etc/init.d/network reload; /etc/init.d/dnsmasq reload; /etc/init.d/firewall reload; [ -x /sbin/wifi ] && wifi reload) </dev/null >/dev/null 2>&1 &'
+		: '(sleep 2; /etc/init.d/network reload; /etc/init.d/dnsmasq reload; /etc/init.d/firewall reload) </dev/null >/dev/null 2>&1 &';
+	system(cmd);
+}
+
+const methods = {
+	check: {
+		call: function() {
+			let cur = cursor();
+			cur.load('onboarding');
+			let val = cur.get('onboarding', 'config', 'completed');
+			return {
+				completed: (val === '1')
+			};
+		}
+	},
+
+	skip: {
+		call: function() {
+			let cur = cursor();
+			cur.load('onboarding');
+			cur.set('onboarding', 'config', 'onboarding');
+			cur.set('onboarding', 'config', 'completed', '1');
+			cur.commit('onboarding');
+			return { ok: true };
+		}
+	},
+
+	get_state: {
+		call: function() {
+			let cur = cursor();
+			cur.load('onboarding');
+			cur.load('network');
+			cur.load('dhcp');
+			cur.load('wireless');
+
+			let ub = connect();
+			let model = read_trim('/tmp/sysinfo/model') || 'NovaXWRT';
+			let board_name = read_trim('/tmp/sysinfo/board_name') || '';
+			let radios = list_radios(cur);
+			let has_wifi = (length(radios) > 0);
+			let is_mt3600be = (index(lc(board_name), 'mt3600be') >= 0 || index(lc(model), 'mt3600be') >= 0);
+
+			let wan_proto = cur.get('network', 'wan', 'proto') || 'dhcp';
+			let lan_ip = cur.get('network', 'lan', 'ipaddr') || '10.0.0.1';
+			let lan_netmask = cur.get('network', 'lan', 'netmask') || '255.255.255.0';
+			let lan_gw = cur.get('network', 'lan', 'gateway') || '';
+			let dhcp_ignore = (cur.get('dhcp', 'lan', 'ignore') == '1');
+
+			let wisp_sec = null;
+			cur.foreach('wireless', 'wifi-iface', function(sec) {
+				if (sec.mode == 'sta' && sec.disabled != '1' && !wisp_sec)
+					wisp_sec = sec;
+			});
+
+			let active_mode = wan_proto;
+			if (has_wifi && wisp_sec && cur.get('network', 'wwan', 'proto') == 'dhcp') {
+				active_mode = 'wisp';
+			} else if (!has_wifi && length(lan_gw) && dhcp_ignore) {
+				active_mode = 'bypass';
+			} else if (active_mode != 'dhcp' && active_mode != 'pppoe' && active_mode != 'static') {
+				active_mode = 'dhcp';
+			}
+
+			let aps = find_ap_ifaces(cur, radios);
+			let ssid_5g = aps.ap_5g ? aps.ap_5g.ssid : 'NovaXWRT-5G';
+			let ssid_2g = aps.ap_2g ? aps.ap_2g.ssid : 'NovaXWRT-2.4G';
+			let unified = (aps.ap_5g && aps.ap_2g && length(ssid_5g) > 0 && ssid_5g == ssid_2g);
+			let has_wifi_key = !!((aps.ap_5g && aps.ap_5g.has_key) || (aps.ap_2g && aps.ap_2g.has_key));
+
+			let link = get_wan_link_info(cur, ub);
+			if (ub) ub.disconnect();
+
+			return {
+				completed: (cur.get('onboarding', 'config', 'completed') === '1'),
+				platform: {
+					model: model,
+					board_name: board_name,
+					is_mt3600be: is_mt3600be,
+					has_wifi: has_wifi
+				},
+				wan: {
+					mode: active_mode,
+					proto: wan_proto,
+					pppoe_user: cur.get('network', 'wan', 'username') || '',
+					static_ip: cur.get('network', 'wan', 'ipaddr') || '',
+					static_netmask: cur.get('network', 'wan', 'netmask') || '255.255.255.0',
+					static_gateway: cur.get('network', 'wan', 'gateway') || '',
+					lan_ip: lan_ip,
+					lan_netmask: lan_netmask,
+					lan_gateway: lan_gw,
+					link: link
+				},
+				wifi: {
+					has_wifi: has_wifi,
+					radios: radios,
+					unified: unified,
+					ssid_unified: unified ? ssid_5g : 'NovaXWRT',
+					ssid_5g: ssid_5g,
+					ssid_2g: ssid_2g,
+					has_key: has_wifi_key,
+					wisp_radio: wisp_sec ? (wisp_sec.device || '') : '',
+					wisp_ssid: wisp_sec ? (wisp_sec.ssid || '') : ''
+				}
+			};
+		}
+	},
+
+	scan_wifi: {
+		call: function() {
+			let cur = cursor();
+			cur.load('wireless');
+			let radios = list_radios(cur);
+			if (!length(radios))
+				return { ok: true, results: [] };
+
+			let ub = connect();
+			if (!ub)
+				return { ok: false, error: 'ubus unavailable', results: [] };
+
+			let seen = {};
+			let merged = [];
+
+			for (let r in radios) {
+				if (r.disabled)
+					continue;
+				let scan_dev = r.name;
+				if (r.type == 'mtwifi') {
+					let res = ub.call('luci.mtwifi', 'getScanName', { device: r.name });
+					scan_dev = res?.device || '';
+				}
+				if (!length(scan_dev))
+					continue;
+
+				let scan = ub.call('iwinfo', 'scan', { device: scan_dev });
+				let list = scan?.results;
+				if (type(list) != 'array')
+					continue;
+
+				for (let ap in list) {
+					let ssid = trim(ap.ssid || '');
+					if (!length(ssid))
+						continue;
+					let band = r.band || ((ap.channel && ap.channel > 14) ? '5g' : '2g');
+					let key = `${band}:${ssid}`;
+					let sig = int(ap.signal || -100);
+					let q = int(ap.quality || 0);
+					let qmax = int(ap.quality_max || 100);
+					let enc = normalize_scan_enc(ap.encryption);
+
+					if (!seen[key] || sig > seen[key].signal) {
+						seen[key] = {
+							ssid: ssid,
+							bssid: ap.bssid || '',
+							band: band,
+							radio: r.name,
+							channel: int(ap.channel || 0),
+							signal: sig,
+							quality: q,
+							quality_max: qmax,
+							encryption: enc,
+							secured: (enc != 'none')
+						};
+					}
+				}
+			}
+
+			ub.disconnect();
+
+			for (let k, v in seen)
+				push(merged, v);
+
+			sort(merged, function(a, b) {
+				if (b.signal != a.signal)
+					return b.signal - a.signal;
+				return (a.ssid < b.ssid) ? -1 : ((a.ssid > b.ssid) ? 1 : 0);
+			});
+
+			return { ok: true, results: slice(merged, 0, 40) };
+		}
+	},
+
+	apply: {
+		args: {
+			wan_mode: 'dhcp',
+			pppoe_user: '',
+			pppoe_pass: '',
+			static_ip: '',
+			static_netmask: '',
+			static_gateway: '',
+			wisp_radio: '',
+			wisp_ssid: '',
+			wisp_key: '',
+			wisp_encryption: '',
+			bypass_ip: '',
+			bypass_gateway: '',
+			wifi_unified: false,
+			wifi_ssid_unified: '',
+			wifi_ssid_5g: '',
+			wifi_ssid_2g: '',
+			wifi_password: '',
+			admin_password: ''
+		},
+		call: function(req) {
+			let a = req.args || {};
+			let mode = a.wan_mode || 'dhcp';
+			if (!(mode in [ 'dhcp', 'pppoe', 'static', 'wisp', 'bypass' ]))
+				return { ok: false, error: 'Unsupported WAN mode' };
+
+			let cur = cursor();
+			cur.load('onboarding');
+			cur.load('network');
+			cur.load('dhcp');
+			cur.load('firewall');
+			cur.load('wireless');
+
+			let radios = list_radios(cur);
+			let has_wifi = (length(radios) > 0);
+
+			// Validate inputs before mutating UCI
+			if (mode == 'pppoe') {
+				if (!length(trim(a.pppoe_user || '')) || !length(a.pppoe_pass || ''))
+					return { ok: false, error: 'PPPoE username and password are required' };
+			} else if (mode == 'static') {
+				if (!is_ipv4(a.static_ip) || !is_ipv4(a.static_netmask || '255.255.255.0') || !is_ipv4(a.static_gateway))
+					return { ok: false, error: 'Please enter valid IPv4 address, netmask, and gateway' };
+			} else if (mode == 'wisp') {
+				if (!has_wifi)
+					return { ok: false, error: 'Wireless hardware not detected' };
+				if (!length(trim(a.wisp_ssid || '')))
+					return { ok: false, error: 'Please select or enter an upstream Wi-Fi SSID' };
+				if (length(a.wisp_key || '') > 0 && length(a.wisp_key || '') < 8)
+					return { ok: false, error: 'Upstream Wi-Fi password must be at least 8 characters' };
+			} else if (mode == 'bypass') {
+				if (!is_ipv4(a.bypass_ip) || !is_ipv4(a.bypass_gateway))
+					return { ok: false, error: 'Please enter valid side-router IP and main router gateway' };
+			}
+
+			let wifi_pwd = a.wifi_password || '';
+			if (has_wifi && length(wifi_pwd) > 0 && length(wifi_pwd) < 8)
+				return { ok: false, error: 'Wi-Fi password must be at least 8 characters' };
+
+			// Update root password first so any failure aborts cleanly
+			let admin_pwd = a.admin_password || '';
+			if (length(admin_pwd) > 0) {
+				let pw_res = set_root_password(admin_pwd);
+				if (!pw_res.ok)
+					return { ok: false, error: pw_res.error };
+			}
+
+			// Remember original physical WAN device
+			let orig_wan_dev = cur.get('onboarding', 'config', 'wan_device') ||
+				cur.get('network', 'wan', 'device') || '';
+			if (length(orig_wan_dev)) {
+				cur.set('onboarding', 'config', 'onboarding');
+				cur.set('onboarding', 'config', 'wan_device', orig_wan_dev);
+			}
+
+			// Clean up stale WISP & side-router settings unless selected
+			if (mode != 'wisp') {
+				if (cur.get('wireless', 'onboarding_wisp'))
+					cur.delete('wireless', 'onboarding_wisp');
+				if (cur.get('network', 'wwan'))
+					cur.delete('network', 'wwan');
+				if (cur.get('network', 'wwan6'))
+					cur.delete('network', 'wwan6');
+			}
+
+			if (mode != 'bypass') {
+				cur.delete('network', 'lan', 'gateway');
+				cur.delete('network', 'lan', 'dns');
+				cur.delete('dhcp', 'lan', 'ignore');
+				cur.set('dhcp', 'lan', 'ra', 'server');
+				cur.set('dhcp', 'lan', 'dhcpv6', 'server');
+				cur.set('dhcp', 'lan', 'ra_slaac', '1');
+				cur.set('dhcp', 'lan', 'ra_default', '1');
+			}
+
+			let target_ip = cur.get('network', 'lan', 'ipaddr') || '10.0.0.1';
+			let reload_wifi = false;
+
+			// Configure WAN / Internet mode
+			if (mode == 'dhcp') {
+				cur.set('network', 'wan', 'proto', 'dhcp');
+				if (length(orig_wan_dev))
+					cur.set('network', 'wan', 'device', orig_wan_dev);
+				cur.delete('network', 'wan', 'username');
+				cur.delete('network', 'wan', 'password');
+				cur.delete('network', 'wan', 'ipaddr');
+				cur.delete('network', 'wan', 'netmask');
+				cur.delete('network', 'wan', 'gateway');
+				cur.delete('network', 'wan', 'dns');
+				cur.delete('network', 'wan', 'disabled');
+
+				cur.set('network', 'wan6', 'proto', 'dhcpv6');
+				cur.set('network', 'wan6', 'device', length(orig_wan_dev) ? orig_wan_dev : '@wan');
+				cur.set('network', 'wan6', 'reqaddress', 'try');
+				cur.set('network', 'wan6', 'reqprefix', 'auto');
+				cur.set('network', 'wan6', 'sourcefilter', '0');
+				ensure_wan_zone_integrity(cur, false);
+			} else if (mode == 'pppoe') {
+				cur.set('network', 'wan', 'proto', 'pppoe');
+				if (length(orig_wan_dev))
+					cur.set('network', 'wan', 'device', orig_wan_dev);
+				cur.set('network', 'wan', 'username', trim(a.pppoe_user));
+				cur.set('network', 'wan', 'password', a.pppoe_pass);
+				cur.set('network', 'wan', 'ipv6', 'auto');
+				cur.delete('network', 'wan', 'ipaddr');
+				cur.delete('network', 'wan', 'netmask');
+				cur.delete('network', 'wan', 'gateway');
+				cur.delete('network', 'wan', 'dns');
+				cur.delete('network', 'wan', 'disabled');
+
+				// Keep wan6 dhcpv6 + sourcefilter=0 + fw4 masq6=1 + mtu_fix=1 intact
+				cur.set('network', 'wan6', 'proto', 'dhcpv6');
+				cur.set('network', 'wan6', 'device', '@wan');
+				cur.set('network', 'wan6', 'reqaddress', 'try');
+				cur.set('network', 'wan6', 'reqprefix', 'auto');
+				cur.set('network', 'wan6', 'sourcefilter', '0');
+				ensure_wan_zone_integrity(cur, false);
+			} else if (mode == 'static') {
+				cur.set('network', 'wan', 'proto', 'static');
+				if (length(orig_wan_dev))
+					cur.set('network', 'wan', 'device', orig_wan_dev);
+				cur.set('network', 'wan', 'ipaddr', trim(a.static_ip));
+				cur.set('network', 'wan', 'netmask', trim(a.static_netmask || '255.255.255.0'));
+				cur.set('network', 'wan', 'gateway', trim(a.static_gateway));
+				cur.set('network', 'wan', 'dns', [ '223.5.5.5', '119.29.29.29' ]);
+				cur.delete('network', 'wan', 'username');
+				cur.delete('network', 'wan', 'password');
+				cur.delete('network', 'wan', 'disabled');
+
+				cur.set('network', 'wan6', 'proto', 'dhcpv6');
+				cur.set('network', 'wan6', 'sourcefilter', '0');
+				ensure_wan_zone_integrity(cur, false);
+			} else if (mode == 'wisp') {
+				let chosen_radio = trim(a.wisp_radio || '');
+				let valid_radio = false;
+				for (let r in radios) {
+					if (r.name == chosen_radio)
+						valid_radio = true;
+				}
+				if (!valid_radio) {
+					// Prefer 5GHz radio, fallback to first radio
+					for (let r in radios) {
+						if (r.band == '5g') {
+							chosen_radio = r.name;
+							break;
+						}
+					}
+					if (!length(chosen_radio))
+						chosen_radio = radios[0].name;
+				}
+
+				cur.set('network', 'wwan', 'interface');
+				cur.set('network', 'wwan', 'proto', 'dhcp');
+				cur.set('network', 'wwan', 'metric', '10');
+
+				cur.set('network', 'wwan6', 'interface');
+				cur.set('network', 'wwan6', 'proto', 'dhcpv6');
+				cur.set('network', 'wwan6', 'device', '@wwan');
+				cur.set('network', 'wwan6', 'reqaddress', 'try');
+				cur.set('network', 'wwan6', 'reqprefix', 'auto');
+				cur.set('network', 'wwan6', 'sourcefilter', '0');
+
+				let wisp_key = a.wisp_key || '';
+				let wisp_enc = length(wisp_key) ? (a.wisp_encryption || 'psk2') : 'none';
+				if (!(wisp_enc in [ 'none', 'psk', 'psk2', 'sae', 'sae-mixed', 'psk-mixed' ]))
+					wisp_enc = length(wisp_key) ? 'psk2' : 'none';
+
+				cur.set('wireless', 'onboarding_wisp', 'wifi-iface');
+				cur.set('wireless', 'onboarding_wisp', 'device', chosen_radio);
+				cur.set('wireless', 'onboarding_wisp', 'mode', 'sta');
+				cur.set('wireless', 'onboarding_wisp', 'network', 'wwan');
+				cur.set('wireless', 'onboarding_wisp', 'ssid', trim(a.wisp_ssid));
+				cur.set('wireless', 'onboarding_wisp', 'encryption', wisp_enc);
+				if (length(wisp_key)) {
+					cur.set('wireless', 'onboarding_wisp', 'key', wisp_key);
+					if (wisp_enc == 'sae' || wisp_enc == 'sae-mixed')
+						cur.set('wireless', 'onboarding_wisp', 'ieee80211w', '1');
+				} else {
+					cur.delete('wireless', 'onboarding_wisp', 'key');
+				}
+				cur.delete('wireless', 'onboarding_wisp', 'disabled');
+
+				ensure_wan_zone_integrity(cur, true);
+				reload_wifi = true;
+			} else if (mode == 'bypass') {
+				target_ip = trim(a.bypass_ip);
+				cur.set('network', 'lan', 'ipaddr', target_ip);
+				cur.set('network', 'lan', 'gateway', trim(a.bypass_gateway));
+				cur.set('network', 'lan', 'dns', trim(a.bypass_gateway));
+				cur.set('dhcp', 'lan', 'ignore', '1');
+				cur.set('dhcp', 'lan', 'ra', 'disabled');
+				cur.set('dhcp', 'lan', 'dhcpv6', 'disabled');
+			}
+
+			// Configure Wi-Fi 7 AP SSIDs & encryption while keeping full-bandwidth htmode/noscan intact
+			let wifi_changed = false;
+			if (has_wifi) {
+				let aps = find_ap_ifaces(cur, radios);
+				let unified = !!(a.wifi_unified === true || a.wifi_unified === 1 || a.wifi_unified === '1');
+				let new_unified = trim(a.wifi_ssid_unified || 'NovaXWRT') || 'NovaXWRT';
+				let new_5g = trim(a.wifi_ssid_5g || 'NovaXWRT-5G') || 'NovaXWRT-5G';
+				let new_2g = trim(a.wifi_ssid_2g || 'NovaXWRT-2.4G') || 'NovaXWRT-2.4G';
+
+				let apply_ap = function(ap_item, desired_ssid) {
+					if (!ap_item) return;
+					if (ap_item.ssid != desired_ssid) {
+						cur.set('wireless', ap_item.section, 'ssid', desired_ssid);
+						wifi_changed = true;
+					}
+					if (length(wifi_pwd) >= 8) {
+						cur.set('wireless', ap_item.section, 'encryption', 'sae-mixed');
+						cur.set('wireless', ap_item.section, 'key', wifi_pwd);
+						cur.set('wireless', ap_item.section, 'ieee80211w', '1');
+						wifi_changed = true;
+					} else if (!ap_item.has_key) {
+						cur.set('wireless', ap_item.section, 'encryption', 'none');
+						cur.delete('wireless', ap_item.section, 'key');
+					}
+				};
+
+				apply_ap(aps.ap_5g, unified ? new_unified : new_5g);
+				apply_ap(aps.ap_2g, unified ? new_unified : new_2g);
+				if (wifi_changed)
+					reload_wifi = true;
+			}
+
+			// Mark onboarding completed and persist all UCI changes before returning
+			cur.set('onboarding', 'config', 'onboarding');
+			cur.set('onboarding', 'config', 'completed', '1');
+
+			cur.commit('network');
+			cur.commit('dhcp');
+			cur.commit('firewall');
+			if (has_wifi)
+				cur.commit('wireless');
+			cur.commit('onboarding');
+
+			schedule_reload(reload_wifi);
+
+			return {
+				ok: true,
+				mode: mode,
+				wifi_changed: wifi_changed,
+				redirect_ip: target_ip
+			};
+		}
+	}
+};
+
+return { 'luci.onboarding': methods };

@@ -1,50 +1,54 @@
-# ImmortalWrt 25.12 Dual-Platform Custom Firmware (GL-MT3600BE & x86_64)
+# NovaXWRT 25.12 — High-Performance Dual-Platform Firmware (GL-MT3600BE & x86_64)
 
-基于 [`chasey-dev/immortalwrt-mt798x-rebase`](https://github.com/chasey-dev/immortalwrt-mt798x-rebase)（`25.12-dev-wifi7` 分支）定制的双平台 ImmortalWrt 25.12 固件工程：
+**NovaXWRT** 是基于 [`chasey-dev/immortalwrt-mt798x-rebase`](https://github.com/chasey-dev/immortalwrt-mt798x-rebase)（`25.12-dev-wifi7` 分支）深度定制的高性能双平台固件工程，主打 **「开箱即满血完美默认配置、一屏极简配网、零冗余兼容包」**：
 
-- **GL.iNet GL-MT3600BE**（MT7987A + MT7993 闭源 Wi-Fi 7 SDK + HNAT / WARP 硬件加速）
-- **`x86_64` 通用镜像**（EFI `squashfs-combined-efi.img.gz` + `squashfs-combined-efi.qcow2`）
+- **GL.iNet GL-MT3600BE**：MT7987A 锁定满血 `2.0 GHz` + MT7993 闭源 Wi-Fi 7 SDK（5GHz 满血 `160 MHz` + 2.4GHz 满血 `40 MHz`）+ HNAT / WARP 硬件加速 + 原生纯 JS 静音风扇温控
+- **`x86_64` 通用镜像**：1024MB rootfs，同时输出 EFI `novaxwrt-x86-64-generic-squashfs-combined-efi.img.gz` 与 `novaxwrt-x86-64-generic-squashfs-combined-efi.qcow2`
+
+项目地址：**[`https://github.com/HenryHu888/NovaXWRT`](https://github.com/HenryHu888/NovaXWRT)**
 
 ## 核心特性
 
-1. **全套底层补丁与驱动修复**
-   - **闭源 Wi-Fi 7 MLO 握手修复（Issue #154）**：`028-set-bss-index-for-each-peer-mld-link.patch`。
-   - **`luci-app-eqos-mtk` 2500 Mbps 解锁**：同步解除 `eqos`、`init.d/eqos` 与前端 `eqos.js` 的 1000M 上限至 2500M。
-   - **SONiC FullCone NAT（`mufeng05/openwrt-sonic-fullcone`）**：内核 6.12 + `libnftnl` + `nftables` + `iptables` + `firewall4` + `luci-app-firewall` 深度整合；改造 `fw4.uc` 将 `zone.fullcone6` 独立并默认关闭，出厂仅开启 **IPv4 WAN UDP FullCone**，IPv6 走标准 `masquerade`；同步更新 `luci-app-turboacc-mtk` 状态检测。
-   - **MT3600BE 专属风扇温控（`dailook/mt3600be-fanctrl`）**：修复重复 `BuildPackage` 及温区越权问题，严禁将绑定 `cpufreq` 的 CPU 温区切换为 `user_space`，完整保留 MT7987A 117°C 硬件降频保护，出厂静音曲线开启。
-   - **MT7987A `cpufreq` 默认策略**：为 `mediatek/filogic` 自动启用 `schedutil`。
-   - **唯一主题 `luci-theme-vantage` + `luci-app-vantage`**：彻底移除其他 LuCI 主题依赖，仅保留 Vantage 及双中文包。
+1. **一屏极简开箱配网向导 `luci-app-onboarding`（纯 JS + `rpcd` ucode，双平台内置）**
+   - **首启自动进入 + 一键跳过 + 菜单常驻**：首次登录后台自动跳转 `/cgi-bin/luci/admin/onboarding`，右上角可随时「跳过向导」直达 Vantage 仪表盘，侧边栏「系统 → 开箱配网向导」常驻可重开。
+   - **三卡片极简布局**：
+     - **上网方式**：实时显示 WAN 物理口插线与速率，支持动态 IP (DHCP)、宽带拨号 (PPPoE)、静态 IP，以及平台专属模式（MT3600BE 无线中继 WISP 扫描连接 / `x86_64` 一键旁路由模式）。
+     - **Wi-Fi 7 无线设置**（无无线网卡设备自动隐藏）：支持双频合一（`NovaXWRT`）或分频（`NovaXWRT-5G` / `NovaXWRT-2.4G`），设置 ≥8 位密码自动启用 WPA2/WPA3 混合加密，同时保持 160MHz + 40MHz 满血频宽不变。
+     - **后台管理密码**：支持勾选「与 Wi-Fi 密码相同」少输一次，后端通过管道安全调用 `passwd` 更新 `root` 密码。
 
-2. **自研可视化插件 `luci-app-v6dns-policy`（纯客户端 JS + `rpcd` ucode，无 Lua）**
-   - **全局开关与状态自测**：策略接管开关、LAN 53 端口劫持、853 DoT 阻断、MosDNS 与 `@ipv6_allow_static` / `@ipv6_allow_dyn` 实时状态、清空缓存按钮及 `127.0.0.1#53` / `#5335` 域名解析与防火墙集合命中自测。
-   - **强制 DNS 记录（A / AAAA 覆盖）**：严格按 `qtype 1` / `qtype 28` 隔离生成规则，支持可选屏蔽另一协议栈及自动写入 `@ipv6_allow_static`。
-   - **自定义 DNS 转发**：支持自定义上游、强制国内直连 DoH、强制 PassWall 代理解析、可选放行 AAAA 及自动同步 `dnsmasq rebind_domain`。
-   - **IPv6 访问与解析白名单**：白名单域名（支持勾选「强制走 IPv6」屏蔽 A 记录以应对纯 ULA RFC 6724 偏好）+ 静态目标 IPv6/CIDR 网段表。出厂所有规则表默认空白。
+2. **原生纯 JS 静音风扇温控 `luci-app-novax-fanctrl`（GL-MT3600BE 专属，零 Lua 依赖）**
+   - 彻底告别旧版 Lua 风扇插件与历史配置迁移包，采用 100% 原生 OpenWrt 25.12 客户端 JS + `rpcd` ucode + shell 守护进程。
+   - 同步采集 CPU、MT7993 Wi-Fi 7 与 2.5G PHY 三路温度取最高值调速，**绝不将 CPU 温区切换为 `user_space`**，完整保留 MT7987A 内核 117°C 硬件过热降频保护。
+   - 出厂即启用平滑静音曲线（`<52°C` 停转 0%、`55°C` 20%、`65°C` 45%、`76°C+` 100%、`3°C` 迟滞），支持在「系统 → 风扇温控」实时查看三路温度与切换手动固定转速。
 
-3. **零泄露 DNS 与双集合 IPv6 防火墙架构**
-   - 内网默认管理地址 `10.0.0.1/24`，固定 ULA 前缀 `fd00:3600:be::/48`（`ip6class='local'` + `ra_default='1'` + `wan6.sourcefilter='0'`）配合 WAN6 `masq6='1'` 硬件 NAT66。
-   - `dnsmasq-full` 唯一上游指向本地 MosDNS v5（`127.0.0.1#5335`）；非白名单 `qtype 65`（HTTPS/SVCB）与 `qtype 28`（AAAA）在查缓存与上游前直接返回 `RCODE 0` 空应答；获准 AAAA（含缓存命中）以 `/128` 掩码写入 `@ipv6_allow_dyn`。
-   - 预置单核 `sing-box` 的 PassWall（出厂关闭，TPROXY + `ipv6_tproxy='0'` + 跳过 53/853 与内网/ULA 网段）；PassWall 未启动时国内 DoH 独立正常解析，境外域名快速返回 `SERVFAIL` 零泄露。
-   - 预置 WireGuard `wg0` 接口模板（默认关闭，`mtu='1412'`）与 `lan <-> wg` 双向转发区。
+3. **自研可视化策略插件 `luci-app-v6dns-policy`（纯 JS + `rpcd` ucode，零 Lua 依赖）**
+   - **全局开关与诊断自测**：LAN 53 端口劫持、853 DoT 阻断、MosDNS 与 `@ipv6_allow_static` / `@ipv6_allow_dyn` 实时状态、一键清空缓存及 `127.0.0.1#53` / `#5335` 域名解析与防火墙集合命中自测。
+   - **强制 DNS 记录（A / AAAA 覆盖）**、**自定义 DNS 转发**与 **IPv6 访问与解析白名单**（含「强制走 IPv6」屏蔽 A 记录开关），出厂所有规则表保持空白。
 
-4. **双平台差异化调优**
-   - **GL-MT3600BE**：默认开放首启 Wi-Fi（`ImmortalWrt-2.4G` `noscan=0`、`ImmortalWrt-5G` 信道 `149` / `EHT80` / `CN`）、HNAT + WARP 硬件加速、`zram-swap` (`zstd`, `vm.swappiness=20`)、开机关闭 `eth0` EEE、侧面物理开关 `BTN_0` 幂等控制脚本。
-   - **`x86_64`**：1024MB rootfs、EFI + QCOW2 双格式、主流有线/万兆/虚拟化驱动 + Intel/AMD 微码 + `irqbalance` + 软件流量卸载与 `packet_steering=2`。
+4. **满血底层补丁与零泄露网络架构**
+   - **闭源 Wi-Fi 7 满血默认**：5GHz 信道 `36` + `EHT160`（160 MHz），2.4GHz `EHT40` + `noscan=1`（40 MHz 满血不回退），内置 Issue #154 MLO 握手修复补丁。
+   - **MT7987A CPU 锁定满血 `2.0 GHz`**：`cpufreq` 出厂默认 `performance` (`2000000`) 并在首次启动立即生效。
+   - **SONiC FullCone NAT**：内核 6.12 + `libnftnl` + `nftables` + `iptables` + `firewall4` + LuCI 深度整合，出厂默认开启 **IPv4 WAN UDP FullCone**，关闭 IPv6 FullCone（IPv6 走硬件 NAT66）。
+   - **`luci-app-eqos-mtk` 2500 Mbps 解锁**：解除全链路 1000M 上限至 2500M。
+   - **唯一主题 `luci-theme-vantage` + `luci-app-vantage`**：深浅色自适应现代技术控制台，双中文语言包齐全。
+   - **零泄露 DNS & IPv6 防火墙**：内网管理地址 `10.0.0.1/24`，固定 ULA `fd00:3600:be::/48` + WAN6 `masq6='1'` 硬件 NAT66；`dnsmasq-full` 唯一上游指向本地 MosDNS v5（`127.0.0.1#5335`）；预置单核 `sing-box` PassWall（默认关闭）与 WireGuard `wg0` 模板（默认关闭）；`apk` 软件源默认指向国内中科大镜像。
 
 ## 目录结构
 
 ```text
-├── configs/                    # 双平台精简构建配置（mt3600be.config / x86_64.config）
+├── configs/                        # 双平台精简构建配置（mt3600be.config / x86_64.config）
 ├── packages/
-│   └── luci-app-v6dns-policy/  # 自研 IPv6 & DNS 策略管理 LuCI 插件
-├── patches/                    # 全部底层、驱动与组件补丁
-├── files-common/               # 双平台公共预置配置与调优脚本
-├── files-mt3600be/             # GL-MT3600BE 专属预置文件
-├── files-x86_64/               # x86_64 专属预置文件
-└── scripts/                    # 补丁应用、叠加目录装配与远程容器编译脚本
+│   ├── luci-app-onboarding/        # 一屏式开箱配网向导（纯 JS + ucode）
+│   ├── luci-app-novax-fanctrl/     # 原生静音风扇温控（纯 JS + ucode，MT3600BE）
+│   └── luci-app-v6dns-policy/      # IPv6 & DNS 策略管理插件（纯 JS + ucode）
+├── patches/                        # 全部底层、驱动与组件补丁
+├── files-common/                   # 双平台公共预置配置、Banner 与调优脚本
+├── files-mt3600be/                 # GL-MT3600BE 专属预置文件
+├── files-x86_64/                   # x86_64 专属预置文件
+└── scripts/                        # 补丁应用、叠加目录装配与远程容器编译脚本
 ```
 
-## 编译方式（推荐使用 Ubuntu 24.04 容器隔离宿主机高版本 GCC）
+## 编译方式（Ubuntu 24.04 容器隔离）
 
 ```bash
 # 在本地设置远端编译机 SSH 别名与目录（或写入被 .gitignore 忽略的 .env.local）
@@ -53,15 +57,18 @@ REMOTE_DIR='$HOME/immortalwrt-dual-build' \
 BUILD_JOBS=32 \
 ./scripts/build-remote.sh mt3600be
 
-# 仅编译 x86_64
+# 编译 x86_64
 BUILD_HOST=your-linux-builder \
 REMOTE_DIR='$HOME/immortalwrt-dual-build' \
 BUILD_JOBS=32 \
 ./scripts/build-remote.sh x86_64
 ```
 
-## 刷机后默认信息
+## 刷机后默认信息（推荐干净刷机 `sysupgrade -n`）
 
-- **管理地址**：`http://10.0.0.1`（默认用户 `root`，无密码）
-- **GL-MT3600BE 首启 Wi-Fi**：`ImmortalWrt-2.4G` / `ImmortalWrt-5G`（无密码开放 AP，建议首次登录后立即在无线配置中设置密码）
-- **固件校验**：请从 GitHub Releases 下载对应平台的 `sha256sums-*.txt` 核验完整性后再刷入。
+- **固件文件名**：
+  - GL-MT3600BE：`novaxwrt-mediatek-filogic-glinet_gl-mt3600be-squashfs-sysupgrade.bin`
+  - `x86_64`：`novaxwrt-x86-64-generic-squashfs-combined-efi.img.gz` / `.qcow2`
+- **默认管理地址**：`http://10.0.0.1`（主机名 `NovaXWRT`，默认用户 `root`，无密码；首次登录自动进入开箱配网向导）
+- **GL-MT3600BE 首启 Wi-Fi**：`NovaXWRT-5G`（160 MHz） / `NovaXWRT-2.4G`（40 MHz），无密码开放 AP，可在开箱向导中一键设密或开启双频合一 `NovaXWRT`
+- **固件校验**：请从 [GitHub Releases](https://github.com/HenryHu888/NovaXWRT/releases) 下载对应平台的 `sha256sums-*.txt` 核验完整性后再刷入。

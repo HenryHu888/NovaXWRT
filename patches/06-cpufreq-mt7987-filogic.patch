@@ -5,7 +5,7 @@
  		echo "$CPU_POLICYS" | grep -q "1" && uci_write_config 1 performance 600000 1200000
  		;;
 +	"mediatek/filogic")
-+		uci_write_config 0 schedutil
++		uci_write_config 0 performance 2000000 "$CPU_MAX_FREQ"
 +		;;
  	"mediatek/mt7622")
  		uci_write_config 0 ondemand 600000 1350000 10 50
