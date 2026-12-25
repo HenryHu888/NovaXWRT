@@ -1,0 +1,60 @@
+diff --git a/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall b/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
+index 110e16b..cce9c29 100755
+--- a/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
++++ b/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
+@@ -3,6 +3,8 @@
+ START=99
+ STOP=15
+ 
++ulimit -n 65535 2>/dev/null || true
++
+ ROOT="${IPKG_INSTROOT:-}"
+ . "$ROOT/usr/share/passwall/utils.sh"
+ APP_FILE=${APP_PATH}/app.sh
+diff --git a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
+index 36ce6f8..92dc17b 100755
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
+@@ -2490,6 +2490,35 @@ local execute = function()
+ 		for _, result in ipairs(nodeResult) do
+ 			uci_set(result.sub_cfg[".name"], "md5", result.md5)
+ 		end
++		-- NovaXWRT zero-config activation: bind all subscribed groups into novax_auto and enable PassWall
++		local novax_sec = uci_get("novax_auto")
++		if novax_sec and novax_sec[".type"] == "nodes" then
++			local grp_seen = {}
++			local grp_list = {}
++			local normal_cnt = 0
++			uci_foreach("nodes", function(n)
++				local proto = n.protocol or ""
++				if proto ~= "_urltest" and proto ~= "_shunt" and proto ~= "_balancing" and proto ~= "_iface" and n.address and n.address ~= "" then
++					normal_cnt = normal_cnt + 1
++					local g = (n.group and n.group ~= "") and n.group or "default"
++					local eg = UrlEncode(g)
++					if not grp_seen[eg] then
++						grp_seen[eg] = true
++						grp_list[#grp_list + 1] = eg
++					end
++				end
++			end)
++			if normal_cnt > 0 and #grp_list > 0 then
++				uci_set("novax_auto", "node_add_mode", "batch")
++				uci_set("novax_auto", "node_group", table.concat(grp_list, " "))
++				local cur_node = uci_get("@global[0]", "node") or ""
++				if cur_node == "" or cur_node == "nil" or cur_node == "novax_auto" then
++					uci_set("@global[0]", "node", "novax_auto")
++				end
++				uci_set("@global[0]", "enabled", "1")
++				nodes_changed = true
++			end
++		end
+ 		if nodes_changed or next(info_changed) then
+ 			uci_save(true)
+ 			restart_required = nodes_changed
+@@ -2527,5 +2556,5 @@ end
+ update_lock:close()
+ if restart_required then
+ 	local action = arg[3] == "cron" and " cron" or ""
+-	luci.sys.call("/etc/init.d/passwall restart" .. action .. " > /dev/null 2>&1 &")
++	luci.sys.call("(/etc/init.d/passwall restart" .. action .. "; sleep 2; [ -x /usr/sbin/v6dns-policy-apply ] && /usr/sbin/v6dns-policy-apply apply) > /dev/null 2>&1 &")
+ end

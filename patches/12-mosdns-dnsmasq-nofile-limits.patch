@@ -1,0 +1,22 @@
+--- a/package/luci-app-mosdns/root/etc/init.d/mosdns
++++ b/package/luci-app-mosdns/root/etc/init.d/mosdns
+@@ -845,6 +845,7 @@
+ 	procd_append_param command -d "/etc/mosdns"
+ 	procd_set_param stdout 1
+ 	procd_set_param stderr 1
++	procd_set_param limits nofile="65535 65535"
+ 	procd_set_param respawn
+ 	procd_close_instance mosdns
+ 
+diff --git a/package/network/services/dnsmasq/files/dnsmasq.init b/package/network/services/dnsmasq/files/dnsmasq.init
+index 659ea59..8a58b9f 100755
+--- a/package/network/services/dnsmasq/files/dnsmasq.init
++++ b/package/network/services/dnsmasq/files/dnsmasq.init
+@@ -1267,6 +1267,7 @@ dnsmasq_start()
+ 	procd_set_param command $PROG -C $CONFIGFILE -k -x /var/run/dnsmasq/dnsmasq."${cfg}".pid
+ 	procd_set_param file $CONFIGFILE
+ 	[ -n "$user_dhcpscript" ] && procd_set_param env USER_DHCPSCRIPT="$user_dhcpscript"
++	procd_set_param limits nofile="65535 65535"
+ 	procd_set_param respawn
+ 
+ 	local instance_ifc instance_netdev

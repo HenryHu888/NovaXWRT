@@ -5,13 +5,13 @@
 			"ubus": {
 				"luci.onboarding": [ "check", "get_state", "scan_wifi" ]
 			},
-			"uci": [ "onboarding" ]
+			"uci": [ "onboarding", "passwall" ]
 		},
 		"write": {
 			"ubus": {
-				"luci.onboarding": [ "skip", "apply" ]
+				"luci.onboarding": [ "skip", "apply", "subscribe_passwall" ]
 			},
-			"uci": [ "onboarding" ]
+			"uci": [ "onboarding", "passwall" ]
 		}
 	}
 }

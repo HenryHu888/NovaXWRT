@@ -1,0 +1,13 @@
+#!/bin/sh /etc/rc.common
+
+START=92
+
+start() {
+	[ -w /sys/module/nf_conntrack/parameters/hashsize ] && printf '65536\n' > /sys/module/nf_conntrack/parameters/hashsize 2>/dev/null || true
+	if command -v ip >/dev/null 2>&1; then
+		for dev in /sys/class/net/eth* /sys/class/net/en* /sys/class/net/br-lan; do
+			[ -d "$dev" ] || continue
+			ip link set dev "$(basename "$dev")" txqueuelen 5000 >/dev/null 2>&1 || true
+		done
+	fi
+}

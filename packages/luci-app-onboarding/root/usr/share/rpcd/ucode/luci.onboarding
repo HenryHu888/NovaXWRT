@@ -34,6 +34,7 @@ function list_radios(cur) {
 			band: sec.band || '',
 			htmode: sec.htmode || '',
 			channel: sec.channel || 'auto',
+			country: sec.country || 'AU',
 			disabled: sec.disabled == '1'
 		});
 	});
@@ -45,31 +46,40 @@ function find_ap_ifaces(cur, radios) {
 	for (let r in radios)
 		radio_band[r.name] = r.band;
 
+	let mlo_ap = null;
+	let iot_ap = null;
 	let ap_2g = null;
 	let ap_5g = null;
-	let all_aps = [];
 
 	cur.foreach('wireless', 'wifi-iface', function(sec) {
 		if ((sec.mode || 'ap') != 'ap')
 			return;
+		let is_mlo = (sec.mlo == '1' || sec.mlo === true);
 		let dev = (type(sec.device) == 'array') ? sec.device[0] : sec.device;
 		let band = radio_band[dev] || '';
 		let item = {
 			section: sec['.name'],
 			device: dev || '',
+			devices: (type(sec.device) == 'array') ? sec.device : (dev ? [ dev ] : []),
 			band: band,
+			mlo: is_mlo,
 			ssid: sec.ssid || '',
 			encryption: sec.encryption || 'none',
+			key: sec.key || '',
 			has_key: (type(sec.key) == 'string' && length(sec.key) > 0)
 		};
-		push(all_aps, item);
-		if (band == '2g' && !ap_2g)
+		if (is_mlo && !mlo_ap) {
+			mlo_ap = item;
+		} else if (sec['.name'] == 'novax_iot') {
+			iot_ap = item;
+		} else if (band == '2g' && !ap_2g) {
 			ap_2g = item;
-		else if (band == '5g' && !ap_5g)
+		} else if (band == '5g' && !ap_5g) {
 			ap_5g = item;
+		}
 	});
 
-	return { ap_2g, ap_5g, all_aps };
+	return { mlo_ap, iot_ap, ap_2g, ap_5g };
 }
 
 function find_wan_zone(cur) {
@@ -165,6 +175,77 @@ function get_wan_link_info(cur, ub) {
 	};
 }
 
+function get_passwall_info(cur) {
+	let installed = access('/etc/config/passwall') ? true : false;
+	if (!installed) {
+		return {
+			installed: false,
+			enabled: false,
+			sub_remark: '主订阅',
+			sub_url: '',
+			node_count: 0
+		};
+	}
+
+	cur.load('passwall');
+	let enabled = (cur.get('passwall', '@global[0]', 'enabled') == '1');
+	let sub_remark = '主订阅';
+	let sub_url = '';
+	let first_sub = null;
+
+	cur.foreach('passwall', 'subscribe_list', function(sec) {
+		if (sec['.name'] == 'sub_novax' || !first_sub) {
+			first_sub = sec;
+		}
+	});
+	if (first_sub) {
+		sub_remark = first_sub.remark || '主订阅';
+		sub_url = first_sub.url || '';
+	}
+
+	let node_count = 0;
+	cur.foreach('passwall', 'nodes', function(sec) {
+		let proto = sec.protocol || '';
+		if (proto != '_urltest' && proto != '_shunt' && proto != '_balancing' && proto != '_iface' &&
+			type(sec.address) == 'string' && length(sec.address) > 0) {
+			node_count++;
+		}
+	});
+
+	return {
+		installed: true,
+		enabled: enabled,
+		sub_remark: sub_remark,
+		sub_url: sub_url,
+		node_count: node_count
+	};
+}
+
+function save_passwall_sub(cur, remark, url) {
+	let r = trim(remark || '主订阅');
+	if (!length(r) || lc(r) == 'default')
+		r = '主订阅';
+
+	cur.load('passwall');
+	cur.set('passwall', 'sub_novax', 'subscribe_list');
+	cur.set('passwall', 'sub_novax', 'remark', r);
+	cur.set('passwall', 'sub_novax', 'url', trim(url));
+	cur.set('passwall', 'sub_novax', 'allowInsecure', '1');
+	cur.set('passwall', 'sub_novax', 'auto_update', '1');
+	cur.set('passwall', 'sub_novax', 'week_update', '7');
+	cur.set('passwall', 'sub_novax', 'time_update', '4');
+	cur.set('passwall', 'sub_novax', 'user_agent', 'v2rayN/7.0');
+	cur.set('passwall', 'sub_novax', 'filter_keyword_mode', 'global');
+	cur.set('passwall', 'sub_novax', 'ss_type', 'sing-box');
+	cur.set('passwall', 'sub_novax', 'trojan_type', 'sing-box');
+	cur.set('passwall', 'sub_novax', 'vmess_type', 'sing-box');
+	cur.set('passwall', 'sub_novax', 'vless_type', 'sing-box');
+	cur.set('passwall', 'sub_novax', 'hysteria2_type', 'sing-box');
+	cur.set('passwall', 'sub_novax', 'other_type', 'sing-box');
+	cur.delete('passwall', 'sub_novax', 'md5');
+	cur.commit('passwall');
+}
+
 function set_root_password(pwd) {
 	if (type(pwd) != 'string' || !length(pwd))
 		return { ok: true, changed: false };
@@ -201,11 +282,18 @@ function normalize_scan_enc(enc) {
 	return 'psk2';
 }
 
-function schedule_reload(reload_wifi) {
-	let cmd = reload_wifi
-		? '(sleep 2; /etc/init.d/network reload; /etc/init.d/dnsmasq reload; /etc/init.d/firewall reload; [ -x /sbin/wifi ] && wifi reload) </dev/null >/dev/null 2>&1 &'
-		: '(sleep 2; /etc/init.d/network reload; /etc/init.d/dnsmasq reload; /etc/init.d/firewall reload) </dev/null >/dev/null 2>&1 &';
-	system(cmd);
+function schedule_reload(reload_wifi, run_sub) {
+	let steps = [
+		'sleep 2',
+		'/etc/init.d/network reload',
+		'/etc/init.d/dnsmasq reload',
+		'/etc/init.d/firewall reload'
+	];
+	if (reload_wifi)
+		push(steps, '[ -x /sbin/wifi ] && wifi reload');
+	if (run_sub)
+		push(steps, 'sleep 3; [ -f /usr/share/passwall/subscribe.lua ] && /usr/bin/lua /usr/share/passwall/subscribe.lua start sub_novax manual');
+	system(`(${join('; ', steps)}) </dev/null >/dev/null 2>&1 &`);
 }
 
 const methods = {
@@ -268,12 +356,17 @@ const methods = {
 			}
 
 			let aps = find_ap_ifaces(cur, radios);
-			let ssid_5g = aps.ap_5g ? aps.ap_5g.ssid : 'NovaXWRT-5G';
-			let ssid_2g = aps.ap_2g ? aps.ap_2g.ssid : 'NovaXWRT-2.4G';
-			let unified = (aps.ap_5g && aps.ap_2g && length(ssid_5g) > 0 && ssid_5g == ssid_2g);
-			let has_wifi_key = !!((aps.ap_5g && aps.ap_5g.has_key) || (aps.ap_2g && aps.ap_2g.has_key));
+			let mlo_enabled = !!aps.mlo_ap;
+			let mlo_ssid = aps.mlo_ap ? aps.mlo_ap.ssid : (aps.ap_5g ? aps.ap_5g.ssid : 'NovaXWRT');
+			let has_wifi_key = !!(
+				(aps.mlo_ap && aps.mlo_ap.has_key) ||
+				(aps.ap_5g && aps.ap_5g.has_key) ||
+				(aps.ap_2g && aps.ap_2g.has_key)
+			);
+			let is_default_key = !!(aps.mlo_ap && aps.mlo_ap.key == '12345678');
 
 			let link = get_wan_link_info(cur, ub);
+			let passwall = get_passwall_info(cur);
 			if (ub) ub.disconnect();
 
 			return {
@@ -299,14 +392,16 @@ const methods = {
 				wifi: {
 					has_wifi: has_wifi,
 					radios: radios,
-					unified: unified,
-					ssid_unified: unified ? ssid_5g : 'NovaXWRT',
-					ssid_5g: ssid_5g,
-					ssid_2g: ssid_2g,
+					mlo_enabled: mlo_enabled,
+					ssid: mlo_ssid,
 					has_key: has_wifi_key,
+					is_default_key: is_default_key,
+					iot_enabled: !!aps.iot_ap,
+					iot_ssid: aps.iot_ap ? aps.iot_ap.ssid : 'NovaXWRT-IoT',
 					wisp_radio: wisp_sec ? (wisp_sec.device || '') : '',
 					wisp_ssid: wisp_sec ? (wisp_sec.ssid || '') : ''
-				}
+				},
+				passwall: passwall
 			};
 		}
 	},
@@ -385,6 +480,47 @@ const methods = {
 		}
 	},
 
+	subscribe_passwall: {
+		args: {
+			remark: '主订阅',
+			url: ''
+		},
+		call: function(req) {
+			if (!access('/etc/config/passwall') || !access('/usr/share/passwall/subscribe.lua'))
+				return { ok: false, error: 'PassWall is not installed' };
+
+			let url = trim(req.args?.url || '');
+			let remark = trim(req.args?.remark || '主订阅');
+			if (!match(url, /^https?:\/\/[^\s"'<>]+$/))
+				return { ok: false, error: 'Please enter a valid HTTP/HTTPS subscription URL' };
+
+			let cur = cursor();
+			save_passwall_sub(cur, remark, url);
+
+			let p = popen('/usr/bin/lua /usr/share/passwall/subscribe.lua start sub_novax manual 2>&1', 'r');
+			if (!p)
+				return { ok: false, error: 'Failed to launch PassWall subscriber' };
+			p.read('all');
+			p.close();
+
+			let cur2 = cursor();
+			let pw = get_passwall_info(cur2);
+			if (pw.node_count > 0) {
+				return {
+					ok: true,
+					count: pw.node_count,
+					enabled: pw.enabled
+				};
+			}
+
+			return {
+				ok: false,
+				count: 0,
+				error: 'No valid proxy nodes were imported from this subscription URL. Please check WAN connectivity and URL.'
+			};
+		}
+	},
+
 	apply: {
 		args: {
 			wan_mode: 'dhcp',
@@ -399,11 +535,12 @@ const methods = {
 			wisp_encryption: '',
 			bypass_ip: '',
 			bypass_gateway: '',
-			wifi_unified: false,
-			wifi_ssid_unified: '',
-			wifi_ssid_5g: '',
-			wifi_ssid_2g: '',
+			wifi_ssid: '',
 			wifi_password: '',
+			wifi_iot_enabled: false,
+			wifi_iot_ssid: '',
+			passwall_remark: '',
+			passwall_url: '',
 			admin_password: ''
 		},
 		call: function(req) {
@@ -422,7 +559,6 @@ const methods = {
 			let radios = list_radios(cur);
 			let has_wifi = (length(radios) > 0);
 
-			// Validate inputs before mutating UCI
 			if (mode == 'pppoe') {
 				if (!length(trim(a.pppoe_user || '')) || !length(a.pppoe_pass || ''))
 					return { ok: false, error: 'PPPoE username and password are required' };
@@ -445,7 +581,11 @@ const methods = {
 			if (has_wifi && length(wifi_pwd) > 0 && length(wifi_pwd) < 8)
 				return { ok: false, error: 'Wi-Fi password must be at least 8 characters' };
 
-			// Update root password first so any failure aborts cleanly
+			let pw_url = trim(a.passwall_url || '');
+			if (length(pw_url) > 0 && !match(pw_url, /^https?:\/\/[^\s"'<>]+$/))
+				return { ok: false, error: 'Please enter a valid HTTP/HTTPS PassWall subscription URL' };
+
+			// Update root password first so any error aborts cleanly
 			let admin_pwd = a.admin_password || '';
 			if (length(admin_pwd) > 0) {
 				let pw_res = set_root_password(admin_pwd);
@@ -453,7 +593,6 @@ const methods = {
 					return { ok: false, error: pw_res.error };
 			}
 
-			// Remember original physical WAN device
 			let orig_wan_dev = cur.get('onboarding', 'config', 'wan_device') ||
 				cur.get('network', 'wan', 'device') || '';
 			if (length(orig_wan_dev)) {
@@ -461,7 +600,6 @@ const methods = {
 				cur.set('onboarding', 'config', 'wan_device', orig_wan_dev);
 			}
 
-			// Clean up stale WISP & side-router settings unless selected
 			if (mode != 'wisp') {
 				if (cur.get('wireless', 'onboarding_wisp'))
 					cur.delete('wireless', 'onboarding_wisp');
@@ -484,7 +622,6 @@ const methods = {
 			let target_ip = cur.get('network', 'lan', 'ipaddr') || '10.0.0.1';
 			let reload_wifi = false;
 
-			// Configure WAN / Internet mode
 			if (mode == 'dhcp') {
 				cur.set('network', 'wan', 'proto', 'dhcp');
 				if (length(orig_wan_dev))
@@ -516,7 +653,6 @@ const methods = {
 				cur.delete('network', 'wan', 'dns');
 				cur.delete('network', 'wan', 'disabled');
 
-				// Keep wan6 dhcpv6 + sourcefilter=0 + fw4 masq6=1 + mtu_fix=1 intact
 				cur.set('network', 'wan6', 'proto', 'dhcpv6');
 				cur.set('network', 'wan6', 'device', '@wan');
 				cur.set('network', 'wan6', 'reqaddress', 'try');
@@ -546,7 +682,6 @@ const methods = {
 						valid_radio = true;
 				}
 				if (!valid_radio) {
-					// Prefer 5GHz radio, fallback to first radio
 					for (let r in radios) {
 						if (r.band == '5g') {
 							chosen_radio = r.name;
@@ -600,39 +735,93 @@ const methods = {
 				cur.set('dhcp', 'lan', 'dhcpv6', 'disabled');
 			}
 
-			// Configure Wi-Fi 7 AP SSIDs & encryption while keeping full-bandwidth htmode/noscan intact
+			// Configure Wi-Fi 7 MLO AP + optional IoT BSS while keeping AU full power & EHT160/EHT40 intact
 			let wifi_changed = false;
 			if (has_wifi) {
 				let aps = find_ap_ifaces(cur, radios);
-				let unified = !!(a.wifi_unified === true || a.wifi_unified === 1 || a.wifi_unified === '1');
-				let new_unified = trim(a.wifi_ssid_unified || 'NovaXWRT') || 'NovaXWRT';
-				let new_5g = trim(a.wifi_ssid_5g || 'NovaXWRT-5G') || 'NovaXWRT-5G';
-				let new_2g = trim(a.wifi_ssid_2g || 'NovaXWRT-2.4G') || 'NovaXWRT-2.4G';
+				let desired_ssid = trim(a.wifi_ssid || 'NovaXWRT') || 'NovaXWRT';
+				let radio_2g = null;
+				for (let r in radios) {
+					cur.set('wireless', r.name, 'country', 'AU');
+					cur.set('wireless', r.name, 'txpower', '100');
+					if (r.band == '2g' && !radio_2g)
+						radio_2g = r.name;
+				}
 
-				let apply_ap = function(ap_item, desired_ssid) {
-					if (!ap_item) return;
-					if (ap_item.ssid != desired_ssid) {
+				let effective_key = length(wifi_pwd) >= 8
+					? wifi_pwd
+					: (aps.mlo_ap?.key || aps.ap_5g?.key || aps.ap_2g?.key || '12345678');
+
+				if (aps.mlo_ap) {
+					let sec = aps.mlo_ap.section;
+					if (aps.mlo_ap.ssid != desired_ssid || (length(wifi_pwd) >= 8 && aps.mlo_ap.key != wifi_pwd))
+						wifi_changed = true;
+					cur.set('wireless', sec, 'ssid', desired_ssid);
+					cur.set('wireless', sec, 'mlo', '1');
+					cur.set('wireless', sec, 'ifname', 'ap-mld0');
+					cur.set('wireless', sec, 'encryption', 'sae');
+					cur.set('wireless', sec, 'key', effective_key);
+					cur.set('wireless', sec, 'sae_pwe', '2');
+					cur.set('wireless', sec, 'ieee80211w', '2');
+					cur.set('wireless', sec, 'mumimo_dl', '1');
+					cur.set('wireless', sec, 'mumimo_ul', '1');
+					cur.set('wireless', sec, 'ofdma_dl', '1');
+					cur.set('wireless', sec, 'ofdma_ul', '1');
+					cur.set('wireless', sec, 'amsdu', '1');
+					cur.set('wireless', sec, 'autoba', '1');
+					cur.set('wireless', sec, 'uapsd', '1');
+					cur.set('wireless', sec, 'wmm', '1');
+					cur.set('wireless', sec, 'ieee80211k', '1');
+					cur.set('wireless', sec, 'rrm_neighbor_report', '1');
+					cur.set('wireless', sec, 'rrm_beacon_report', '1');
+					cur.set('wireless', sec, 'bss_transition', '1');
+				} else {
+					for (let ap_item in [ aps.ap_5g, aps.ap_2g ]) {
+						if (!ap_item) continue;
+						if (ap_item.ssid != desired_ssid || (length(wifi_pwd) >= 8 && ap_item.key != wifi_pwd))
+							wifi_changed = true;
 						cur.set('wireless', ap_item.section, 'ssid', desired_ssid);
-						wifi_changed = true;
+						if (length(wifi_pwd) >= 8) {
+							cur.set('wireless', ap_item.section, 'encryption', 'sae-mixed');
+							cur.set('wireless', ap_item.section, 'key', wifi_pwd);
+							cur.set('wireless', ap_item.section, 'ieee80211w', '1');
+						}
 					}
-					if (length(wifi_pwd) >= 8) {
-						cur.set('wireless', ap_item.section, 'encryption', 'sae-mixed');
-						cur.set('wireless', ap_item.section, 'key', wifi_pwd);
-						cur.set('wireless', ap_item.section, 'ieee80211w', '1');
-						wifi_changed = true;
-					} else if (!ap_item.has_key) {
-						cur.set('wireless', ap_item.section, 'encryption', 'none');
-						cur.delete('wireless', ap_item.section, 'key');
-					}
-				};
+				}
 
-				apply_ap(aps.ap_5g, unified ? new_unified : new_5g);
-				apply_ap(aps.ap_2g, unified ? new_unified : new_2g);
+				let want_iot = !!(a.wifi_iot_enabled === true || a.wifi_iot_enabled === 1 || a.wifi_iot_enabled === '1');
+				if (want_iot && radio_2g) {
+					let iot_ssid = trim(a.wifi_iot_ssid || 'NovaXWRT-IoT') || 'NovaXWRT-IoT';
+					if (!aps.iot_ap || aps.iot_ap.ssid != iot_ssid || aps.iot_ap.key != effective_key)
+						wifi_changed = true;
+					cur.set('wireless', 'novax_iot', 'wifi-iface');
+					cur.set('wireless', 'novax_iot', 'device', radio_2g);
+					cur.set('wireless', 'novax_iot', 'network', 'lan');
+					cur.set('wireless', 'novax_iot', 'mode', 'ap');
+					cur.set('wireless', 'novax_iot', 'ssid', iot_ssid);
+					cur.set('wireless', 'novax_iot', 'encryption', 'sae-mixed');
+					cur.set('wireless', 'novax_iot', 'key', effective_key);
+					cur.set('wireless', 'novax_iot', 'ieee80211w', '1');
+					cur.set('wireless', 'novax_iot', 'mumimo_dl', '1');
+					cur.set('wireless', 'novax_iot', 'mumimo_ul', '1');
+					cur.set('wireless', 'novax_iot', 'ofdma_dl', '1');
+					cur.set('wireless', 'novax_iot', 'ofdma_ul', '1');
+				} else if (aps.iot_ap) {
+					cur.delete('wireless', 'novax_iot');
+					wifi_changed = true;
+				}
+
 				if (wifi_changed)
 					reload_wifi = true;
 			}
 
-			// Mark onboarding completed and persist all UCI changes before returning
+			// Optional PassWall subscription save if user entered a URL and hit main CTA
+			let run_sub = false;
+			if (length(pw_url) > 0 && access('/etc/config/passwall')) {
+				save_passwall_sub(cur, a.passwall_remark || '主订阅', pw_url);
+				run_sub = true;
+			}
+
 			cur.set('onboarding', 'config', 'onboarding');
 			cur.set('onboarding', 'config', 'completed', '1');
 
@@ -643,7 +832,7 @@ const methods = {
 				cur.commit('wireless');
 			cur.commit('onboarding');
 
-			schedule_reload(reload_wifi);
+			schedule_reload(reload_wifi, run_sub);
 
 			return {
 				ok: true,

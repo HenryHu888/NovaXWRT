@@ -9,10 +9,18 @@ uci -q batch <<-EOF
 	commit network
 EOF
 
+if [ -f /etc/config/v6dns_policy ]; then
+	uci -q set v6dns_policy.global.cache_size='131072'
+	uci -q set v6dns_policy.global.lazy_cache_ttl='86400'
+	uci -q commit v6dns_policy
+fi
+
 if [ -f /etc/config/irqbalance ]; then
 	uci -q set irqbalance.irqbalance.enabled='1'
 	uci -q commit irqbalance
 	/etc/init.d/irqbalance enable 2>/dev/null || true
 fi
+
+/etc/init.d/x86-net-tuning enable 2>/dev/null || true
 
 exit 0

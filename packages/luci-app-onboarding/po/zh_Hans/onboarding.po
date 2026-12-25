@@ -9,44 +9,38 @@ msgstr "开箱配网向导"
 msgid "Welcome to NovaXWRT"
 msgstr "欢迎使用 NovaXWRT"
 
-msgid "Performance, hardware offload, NAT66, UDP FullCone, and zero-leak DNS are pre-configured out of the box."
-msgstr "满血性能、硬件加速、NAT66、UDP FullCone 与 MosDNS 防泄露缓存出厂已全部就绪，按需填写即可开始使用。"
+msgid "Full-speed performance, Wi-Fi 7 MLO, BBR+FQ, NAT66, UDP FullCone, MosDNS, and PassWall auto-routing are pre-tuned out of the box."
+msgstr "满血 -O2 性能、Wi-Fi 7 MLO 澳洲满功率、BBR+FQ、硬件加速、NAT66、UDP FullCone 与 PassWall 自动优选均已调优就绪。"
 
 msgid "Skip Wizard (Use Default Config)"
 msgstr "跳过向导（直接使用默认配置）"
 
-msgid "CPU 2.0GHz Full Speed"
-msgstr "CPU 2.0GHz 满血"
+msgid "CPU 2.0GHz -O2"
+msgstr "CPU 2.0GHz · -O2 满血"
 
-msgid "Wi-Fi 7 160MHz + 40MHz"
-msgstr "Wi-Fi 7 160MHz + 40MHz"
+msgid "Wi-Fi 7 MLO (EHT160+40 · AU Max TX)"
+msgstr "Wi-Fi 7 MLO · AU 满功率"
 
-msgid "HNAT & Hardware NAT66"
-msgstr "硬件 NAT & NAT66"
+msgid "HNAT Fast-Bind & NAT66"
+msgstr "HNAT 极速卸载 & NAT66"
 
-msgid "UDP FullCone"
-msgstr "UDP FullCone"
+msgid "BBR + FQ & UDP FullCone"
+msgstr "BBR+FQ & UDP FullCone"
 
 msgid "MosDNS Zero-Leak"
 msgstr "MosDNS 防泄露"
 
-msgid "Silent Fan Curve"
-msgstr "静音智能温控"
+msgid "PassWall Auto-URLTest"
+msgstr "PassWall 订阅即用"
 
-msgid "Wi-Fi 7 Ready"
-msgstr "Wi-Fi 7 就绪"
+msgid "x86_64 -O2 EFI + QCOW2"
+msgstr "x86_64 -O2 · EFI+QCOW2"
+
+msgid "BBR + FQ & Flow Offload"
+msgstr "BBR+FQ & 流量卸载"
 
 msgid "NAT66 & UDP FullCone"
 msgstr "NAT66 & UDP FullCone"
-
-msgid "TCP BBR"
-msgstr "TCP BBR 加速"
-
-msgid "x86_64 EFI + QCOW2"
-msgstr "x86_64 EFI + QCOW2"
-
-msgid "Flow Offloading & BBR"
-msgstr "软件流量卸载 & BBR"
 
 msgid "Internet Connection"
 msgstr "上网方式"
@@ -138,29 +132,71 @@ msgstr "本机同网段 IP"
 msgid "Main Router Gateway IP"
 msgstr "主路由网关 IP"
 
-msgid "Wi-Fi 7 Wireless"
-msgstr "Wi-Fi 7 无线设置"
+msgid "Wi-Fi 7 MLO Wireless"
+msgstr "Wi-Fi 7 MLO 满血无线"
 
-msgid "Smart Dual-Band (Single SSID NovaXWRT)"
-msgstr "双频合一（使用统一名称 NovaXWRT）"
+msgid "Wi-Fi 7 MLO Active (2.4G EHT40 + 5G EHT160 · AU Max TX)"
+msgstr "Wi-Fi 7 MLO 双频聚合已启用 (2.4G EHT40 + 5G EHT160 · AU 满功率)"
 
-msgid "Unified Wi-Fi Name (2.4G + 5G)"
-msgstr "统一 Wi-Fi 名称（2.4G + 5G）"
+msgid "Wi-Fi 7 MLO Name (SSID)"
+msgstr "Wi-Fi 7 MLO 名称（双频合一）"
 
-msgid "5GHz Wi-Fi Name (160MHz)"
-msgstr "5GHz 无线名称（160MHz 满血）"
+msgid "Wi-Fi 7 Password (WPA3-SAE)"
+msgstr "Wi-Fi 7 密码（WPA3-SAE）"
 
-msgid "2.4GHz Wi-Fi Name (40MHz)"
-msgstr "2.4GHz 无线名称（40MHz 满血）"
+msgid "Default factory password is 12345678 — enter ≥8 chars to set your own WPA3-SAE password"
+msgstr "出厂默认密码 12345678，强烈建议输入 ≥8 位自定义密码"
 
-msgid "Wi-Fi Password"
-msgstr "Wi-Fi 密码"
+msgid "Leave blank to keep current WPA3-SAE password, or enter ≥8 chars to change"
+msgstr "留空保持当前密码不变；输入 ≥8 位将更新密码"
 
-msgid "Leave blank to keep current Wi-Fi password, or enter ≥8 chars to change"
-msgstr "留空保持当前密码不变；输入 ≥8 位将更新为 WPA2/WPA3 混合加密"
+msgid "Enable extra Legacy / IoT Wi-Fi (WPA2/WPA3 Mixed, non-MLO)"
+msgstr "额外开启旧设备 / IoT 兼容 Wi-Fi（WPA2/WPA3 混合，非 MLO）"
 
-msgid "Leave blank for open Wi-Fi, or enter ≥8 chars for WPA2/WPA3"
-msgstr "留空保持无密码开放热点；填写 ≥8 位自动启用 WPA2/WPA3 混合加密"
+msgid "Legacy / IoT Wi-Fi Name (2.4GHz WPA2/WPA3 Mixed)"
+msgstr "旧设备 / IoT 无线名称（2.4GHz）"
+
+msgid "PassWall Subscription (Optional)"
+msgstr "PassWall 订阅一键接入（可选）"
+
+msgid "Sing-Box URLTest · Mainland Bypass · Auto-Start"
+msgstr "Sing-Box 自动优选 · 大陆白名单 · 订阅即用"
+
+msgid "Paste a single subscription URL: NovaXWRT automatically filters junk nodes, binds all valid nodes to lowest-latency URLTest, enables China bypass + hardware offload, and activates MosDNS overseas DoH."
+msgstr "粘贴订阅链接即可：自动过滤流量/到期信息节点、将全部有效节点接入最低延迟自动优选、开启大陆白名单硬件分流并自动联动 MosDNS 海外 DoH。"
+
+msgid "Primary Subscription"
+msgstr "主订阅"
+
+msgid "Subscription Name"
+msgstr "订阅备注"
+
+msgid "Subscription URL"
+msgstr "订阅链接 (URL)"
+
+msgid "https://... Paste Clash / Sing-Box / V2Ray subscription URL (optional)"
+msgstr "https://... 粘贴 Clash / Sing-Box / V2Ray 订阅地址（可选）"
+
+msgid "Fetch Subscription & Enable Smart Routing"
+msgstr "立即拉取订阅并启动智能分流"
+
+msgid "Fetching & Activating..."
+msgstr "正在拉取订阅并激活智能分流..."
+
+msgid "Imported %d nodes · Auto-URLTest smart routing ready"
+msgstr "已导入 %d 个节点 · 自动优选分流已就绪"
+
+msgid "Please paste a valid HTTP/HTTPS subscription URL first."
+msgstr "请先粘贴有效的 HTTP / HTTPS 订阅链接。"
+
+msgid "Subscription fetch failed."
+msgstr "订阅拉取失败。"
+
+msgid "Subscription fetch failed: "
+msgstr "订阅拉取失败："
+
+msgid "Please enter a valid HTTP/HTTPS PassWall subscription URL."
+msgstr "请输入有效的 HTTP / HTTPS 订阅链接。"
 
 msgid "Admin Password"
 msgstr "后台管理密码"
@@ -210,8 +246,8 @@ msgstr "一键保存并开启 NovaXWRT"
 msgid "NovaXWRT is Ready"
 msgstr "NovaXWRT 已就绪"
 
-msgid "Configuration saved! Wi-Fi is restarting — please reconnect to your new Wi-Fi network, then open %s."
-msgstr "配置已保存！无线正在重启，请重新连接新 Wi-Fi 后访问 %s。"
+msgid "Configuration saved! Wi-Fi 7 MLO is restarting — please reconnect to your new Wi-Fi network, then open %s."
+msgstr "配置已保存！Wi-Fi 7 MLO 正在重启，请重新连接新无线网络后访问 %s。"
 
 msgid "Configuration saved! Network services are reloading and will automatically open the NovaXWRT dashboard."
 msgstr "配置已保存！网络服务正在应用，即将自动进入 NovaXWRT 实时仪表盘。"

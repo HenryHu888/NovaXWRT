@@ -1,8 +1,15 @@
 #!/bin/sh
 
-# Disable EEE on RTL8221B 2.5G PHY (eth0) to prevent intermittent link drops
-[ "$INTERFACE" = "eth0" ] || [ "$DEVICENAME" = "eth0" ] || exit 0
-[ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || exit 0
-
-command -v ethtool >/dev/null 2>&1 && ethtool --set-eee eth0 eee off >/dev/null 2>&1 || true
-exit 0
+case "$INTERFACE" in
+	eth0|eth1)
+		if [ "$ACTION" = "add" ] || [ "$ACTION" = "move" ]; then
+			command -v ethtool >/dev/null 2>&1 && ethtool --set-eee "$INTERFACE" eee off >/dev/null 2>&1 || true
+			command -v ip >/dev/null 2>&1 && ip link set dev "$INTERFACE" txqueuelen 3000 >/dev/null 2>&1 || true
+		fi
+		;;
+	ra0|rai0|ap-mld0)
+		if [ "$ACTION" = "add" ]; then
+			command -v ip >/dev/null 2>&1 && ip link set dev "$INTERFACE" txqueuelen 4000 >/dev/null 2>&1 || true
+		fi
+		;;
+esac

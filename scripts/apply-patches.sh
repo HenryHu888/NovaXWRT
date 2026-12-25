@@ -74,14 +74,29 @@ echo "==> [6/9] Resetting patch target files to clean upstream state before re-a
 	git checkout -- \
 		package/emortal/cpufreq/files/cpufreq.uci \
 		package/mtk/applications/mtwifi-cfg-ucode/files/lib/wifi/mtwifi.uc \
+		package/mtk/applications/mtwifi-cfg-ucode/files/usr/share/ucode/mtwifi/converter.uc \
+		package/mtk/applications/mtwifi-cfg-ucode/files/usr/share/schema/mtwifi/dat-defs.json \
+		package/mtk/drivers/wifi-profile/files/mt7993/mt7993.b0.dat \
+		package/mtk/drivers/wifi-profile/files/mt7993/mt7993.b1.dat \
+		package/network/services/dnsmasq/files/dnsmasq.init \
 		2>/dev/null || true
+	if [ -d "$SRC_DIR/feeds/luci/.git" ]; then
+		git -C "$SRC_DIR/feeds/luci" checkout -- \
+			applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua \
+			applications/luci-app-passwall/root/etc/init.d/passwall \
+			2>/dev/null || true
+	fi
 )
 
-echo "==> [7/9] Applying MT7987/MT3600BE Wi-Fi 7 MLO (#154), EQoS 2500M, TurboACC, cpufreq, mtwifi & PassWall patches..."
+echo "==> [7/9] Applying Wi-Fi 7 MLO/AU/MaxPower, EQoS 2500M, TurboACC, cpufreq, PassWall & nofile patches..."
 if ! grep -rq "Set the BSS index for each peer MLD link" "$SRC_DIR/package/mtk/drivers/mt_wifi7/patches/"; then
 	cp -f "$REPO_ROOT/patches/01-mt_wifi7-028-set-bss-index-for-each-peer-mld-link.patch" \
 		"$SRC_DIR/package/mtk/drivers/mt_wifi7/patches/028-set-bss-index-for-each-peer-mld-link.patch"
 fi
+
+# Unlock AU 2.4G + 5G 160MHz max TX power (36 dBm, zero DFS wait) in wireless-regdb
+cp -f "$REPO_ROOT/patches/09-wireless-regdb-601-au-max-power.patch" \
+	"$SRC_DIR/package/firmware/wireless-regdb/patches/601-au-max-power.patch"
 
 apply_once() {
 	local pfile="$1"
@@ -98,6 +113,9 @@ apply_once "$REPO_ROOT/patches/05-luci-app-turboacc-mtk-sonic-fullcone.patch"
 apply_once "$REPO_ROOT/patches/06-cpufreq-mt7987-filogic.patch"
 apply_once "$REPO_ROOT/patches/07-mtwifi-cfg-firstboot-defaults.patch"
 apply_once "$REPO_ROOT/patches/08-luci-app-passwall-nftables-bypass.patch"
+apply_once "$REPO_ROOT/patches/10-wifi-profile-mt7993-au-defaults.patch"
+apply_once "$REPO_ROOT/patches/11-luci-app-passwall-novax-auto-activate.patch"
+apply_once "$REPO_ROOT/patches/12-mosdns-dnsmasq-nofile-limits.patch"
 
 echo "==> [8/9] Integrating mufeng05/openwrt-sonic-fullcone (IPv4 WAN UDP FullCone only, IPv6 FullCone disabled)..."
 rm -f "$SRC_DIR/package/network/config/firewall4/patches/001-firewall4-add-support-for-fullcone-nat.patch"

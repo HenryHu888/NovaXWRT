@@ -1,7 +1,6 @@
 'use strict';
 'require view';
 'require rpc';
-'require ui';
 
 const callGetState = rpc.declare({
 	object: 'luci.onboarding',
@@ -22,6 +21,14 @@ const callScanWifi = rpc.declare({
 	expect: { results: [] }
 });
 
+const callSubscribePasswall = rpc.declare({
+	object: 'luci.onboarding',
+	method: 'subscribe_passwall',
+	params: [ 'remark', 'url' ],
+	nobatch: true,
+	expect: {}
+});
+
 const callApply = rpc.declare({
 	object: 'luci.onboarding',
 	method: 'apply',
@@ -30,14 +37,15 @@ const callApply = rpc.declare({
 		'static_ip', 'static_netmask', 'static_gateway',
 		'wisp_radio', 'wisp_ssid', 'wisp_key', 'wisp_encryption',
 		'bypass_ip', 'bypass_gateway',
-		'wifi_unified', 'wifi_ssid_unified', 'wifi_ssid_5g', 'wifi_ssid_2g', 'wifi_password',
+		'wifi_ssid', 'wifi_password', 'wifi_iot_enabled', 'wifi_iot_ssid',
+		'passwall_remark', 'passwall_url',
 		'admin_password'
 	],
 	expect: {}
 });
 
 const STYLE_CSS = `
-.nxob-wrap { max-width: 820px; margin: 0 auto; padding: .25rem 0 2rem; display: flex; flex-direction: column; gap: 1rem; }
+.nxob-wrap { max-width: 840px; margin: 0 auto; padding: .25rem 0 2rem; display: flex; flex-direction: column; gap: 1rem; }
 .nxob-hero { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: .85rem; }
 .nxob-brand { display: flex; flex-direction: column; gap: .3rem; }
 .nxob-title { margin: 0; font-size: 1.55rem; font-weight: 700; letter-spacing: -.01em; color: var(--text, inherit); }
@@ -61,12 +69,12 @@ const STYLE_CSS = `
 .nxob-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .85rem; }
 .nxob-field { display: flex; flex-direction: column; gap: .32rem; }
 .nxob-field label { font-size: .8rem; font-weight: 600; color: var(--text-2, #4b5563); }
-.nxob-field input[type="text"], .nxob-field input[type="password"] { width: 100%; box-sizing: border-box; height: var(--ctl-h, 2.35rem); }
+.nxob-field input[type="text"], .nxob-field input[type="password"], .nxob-field input[type="url"] { width: 100%; box-sizing: border-box; height: var(--ctl-h, 2.35rem); }
 .nxob-pwd-wrap { position: relative; display: flex; align-items: center; }
 .nxob-pwd-wrap input { width: 100%; padding-right: 3.4rem !important; box-sizing: border-box; }
 .nxob-eye { position: absolute; right: .4rem; border: none; background: transparent; color: var(--text-2, #6b7280); font-size: .76rem; font-weight: 600; cursor: pointer; padding: .25rem .45rem; border-radius: var(--r-sm, 4px); }
 .nxob-eye:hover { background: var(--s3, #eef0f3); color: var(--text, #111); }
-.nxob-check-row { display: inline-flex; align-items: center; gap: .5rem; font-size: .86rem; font-weight: 500; cursor: pointer; color: var(--text, inherit); user-select: none; }
+.nxob-check-row { display: inline-flex; align-items: center; gap: .5rem; font-size: .85rem; font-weight: 500; cursor: pointer; color: var(--text, inherit); user-select: none; }
 .nxob-scan-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .6rem; }
 .nxob-scan-list { max-height: 220px; overflow-y: auto; border: 1px solid var(--line, #d6dade); border-radius: var(--r, 8px); display: flex; flex-direction: column; }
 .nxob-scan-item { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .55rem .85rem; border-bottom: 1px solid var(--line, #e5e7eb); cursor: pointer; background: transparent; text-align: left; border-left: none; border-right: none; border-top: none; width: 100%; color: var(--text, inherit); font-size: .84rem; }
@@ -74,6 +82,9 @@ const STYLE_CSS = `
 .nxob-scan-item:hover { background: var(--s3, #f3f4f6); }
 .nxob-scan-item.selected { background: var(--accent-soft, rgba(122,163,0,.15)); }
 .nxob-scan-meta { font-size: .75rem; font-family: var(--mono, monospace); color: var(--text-2, #6b7280); display: flex; gap: .5rem; align-items: center; }
+.nxob-sub-status { font-size: .82rem; font-weight: 600; padding: .5rem .75rem; border-radius: var(--r, 8px); display: none; }
+.nxob-sub-status.ok { display: block; background: var(--ok-soft, rgba(11,127,108,.12)); color: var(--ok-text, #0a7262); }
+.nxob-sub-status.err { display: block; background: var(--err-soft, rgba(196,43,43,.1)); color: var(--err-text, #b02525); }
 .nxob-cta-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .85rem; padding-top: .25rem; }
 .nxob-cta-btn { border: none; background: var(--accent, #c8f031); color: var(--accent-ink, #151b00); padding: .72rem 1.6rem; border-radius: var(--r, 8px); font-size: .95rem; font-weight: 700; cursor: pointer; transition: background .15s ease; }
 .nxob-cta-btn:hover { background: var(--accent-hover, #b9e421); }
@@ -121,13 +132,17 @@ return view.extend({
 		const platform = st.platform || {};
 		const wan = st.wan || {};
 		const wifi = st.wifi || {};
+		const pw = st.passwall || {};
 		const link = wan.link || {};
 		const hasWifi = !!platform.has_wifi;
 		const isMT3600 = !!platform.is_mt3600be;
+		const hasPasswall = !!pw.installed;
 
 		let selectedMode = wan.mode || 'dhcp';
 		if (hasWifi && selectedMode === 'bypass') selectedMode = 'dhcp';
 		if (!hasWifi && selectedMode === 'wisp') selectedMode = 'dhcp';
+
+		let subAlreadyFetched = false;
 
 		const container = E('div', { 'class': 'nxob-wrap' });
 		const errorBanner = E('div', { 'class': 'nxob-err', 'style': 'display:none;' });
@@ -142,7 +157,6 @@ return view.extend({
 			}
 		};
 
-		// Skip button
 		const skipBtn = E('button', {
 			'type': 'button',
 			'class': 'nxob-skip',
@@ -158,31 +172,23 @@ return view.extend({
 			}
 		}, [ _('Skip Wizard (Use Default Config)') ]);
 
-		// Feature badges
 		const featureBadges = isMT3600
 			? [
-				_('CPU 2.0GHz Full Speed'),
-				_('Wi-Fi 7 160MHz + 40MHz'),
-				_('HNAT & Hardware NAT66'),
-				_('UDP FullCone'),
+				_('CPU 2.0GHz -O2'),
+				_('Wi-Fi 7 MLO (EHT160+40 · AU Max TX)'),
+				_('HNAT Fast-Bind & NAT66'),
+				_('BBR + FQ & UDP FullCone'),
 				_('MosDNS Zero-Leak'),
-				_('Silent Fan Curve')
+				_('PassWall Auto-URLTest')
 			]
-			: (hasWifi
-				? [
-					_('Wi-Fi 7 Ready'),
-					_('NAT66 & UDP FullCone'),
-					_('MosDNS Zero-Leak'),
-					_('TCP BBR')
-				]
-				: [
-					_('x86_64 EFI + QCOW2'),
-					_('Flow Offloading & BBR'),
-					_('NAT66 & UDP FullCone'),
-					_('MosDNS Zero-Leak')
-				]);
+			: [
+				_('x86_64 -O2 EFI + QCOW2'),
+				_('BBR + FQ & Flow Offload'),
+				_('NAT66 & UDP FullCone'),
+				_('MosDNS Zero-Leak'),
+				_('PassWall Auto-URLTest')
+			];
 
-		// WAN link pill
 		let linkText = _('WAN Unplugged');
 		if (link.carrier) {
 			linkText = (link.speed && link.speed > 0)
@@ -199,7 +205,9 @@ return view.extend({
 			E('span', {}, [ linkText ])
 		]);
 
-		// Card 1: WAN Mode
+		let stepNum = 1;
+
+		// Card 1: Internet Connection
 		const modes = [
 			{ id: 'dhcp', label: _('Dynamic IP (DHCP)') },
 			{ id: 'pppoe', label: _('Broadband (PPPoE)') },
@@ -224,7 +232,6 @@ return view.extend({
 			return b;
 		}));
 
-		// Mode sub-panes
 		const paneDhcp = E('p', { 'class': 'nxob-hint' }, [
 			_('No configuration needed when connected behind an ISP modem/router with DHCP. Just plug in the WAN cable and go.')
 		]);
@@ -236,14 +243,8 @@ return view.extend({
 		});
 		const pppoePassField = createPasswordInput(_('ISP broadband password'), '');
 		const panePppoe = E('div', { 'class': 'nxob-grid' }, [
-			E('div', { 'class': 'nxob-field' }, [
-				E('label', {}, [ _('Broadband Account') ]),
-				pppoeUserInp
-			]),
-			E('div', { 'class': 'nxob-field' }, [
-				E('label', {}, [ _('Broadband Password') ]),
-				pppoePassField.wrap
-			])
+			E('div', { 'class': 'nxob-field' }, [ E('label', {}, [ _('Broadband Account') ]), pppoeUserInp ]),
+			E('div', { 'class': 'nxob-field' }, [ E('label', {}, [ _('Broadband Password') ]), pppoePassField.wrap ])
 		]);
 
 		const staticIpInp = E('input', { 'type': 'text', 'placeholder': '192.168.1.2', 'value': wan.static_ip || '' });
@@ -255,7 +256,6 @@ return view.extend({
 			E('div', { 'class': 'nxob-field' }, [ E('label', {}, [ _('Default Gateway') ]), staticGwInp ])
 		]);
 
-		// WISP pane (only used when hasWifi)
 		let wispSelectedRadio = wifi.wisp_radio || '';
 		let wispSelectedEnc = 'psk2';
 		const wispSsidInp = E('input', {
@@ -324,7 +324,6 @@ return view.extend({
 			])
 		]);
 
-		// Side-router pane (x86_64 / no-wifi)
 		const bypassIpInp = E('input', {
 			'type': 'text',
 			'placeholder': '192.168.1.2',
@@ -360,7 +359,7 @@ return view.extend({
 		const cardWan = E('div', { 'class': 'nxob-card' }, [
 			E('div', { 'class': 'nxob-card-head' }, [
 				E('h3', { 'class': 'nxob-card-title' }, [
-					E('span', { 'class': 'nxob-step-num' }, [ '1' ]),
+					E('span', { 'class': 'nxob-step-num' }, [ String(stepNum++) ]),
 					E('span', {}, [ _('Internet Connection') ])
 				]),
 				linkPill
@@ -372,69 +371,130 @@ return view.extend({
 			hasWifi ? paneWisp : paneBypass
 		]);
 
-		// Card 2: Wi-Fi 7 (rendered only when hasWifi)
-		const wifiUnifiedCb = E('input', {
-			'type': 'checkbox',
-			'checked': wifi.unified ? 'checked' : null
-		});
-		const ssidUnifiedInp = E('input', {
+		// Card 2: Full-Speed Wi-Fi 7 MLO (MT3600BE / Wi-Fi devices only)
+		const wifiSsidInp = E('input', {
 			'type': 'text',
 			'placeholder': 'NovaXWRT',
-			'value': wifi.ssid_unified || 'NovaXWRT'
-		});
-		const ssid5gInp = E('input', {
-			'type': 'text',
-			'placeholder': 'NovaXWRT-5G',
-			'value': wifi.ssid_5g || 'NovaXWRT-5G'
-		});
-		const ssid2gInp = E('input', {
-			'type': 'text',
-			'placeholder': 'NovaXWRT-2.4G',
-			'value': wifi.ssid_2g || 'NovaXWRT-2.4G'
+			'value': wifi.ssid || 'NovaXWRT'
 		});
 		const wifiPwdField = createPasswordInput(
-			wifi.has_key
-				? _('Leave blank to keep current Wi-Fi password, or enter ≥8 chars to change')
-				: _('Leave blank for open Wi-Fi, or enter ≥8 chars for WPA2/WPA3'),
+			wifi.is_default_key
+				? _('Default factory password is 12345678 — enter ≥8 chars to set your own WPA3-SAE password')
+				: _('Leave blank to keep current WPA3-SAE password, or enter ≥8 chars to change'),
 			''
 		);
-
-		const unifiedBox = E('div', { 'class': 'nxob-field' }, [
-			E('label', {}, [ _('Unified Wi-Fi Name (2.4G + 5G)') ]),
-			ssidUnifiedInp
+		const wifiIotCb = E('input', {
+			'type': 'checkbox',
+			'checked': wifi.iot_enabled ? 'checked' : null
+		});
+		const wifiIotSsidInp = E('input', {
+			'type': 'text',
+			'placeholder': 'NovaXWRT-IoT',
+			'value': wifi.iot_ssid || 'NovaXWRT-IoT'
+		});
+		const wifiIotBox = E('div', { 'class': 'nxob-field' }, [
+			E('label', {}, [ _('Legacy / IoT Wi-Fi Name (2.4GHz WPA2/WPA3 Mixed)') ]),
+			wifiIotSsidInp
 		]);
-		const splitBox = E('div', { 'class': 'nxob-grid' }, [
-			E('div', { 'class': 'nxob-field' }, [ E('label', {}, [ _('5GHz Wi-Fi Name (160MHz)') ]), ssid5gInp ]),
-			E('div', { 'class': 'nxob-field' }, [ E('label', {}, [ _('2.4GHz Wi-Fi Name (40MHz)') ]), ssid2gInp ])
-		]);
-
-		const syncWifiUnified = function() {
-			unifiedBox.style.display = wifiUnifiedCb.checked ? 'flex' : 'none';
-			splitBox.style.display = wifiUnifiedCb.checked ? 'none' : 'grid';
+		const syncIotBox = function() {
+			wifiIotBox.style.display = wifiIotCb.checked ? 'flex' : 'none';
 		};
-		wifiUnifiedCb.addEventListener('change', syncWifiUnified);
-		syncWifiUnified();
+		wifiIotCb.addEventListener('change', syncIotBox);
+		syncIotBox();
 
 		const cardWifi = hasWifi ? E('div', { 'class': 'nxob-card' }, [
 			E('div', { 'class': 'nxob-card-head' }, [
 				E('h3', { 'class': 'nxob-card-title' }, [
-					E('span', { 'class': 'nxob-step-num' }, [ '2' ]),
-					E('span', {}, [ _('Wi-Fi 7 Wireless') ])
+					E('span', { 'class': 'nxob-step-num' }, [ String(stepNum++) ]),
+					E('span', {}, [ _('Wi-Fi 7 MLO Wireless') ])
 				]),
-				E('label', { 'class': 'nxob-check-row' }, [
-					wifiUnifiedCb,
-					E('span', {}, [ _('Smart Dual-Band (Single SSID NovaXWRT)') ])
+				E('span', { 'class': 'nxob-link-pill up' }, [
+					E('span', { 'class': 'nxob-dot' }),
+					E('span', {}, [ _('Wi-Fi 7 MLO Active (2.4G EHT40 + 5G EHT160 · AU Max TX)') ])
 				])
 			]),
-			unifiedBox,
-			splitBox,
-			E('div', { 'class': 'nxob-field' }, [
-				E('label', {}, [ _('Wi-Fi Password') ]),
-				wifiPwdField.wrap
-			])
+			E('div', { 'class': 'nxob-grid' }, [
+				E('div', { 'class': 'nxob-field' }, [ E('label', {}, [ _('Wi-Fi 7 MLO Name (SSID)') ]), wifiSsidInp ]),
+				E('div', { 'class': 'nxob-field' }, [ E('label', {}, [ _('Wi-Fi 7 Password (WPA3-SAE)') ]), wifiPwdField.wrap ])
+			]),
+			E('label', { 'class': 'nxob-check-row' }, [
+				wifiIotCb,
+				E('span', {}, [ _('Enable extra Legacy / IoT Wi-Fi (WPA2/WPA3 Mixed, non-MLO)') ])
+			]),
+			wifiIotBox
 		]) : null;
 
-		// Card 3: Admin Password
+		// Card 3: PassWall One-Click Subscription (both platforms)
+		const pwRemarkInp = E('input', {
+			'type': 'text',
+			'placeholder': _('Primary Subscription'),
+			'value': pw.sub_remark || _('Primary Subscription')
+		});
+		const pwUrlInp = E('input', {
+			'type': 'url',
+			'placeholder': _('https://... Paste Clash / Sing-Box / V2Ray subscription URL (optional)'),
+			'value': pw.sub_url || ''
+		});
+		const pwStatusEl = E('div', { 'class': 'nxob-sub-status' });
+		if (pw.node_count > 0) {
+			pwStatusEl.className = 'nxob-sub-status ok';
+			pwStatusEl.textContent = _('Imported %d nodes · Auto-URLTest smart routing ready').format(pw.node_count);
+		}
+
+		const pwFetchBtn = E('button', {
+			'type': 'button',
+			'class': 'btn cbi-button cbi-button-apply',
+			'click': function() {
+				const u = pwUrlInp.value.trim();
+				if (!u || !/^https?:\/\//.test(u)) {
+					pwStatusEl.className = 'nxob-sub-status err';
+					pwStatusEl.textContent = _('Please paste a valid HTTP/HTTPS subscription URL first.');
+					return;
+				}
+				pwFetchBtn.disabled = true;
+				pwFetchBtn.textContent = _('Fetching & Activating...');
+				pwStatusEl.className = 'nxob-sub-status';
+				pwStatusEl.style.display = 'none';
+
+				callSubscribePasswall(pwRemarkInp.value.trim() || _('Primary Subscription'), u).then(function(res) {
+					if (res && res.ok) {
+						subAlreadyFetched = true;
+						pwStatusEl.className = 'nxob-sub-status ok';
+						pwStatusEl.textContent = _('Imported %d nodes · Auto-URLTest smart routing ready').format(res.count || 0);
+					} else {
+						pwStatusEl.className = 'nxob-sub-status err';
+						pwStatusEl.textContent = (res && res.error) ? res.error : _('Subscription fetch failed.');
+					}
+				}).catch(function(err) {
+					pwStatusEl.className = 'nxob-sub-status err';
+					pwStatusEl.textContent = _('Subscription fetch failed: ') + (err && err.message ? err.message : String(err));
+				}).finally(function() {
+					pwFetchBtn.disabled = false;
+					pwFetchBtn.textContent = _('Fetch Subscription & Enable Smart Routing');
+				});
+			}
+		}, [ _('Fetch Subscription & Enable Smart Routing') ]);
+
+		const cardPasswall = hasPasswall ? E('div', { 'class': 'nxob-card' }, [
+			E('div', { 'class': 'nxob-card-head' }, [
+				E('h3', { 'class': 'nxob-card-title' }, [
+					E('span', { 'class': 'nxob-step-num' }, [ String(stepNum++) ]),
+					E('span', {}, [ _('PassWall Subscription (Optional)') ])
+				]),
+				E('span', { 'class': 'nxob-chip' }, [ _('Sing-Box URLTest · Mainland Bypass · Auto-Start') ])
+			]),
+			E('p', { 'class': 'nxob-hint' }, [
+				_('Paste a single subscription URL: NovaXWRT automatically filters junk nodes, binds all valid nodes to lowest-latency URLTest, enables China bypass + hardware offload, and activates MosDNS overseas DoH.')
+			]),
+			E('div', { 'class': 'nxob-grid' }, [
+				E('div', { 'class': 'nxob-field' }, [ E('label', {}, [ _('Subscription Name') ]), pwRemarkInp ]),
+				E('div', { 'class': 'nxob-field' }, [ E('label', {}, [ _('Subscription URL') ]), pwUrlInp ])
+			]),
+			E('div', { 'class': 'nxob-scan-bar' }, [ pwFetchBtn ]),
+			pwStatusEl
+		]) : null;
+
+		// Card 4: Admin Password
 		const sameAsWifiCb = E('input', {
 			'type': 'checkbox',
 			'checked': hasWifi ? 'checked' : null
@@ -464,7 +524,7 @@ return view.extend({
 		const cardAdmin = E('div', { 'class': 'nxob-card' }, [
 			E('div', { 'class': 'nxob-card-head' }, [
 				E('h3', { 'class': 'nxob-card-title' }, [
-					E('span', { 'class': 'nxob-step-num' }, [ hasWifi ? '3' : '2' ]),
+					E('span', { 'class': 'nxob-step-num' }, [ String(stepNum++) ]),
 					E('span', {}, [ _('Admin Password') ])
 				]),
 				hasWifi ? E('label', { 'class': 'nxob-check-row' }, [
@@ -476,7 +536,7 @@ return view.extend({
 			adminPwdBox
 		]);
 
-		// Submit CTA
+		// Main CTA
 		const submitBtn = E('button', {
 			'type': 'button',
 			'class': 'nxob-cta-btn',
@@ -484,6 +544,7 @@ return view.extend({
 				showError('');
 				const wifiPwd = hasWifi ? wifiPwdField.input.value : '';
 				const adminPwd = (hasWifi && sameAsWifiCb.checked) ? wifiPwd : adminPwdField.input.value;
+				const subUrl = (hasPasswall && !subAlreadyFetched) ? pwUrlInp.value.trim() : '';
 
 				if (selectedMode === 'pppoe' && (!pppoeUserInp.value.trim() || !pppoePassField.input.value)) {
 					showError(_('Please enter both your broadband account and password.'));
@@ -505,6 +566,10 @@ return view.extend({
 					showError(_('Wi-Fi password must be at least 8 characters.'));
 					return;
 				}
+				if (subUrl && !/^https?:\/\//.test(subUrl)) {
+					showError(_('Please enter a valid HTTP/HTTPS PassWall subscription URL.'));
+					return;
+				}
 
 				submitBtn.disabled = true;
 				submitBtn.textContent = _('Saving & Applying...');
@@ -522,11 +587,12 @@ return view.extend({
 					wispSelectedEnc,
 					bypassIpInp.value.trim(),
 					bypassGwInp.value.trim(),
-					hasWifi ? wifiUnifiedCb.checked : false,
-					ssidUnifiedInp.value.trim(),
-					ssid5gInp.value.trim(),
-					ssid2gInp.value.trim(),
+					hasWifi ? wifiSsidInp.value.trim() : '',
 					wifiPwd,
+					hasWifi ? wifiIotCb.checked : false,
+					hasWifi ? wifiIotSsidInp.value.trim() : '',
+					hasPasswall ? (pwRemarkInp.value.trim() || _('Primary Subscription')) : '',
+					subUrl,
 					adminPwd
 				).then(function(res) {
 					if (!res || !res.ok) {
@@ -542,9 +608,9 @@ return view.extend({
 					let seconds = res.wifi_changed ? 10 : 5;
 
 					const countEl = E('div', { 'class': 'nxob-done-count' }, [ '%ds'.format(seconds) ]);
-					const hintEl = E('p', { 'class': 'nxob-sub', 'style': 'max-width:460px;line-height:1.6;' }, [
+					const hintEl = E('p', { 'class': 'nxob-sub', 'style': 'max-width:480px;line-height:1.6;' }, [
 						res.wifi_changed
-							? _('Configuration saved! Wi-Fi is restarting — please reconnect to your new Wi-Fi network, then open %s.').format(targetUrl)
+							? _('Configuration saved! Wi-Fi 7 MLO is restarting — please reconnect to your new Wi-Fi network, then open %s.').format(targetUrl)
 							: _('Configuration saved! Network services are reloading and will automatically open the NovaXWRT dashboard.')
 					]);
 
@@ -581,7 +647,7 @@ return view.extend({
 			E('div', { 'class': 'nxob-brand' }, [
 				E('h2', { 'class': 'nxob-title' }, [ _('Welcome to NovaXWRT') ]),
 				E('p', { 'class': 'nxob-sub' }, [
-					_('Performance, hardware offload, NAT66, UDP FullCone, and zero-leak DNS are pre-configured out of the box.')
+					_('Full-speed performance, Wi-Fi 7 MLO, BBR+FQ, NAT66, UDP FullCone, MosDNS, and PassWall auto-routing are pre-tuned out of the box.')
 				])
 			]),
 			skipBtn
@@ -593,6 +659,8 @@ return view.extend({
 		container.appendChild(cardWan);
 		if (cardWifi)
 			container.appendChild(cardWifi);
+		if (cardPasswall)
+			container.appendChild(cardPasswall);
 		container.appendChild(cardAdmin);
 		container.appendChild(E('div', { 'class': 'nxob-cta-bar' }, [
 			E('span', { 'class': 'nxob-sub' }, [ _('You can reopen this wizard anytime under System → Quick Setup Wizard.') ]),

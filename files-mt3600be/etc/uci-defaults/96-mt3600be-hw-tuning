@@ -4,6 +4,9 @@ uci -q batch <<-EOF
 	set system.@system[0].zram_comp_algo='zstd'
 	commit system
 
+	set network.globals.packet_steering='2'
+	commit network
+
 	set firewall.@defaults[0].flow_offloading='0'
 	set firewall.@defaults[0].flow_offloading_hw='0'
 	commit firewall
@@ -15,6 +18,12 @@ if [ -f /etc/config/turboacc ]; then
 		set turboacc.config.tcpcca='bbr'
 		commit turboacc
 	EOF
+fi
+
+if [ -f /etc/config/v6dns_policy ]; then
+	uci -q set v6dns_policy.global.cache_size='32768'
+	uci -q set v6dns_policy.global.lazy_cache_ttl='86400'
+	uci -q commit v6dns_policy
 fi
 
 # Lock MT7987A CPU to full 2.0 GHz performance out of the box

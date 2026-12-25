@@ -4,6 +4,7 @@
  | |\  | (_) \ V / (_| |/ . \   \ V  V / |  _ < | |
  |_| \_|\___/ \_/ \__,_/_/ \_\   \_/\_/  |_| \_\|_|
  ------------------------------------------------------
-  NovaXWRT 25.12 (v2026.12.25-r2)
-  High-Performance Custom Firmware | Zero-Leak DNS
+  NovaXWRT 25.12 (v2026.12.25-r3) | -O2 Full-Speed Edition
+  Web UI: http://10.0.0.1 (root / empty password)
+  Wi-Fi 7 MLO (AU Max TX): NovaXWRT | Key: 12345678
  ------------------------------------------------------

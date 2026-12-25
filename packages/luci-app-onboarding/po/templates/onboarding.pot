@@ -7,43 +7,37 @@ msgstr ""
 msgid "Welcome to NovaXWRT"
 msgstr ""
 
-msgid "Performance, hardware offload, NAT66, UDP FullCone, and zero-leak DNS are pre-configured out of the box."
+msgid "Full-speed performance, Wi-Fi 7 MLO, BBR+FQ, NAT66, UDP FullCone, MosDNS, and PassWall auto-routing are pre-tuned out of the box."
 msgstr ""
 
 msgid "Skip Wizard (Use Default Config)"
 msgstr ""
 
-msgid "CPU 2.0GHz Full Speed"
+msgid "CPU 2.0GHz -O2"
 msgstr ""
 
-msgid "Wi-Fi 7 160MHz + 40MHz"
+msgid "Wi-Fi 7 MLO (EHT160+40 · AU Max TX)"
 msgstr ""
 
-msgid "HNAT & Hardware NAT66"
+msgid "HNAT Fast-Bind & NAT66"
 msgstr ""
 
-msgid "UDP FullCone"
+msgid "BBR + FQ & UDP FullCone"
 msgstr ""
 
 msgid "MosDNS Zero-Leak"
 msgstr ""
 
-msgid "Silent Fan Curve"
+msgid "PassWall Auto-URLTest"
 msgstr ""
 
-msgid "Wi-Fi 7 Ready"
+msgid "x86_64 -O2 EFI + QCOW2"
+msgstr ""
+
+msgid "BBR + FQ & Flow Offload"
 msgstr ""
 
 msgid "NAT66 & UDP FullCone"
-msgstr ""
-
-msgid "TCP BBR"
-msgstr ""
-
-msgid "x86_64 EFI + QCOW2"
-msgstr ""
-
-msgid "Flow Offloading & BBR"
 msgstr ""
 
 msgid "Internet Connection"
@@ -136,28 +130,70 @@ msgstr ""
 msgid "Main Router Gateway IP"
 msgstr ""
 
-msgid "Wi-Fi 7 Wireless"
+msgid "Wi-Fi 7 MLO Wireless"
 msgstr ""
 
-msgid "Smart Dual-Band (Single SSID NovaXWRT)"
+msgid "Wi-Fi 7 MLO Active (2.4G EHT40 + 5G EHT160 · AU Max TX)"
 msgstr ""
 
-msgid "Unified Wi-Fi Name (2.4G + 5G)"
+msgid "Wi-Fi 7 MLO Name (SSID)"
 msgstr ""
 
-msgid "5GHz Wi-Fi Name (160MHz)"
+msgid "Wi-Fi 7 Password (WPA3-SAE)"
 msgstr ""
 
-msgid "2.4GHz Wi-Fi Name (40MHz)"
+msgid "Default factory password is 12345678 — enter ≥8 chars to set your own WPA3-SAE password"
 msgstr ""
 
-msgid "Wi-Fi Password"
+msgid "Leave blank to keep current WPA3-SAE password, or enter ≥8 chars to change"
 msgstr ""
 
-msgid "Leave blank to keep current Wi-Fi password, or enter ≥8 chars to change"
+msgid "Enable extra Legacy / IoT Wi-Fi (WPA2/WPA3 Mixed, non-MLO)"
 msgstr ""
 
-msgid "Leave blank for open Wi-Fi, or enter ≥8 chars for WPA2/WPA3"
+msgid "Legacy / IoT Wi-Fi Name (2.4GHz WPA2/WPA3 Mixed)"
+msgstr ""
+
+msgid "PassWall Subscription (Optional)"
+msgstr ""
+
+msgid "Sing-Box URLTest · Mainland Bypass · Auto-Start"
+msgstr ""
+
+msgid "Paste a single subscription URL: NovaXWRT automatically filters junk nodes, binds all valid nodes to lowest-latency URLTest, enables China bypass + hardware offload, and activates MosDNS overseas DoH."
+msgstr ""
+
+msgid "Primary Subscription"
+msgstr ""
+
+msgid "Subscription Name"
+msgstr ""
+
+msgid "Subscription URL"
+msgstr ""
+
+msgid "https://... Paste Clash / Sing-Box / V2Ray subscription URL (optional)"
+msgstr ""
+
+msgid "Fetch Subscription & Enable Smart Routing"
+msgstr ""
+
+msgid "Fetching & Activating..."
+msgstr ""
+
+msgid "Imported %d nodes · Auto-URLTest smart routing ready"
+msgstr ""
+
+msgid "Please paste a valid HTTP/HTTPS subscription URL first."
+msgstr ""
+
+msgid "Subscription fetch failed."
+msgstr ""
+
+msgid "Subscription fetch failed: "
+msgstr ""
+
+msgid "Please enter a valid HTTP/HTTPS PassWall subscription URL."
 msgstr ""
 
 msgid "Admin Password"
@@ -208,7 +244,7 @@ msgstr ""
 msgid "NovaXWRT is Ready"
 msgstr ""
 
-msgid "Configuration saved! Wi-Fi is restarting — please reconnect to your new Wi-Fi network, then open %s."
+msgid "Configuration saved! Wi-Fi 7 MLO is restarting — please reconnect to your new Wi-Fi network, then open %s."
 msgstr ""
 
 msgid "Configuration saved! Network services are reloading and will automatically open the NovaXWRT dashboard."
