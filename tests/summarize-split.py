@@ -8,6 +8,7 @@ import sys
 
 EXPECTED = {"cn-cold": 128, "cn-hot": 128, "proxy-cold": 128, "proxy-hot": 128,
             "cn-burst": 256, "proxy-burst": 256, "split": 512, "same": 256}
+SERVICES = {"mosdns", "sing-box", "dnsmasq", "chinadns-ng"}
 
 
 def percentiles(values):
@@ -24,44 +25,50 @@ def summarize(paths):
         lines = path.read_text().splitlines()
         rev, _, _, mode, hz = lines[0].split()
         revisions.add((rev, mode))
-        runs, procs = collections.defaultdict(list), {}
-        requests, connections, web_count = 0, 0, 0
+        runs, procs, measured = collections.defaultdict(list), {}, set()
+        questions, seen, hosts = set(), set(), set()
+        web_count = collections.Counter()
+        events = []
         for line in lines:
             fields = line.split()
             if not fields:
                 continue
             if fields[0] == "q":
-                _, phase, _, _, _, _, start, us, status = fields
+                _, phase, _, sample, _, name, start, us, status = fields
                 runs[phase].append((int(start), int(us), status))
+                seen.add((phase, sample))
+                questions.add(name)
             elif fields[0] == "web":
                 _, name, rc, code, *phases = fields
                 category = "cn" if name.endswith(".aliyun.com") else "proxy"
                 pages[category].append((int(rc), code, [float(t)*1000 for t in phases]))
-                web_count += 1
+                web_count[category] += 1
+                hosts.add(name)
+            elif fields[0] in ("up", "open"):
+                events.append((fields[0], int(fields[1]), fields[-1]))
             elif fields[0] == "proc":
                 _, mark, service, ticks, rss, peak = fields
                 if mark == "start":
                     procs[service] = int(ticks)
                 else:
-                    metrics[service].append(dict(cpu_ms=(int(ticks)-procs[service])*1000/int(hz),
+                    measured.add(service)
+                    metrics[service].append(dict(cpu_ms=(int(ticks)-procs.pop(service))*1000/int(hz),
                                                  rss_kib=int(rss), peak_kib=int(peak)))
-        if ({phase: len(samples) for phase, samples in runs.items()} != EXPECTED or
-                web_count != 48 or f"PASS {mode} isolated MT" not in lines):
-            incomplete.append(path.name)
         for phase, samples in runs.items():
             stages[phase].extend(samples)
             elapsed[phase] += max(t+delta for t, delta, _ in samples) - min(t for t, _, _ in samples)
-        # Only count the measurement window. Outage and certificate probes
-        # deliberately open new connections later and do not belong here.
+        # Exclude the initial route checks and the later fault probes.
+        begin = min((start for group in runs.values() for start, _, _ in group), default=0)
         end = max((start+us for group in runs.values() for start, us, _ in group), default=0)
-        same = 0
-        for line in lines:
-            if line.startswith("up ") and int(line.split()[1]) <= end:
-                requests += 1
-                same += line.split()[-1].startswith("same-")
-            if line.startswith("open ") and int(line.split()[1]) <= end:
-                connections += 1
-        coalesced.append(dict(same_upstream=same, doh_requests=requests, tls_opens=connections))
+        upstream = [name for event, t, name in events if event == "up" and begin <= t <= end]
+        connections = sum(event == "open" and begin <= t <= end for event, t, _ in events)
+        same = sum(name.startswith("same-") for name in upstream)
+        coalesced.append(dict(same_upstream=same, doh_requests=len(upstream), tls_opens=connections))
+        if ({phase: len(samples) for phase, samples in runs.items()} != EXPECTED or
+                len(seen) != sum(EXPECTED.values()) or not questions.issubset(upstream) or
+                web_count != {"cn": 24, "proxy": 24} or len(hosts) != 48 or procs or
+                measured != SERVICES or f"PASS {mode} isolated MT" not in lines):
+            incomplete.append(path.name)
     if len(revisions) != 1:
         raise ValueError("Supply one or more logs from a single revision and mode")
     rev, mode = revisions.pop()
