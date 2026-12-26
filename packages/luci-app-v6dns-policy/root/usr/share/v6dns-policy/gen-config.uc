@@ -266,6 +266,12 @@ push(y, '    type: cache');
 push(y, '    args:');
 push(y, `      size: ${cache_size}`);
 push(y, `      lazy_cache_ttl: ${lazy_ttl}`);
+// Refresh only genuinely hot names near expiry, using the same policy.
+// The cache plugin coalesces refreshes. Ordinary entries stay demand-driven.
+push(y, '      prefetch: true');
+push(y, '      prefetch_min_hits: 8');
+push(y, '      prefetch_before_expire: 10');
+push(y, '      prefetch_scan_interval: 10');
 push(y, '      dump_file: "/tmp/mosdns_cache.dump"');
 push(y, '      dump_interval: 600');
 push(y, '');
@@ -278,10 +284,10 @@ push(y, '      concurrent: 2');
 push(y, '      upstreams:');
 push(y, '        - addr: "https://223.5.5.5/dns-query"');
 push(y, '          dial_addr: "223.5.5.5:443"');
-push(y, '          idle_timeout: 30');
+push(y, '          idle_timeout: 90');
 push(y, '        - addr: "https://1.12.12.12/dns-query"');
 push(y, '          dial_addr: "1.12.12.12:443"');
-push(y, '          idle_timeout: 30');
+push(y, '          idle_timeout: 90');
 push(y, '');
 
 // Overseas encrypted DoH strictly via PassWall SOCKS5 when active
@@ -294,10 +300,10 @@ if (proxy_required) {
 	push(y, '      upstreams:');
 	push(y, '        - addr: "https://1.1.1.1/dns-query"');
 	push(y, '          dial_addr: "1.1.1.1:443"');
-	push(y, '          idle_timeout: 30');
+	push(y, '          idle_timeout: 90');
 	push(y, '        - addr: "https://8.8.8.8/dns-query"');
 	push(y, '          dial_addr: "8.8.8.8:443"');
-	push(y, '          idle_timeout: 30');
+	push(y, '          idle_timeout: 90');
 	push(y, '');
 }
 

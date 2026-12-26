@@ -3,18 +3,34 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"sort"
+	"strings"
 	"time"
 )
 
+var hot bool
+
 func doh(w http.ResponseWriter, r *http.Request) {
-	if _, err := os.Stat("/tmp/doh-online"); err != nil {
+	local := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr).IP.String()
+	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
+	direct := local == "223.5.5.5" || local == "1.12.12.12"
+	// The ISP proxy connects from its own loopback address, not the WAN.
+	// Use a real origin check even when both sets of resolvers would answer.
+	if !direct && peer != local {
+		fmt.Println("unproxied")
+		http.Error(w, "wrong origin", http.StatusForbidden)
+		return
+	}
+	if _, err := os.Stat("/tmp/doh-online"); !direct && err != nil {
 		fmt.Println("offline-doh")
 		http.Error(w, "offline", http.StatusServiceUnavailable)
 		return
@@ -31,12 +47,26 @@ func doh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	i := 12
+	var labels []string
 	for i < len(q) && q[i] > 0 && q[i] <= 63 {
+		if i+1+int(q[i]) >= len(q) {
+			http.Error(w, "bad label", http.StatusBadRequest)
+			return
+		}
+		labels = append(labels, string(q[i+1:i+1+int(q[i])]))
 		i += 1 + int(q[i])
 	}
 	if i+5 > len(q) || q[i] != 0 {
 		http.Error(w, "invalid question", http.StatusBadRequest)
 		return
+	}
+	host := strings.ToLower(strings.Join(labels, "."))
+	if strings.HasSuffix(host, ".audit.example.org") {
+		if direct {
+			fmt.Println("audit-direct")
+		} else {
+			fmt.Println("audit-proxy")
+		}
 	}
 	d := append([]byte{}, q[:i+5]...)
 	d[2], d[3] = 0x81, 0x80
@@ -44,7 +74,17 @@ func doh(w http.ResponseWriter, r *http.Request) {
 	switch binary.BigEndian.Uint16(q[i+1:]) {
 	case 1:
 		d[7] = 1
-		d = append(d, 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 5, 0, 4, 11, 0, 0, 1)
+		var ttl uint32 = 5
+		last := byte(1)
+		if direct && hot && (host == "connect.rom.miui.com" || host == "cp.cloudflare.com") {
+			ttl, last = 300, 2
+		}
+		if strings.HasSuffix(host, ".audit.example.org") {
+			ttl = 120
+		}
+		d = append(d, 0xc0, 0x0c, 0, 1, 0, 1)
+		d = binary.BigEndian.AppendUint32(d, ttl)
+		d = append(d, 0, 4, 11, 0, 0, last)
 	case 28:
 		// 3fff::/20 is reserved for examples. The locked dnsmasq
 		// intentionally rejects the older 2001:db8::/32 at its rebind gate.
@@ -54,14 +94,71 @@ func doh(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/dns-message")
 	w.Write(d)
-	if r.Header.Get("X-Lab-Check") == "recover" {
+	if direct {
+		fmt.Println("direct-doh")
+	} else if r.Header.Get("X-Lab-Check") == "recover" {
 		fmt.Println("probe-doh")
 	} else {
 		fmt.Println("doh")
 	}
 }
 
+// Only the synthetic LAN client calls this. Reuse a Go process, certificate
+// pool and UDP resolver. Each HTTPS sample opens a new TCP+TLS connection.
+func bench(gw, mode string) {
+	ip := net.ParseIP(gw)
+	if ip == nil || !ip.IsPrivate() || (mode != "direct" && mode != "proxy") {
+		log.Fatal("invalid lab client")
+	}
+	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 4 * time.Second}).DialContext(ctx, network, net.JoinHostPort(gw, "53"))
+	}}
+	d := &net.Dialer{Resolver: r, Timeout: 6 * time.Second}
+	client := &http.Client{Timeout: 9 * time.Second, Transport: &http.Transport{
+		DisableKeepAlives: true,
+		DialContext:       func(ctx context.Context, _, addr string) (net.Conn, error) { return d.DialContext(ctx, "tcp4", addr) },
+	}}
+	for _, what := range []string{"dns", "https"} {
+		run := func(host string) int64 {
+			t := time.Now()
+			if what == "dns" {
+				a, err := r.LookupIP(context.Background(), "ip4", host+".")
+				if err != nil || len(a) != 1 || a[0].String() != "11.0.0.1" {
+					log.Fatal("unexpected DNS")
+				}
+			} else {
+				res, err := client.Get("https://" + host + "/generate_204")
+				if err != nil || res.StatusCode != 204 {
+					log.Fatal("unexpected HTTPS")
+				}
+				res.Body.Close()
+			}
+			return time.Since(t).Microseconds()
+		}
+		prefix := mode + "-" + what + "-"
+		run(prefix + "init.audit.example.org")
+		for _, kind := range []string{"cold", "warm"} {
+			var times []int64
+			for i := 0; i < 32; i++ {
+				times = append(times, run(fmt.Sprintf("%s%d.audit.example.org", prefix, i)))
+			}
+			sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+			// Nearest-rank P50/P95; only numeric timing data leave the guest.
+			fmt.Printf("bench-%s-%s-%s-n32-us-p50-%d-p95-%d\n", mode, what, kind, times[15], times[30])
+		}
+	}
+}
+
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "bench" {
+		bench(os.Args[2], os.Args[3])
+		return
+	}
+	scenario, err := os.ReadFile("/tmp/scenario")
+	if err != nil {
+		log.Fatal(err)
+	}
+	hot = strings.TrimSpace(string(scenario)) == "hot"
 	http.HandleFunc("/dns-query", doh)
 	http.HandleFunc("/generate_204", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
 	http.HandleFunc("/bad", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "invalid") })

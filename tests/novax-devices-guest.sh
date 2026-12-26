@@ -137,10 +137,12 @@ if [ "$1" = first ]; then
 	uci commit passwall
 	/etc/init.d/passwall restart
 	step devices-direct
+	resolver_before=$(pidof mosdns)
 	see_both
 	set_client 02 inherit direct applied
 	step devices-node
 	set_client 04 inherit labnode applied
+	test "$resolver_before" = "$(pidof mosdns)"
 	passed devices-add
 else
 	step devices-persistent

@@ -211,13 +211,19 @@ do_apply() {
 
 	# Pin routing to configured intent, even if SOCKS is restarting. Keep
 	# the warm cache on link events and port readiness transitions.
-	local stamp
-	stamp="$(sha256sum /etc/config/v6dns_policy /etc/config/passwall 2>/dev/null):$pw_required:$pw_port"
-	if [ "$ACTION" = sync ] && [ "$(cat /var/run/v6dns-policy.inputs 2>/dev/null)" = "$stamp" ] &&
-	   grep -q '^ok ' "$STATE_FILE" 2>/dev/null &&
+	local stamp policy prev inputs=/var/run/v6dns-policy.inputs
+	policy="$(sha256sum /etc/config/v6dns_policy)" || return 1
+	policy="$policy:$pw_required:$pw_port:$(uci -q get passwall.@global[0].node | sha256sum)"
+	stamp="$policy:$(sha256sum /etc/config/passwall 2>/dev/null)"
+	prev="$(cat "$inputs" 2>/dev/null)"
+	local preserve=0
+	if [ "$ACTION" = sync ] && grep -q '^ok ' "$STATE_FILE" 2>/dev/null &&
 	   resolver_ready "$mosdns_port"; then
-		publish_state "ok passwall_socks=$pw_active"
-		return $?
+		if [ "$prev" = "$stamp" ]; then
+			publish_state "ok passwall_socks=$pw_active"
+			return $?
+		fi
+		case "$prev" in "$policy:"*) preserve=1 ;; esac
 	fi
 	local stage_dir="/tmp/v6dns-policy.stage.$$"
 	rm -rf "$stage_dir"
@@ -233,6 +239,16 @@ do_apply() {
 		rm -rf "$stage_dir"
 		log_msg "ERROR: generated MosDNS YAML failed sanity check"
 		return 1
+	fi
+
+	# A per-device ACL edit does not alter the resolver. Preserve its open
+	# TLS connections and cache only if all policy inputs still match.
+	if [ "$preserve" = 1 ] && cmp -s "$stage_dir/mosdns-v6dns.yaml" "$CONF_TARGET" &&
+	   cmp -s "$stage_dir/rules/proxy_endpoints.txt" "$RUNTIME_DIR/rules/proxy_endpoints.txt"; then
+		rm -rf "$stage_dir"
+		printf '%s\n' "$stamp" > "$inputs" || return 1
+		publish_state "ok passwall_socks=$pw_active"
+		return $?
 	fi
 
 	# Backup previous active config for rollback
@@ -270,7 +286,7 @@ do_apply() {
 	sync_nft_static_set
 	wait_resolver "$mosdns_port" || return 1
 
-	printf '%s\n' "$stamp" > /var/run/v6dns-policy.inputs || return 1
+	printf '%s\n' "$stamp" > "$inputs" || return 1
 	publish_state "ok passwall_socks=$pw_active" || return 1
 	log_msg "Applied policy successfully (passwall_socks=${pw_active}, port=${pw_port})"
 	return 0

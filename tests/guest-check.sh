@@ -78,8 +78,7 @@ else
 	test "$(uci get passwall.sub_novax.url)" = "https://fixture.example.org/$subscription"
 	login_ok
 	touch /tmp/doh-online
-	# PassWall START=99 forks boot_func. Do not sample the temporary
-	# direct resolver or reboot the WAN during the asynchronous restart.
+	# Wait for the asynchronous PassWall boot before a second WAN event.
 	for i in $(seq 1 120); do
 		test -f /var/lock/passwall_ready.lock && agent proxy && break
 		sleep 1
@@ -125,6 +124,12 @@ ip netns exec isp dnsmasq -k -C /dev/null --interface=eth3 --no-resolv \
 	--dhcp-range=198.51.100.10,198.51.100.50,255.255.255.0,1h --dhcp-option=6,198.51.100.1 \
 	--address=/#/11.0.0.1 --address=/#/3fff:0:1::1 --enable-ra --dhcp-range=::100,::200,constructor:eth3,64,1h \
 	--pid-file=/tmp/lab.pid --dhcp-leasefile=/tmp/lab.leases --user=root >/tmp/lab-dnsmasq 2>&1 </dev/null &
+ip netns exec isp nft add table inet audit
+ip netns exec isp nft 'add chain inet audit input { type filter hook input priority filter; policy accept; }'
+ip netns exec isp nft 'add rule inet audit input iifname eth3 meta l4proto { tcp, udp } th dport 53 counter'
+no_plaintext() {
+	ip netns exec isp nft list chain inet audit input | grep -q 'counter packets 0 bytes 0'
+}
 ip netns exec isp /tmp/mock-isp >/tmp/lab-https 2>&1 </dev/null &
 ip netns exec isp microsocks -i 198.51.100.1 -p 1080 >/tmp/lab-socks 2>&1 </dev/null &
 sleep 1
@@ -145,7 +150,8 @@ test "$(ip -4 route |grep -c ^default)" = 1
 test "$(ip -6 route |grep -c ^default)" = 1
 step isp-resolver
 isp_ready() {
-	grep -Fq 'udp://198.51.100.1:53' /var/etc/mosdns-v6dns.yaml &&
+	grep -Fq 'https://223.5.5.5/dns-query' /var/etc/mosdns-v6dns.yaml &&
+		! grep -q 'udp://' /var/etc/mosdns-v6dns.yaml &&
 		! busybox pgrep -f '[v]6dns-policy-apply (sync|apply)' >/dev/null &&
 		agent dns
 }
@@ -184,8 +190,33 @@ test -z "$(ip netns exec client dig +short +tries=1 +time=2 @"$gw" example.org A
 step dhcp-https
 test "$(ip netns exec client curl -4 -s -m6 -o /dev/null -w '%{http_code}' --resolve connect.rom.miui.com:443:11.0.0.1 https://connect.rom.miui.com/generate_204)" = 204
 passed dhcp
+step local-dns
+test "$(uci get dhcp.@dnsmasq[0].noresolv)" = 1
+grep -qx 'nameserver 127.0.0.1' /etc/resolv.conf
+local_answer() {
+	ip netns exec client dig +short +tries=1 +time=3 @"$gw" "$(uci get system.@system[0].hostname).lan" A | grep -Fxq "$gw"
+}
+local_answer
+step dns-redirect
+for addr in 198.51.100.1 3fff:0:1::1; do
+	for mode in +tcp +notcp; do
+		# Raw ISP returns a nonempty AAAA. A blocked packet alone is not a pass.
+		ip netns exec client dig "$mode" +tries=1 +time=4 @"$addr" not-listed.example.org AAAA >/tmp/read-aaaa
+		grep -q 'status: NOERROR' /tmp/read-aaaa
+		grep -q 'ANSWER: 0,' /tmp/read-aaaa
+		if dig "$mode" +tries=1 +time=2 @"$addr" guard.example.org A >/dev/null; then exit 1; fi
+	done
+done
+no_plaintext
+passed dns-redirect
 
 if [ "$1" = first ]; then
+	step direct-encrypted
+	resolve direct.audit.example.org
+	grep -qx audit-direct /tmp/lab-https
+	if grep -qx audit-proxy /tmp/lab-https; then exit 1; fi
+	no_plaintext
+	passed direct-encrypted
 	step firewall
 	test "$(uci get dhcp.@dnsmasq[0].rebind_protection)" = 1
 	ip -n client -6 route |grep -q ^default
@@ -311,4 +342,40 @@ resolve cp.cloudflare.com
 step proxy-doh
 grep -q '^doh' /tmp/lab-https
 passed proxy
+step proxy-frontend
+grep -qx '# novax-policy-frontend' /tmp/dnsmasq*.d/dnsmasq-passwall.conf
+test "$(grep -hc '^server=' /tmp/dnsmasq*.d/dnsmasq-passwall.conf)" = 1
+if grep -q '^server=127.0.0.1#5335$' /var/etc/dnsmasq.conf.*; then exit 1; fi
+step proxy-routing
+direct_before=$(grep -c '^audit-direct$' /tmp/lab-https || true)
+proxy_before=$(grep -c '^audit-proxy$' /tmp/lab-https || true)
+for i in 1 2 3; do resolve "uncached-$i.audit.example.org"; done
+sleep 1
+proxy_after=$(grep -c '^audit-proxy$' /tmp/lab-https || true)
+step "proxy-upstream-$((proxy_after-proxy_before))"
+test "$proxy_after" -ge "$((proxy_before+3))"
+test "$proxy_after" -le "$((proxy_before+6))"
+for i in 1 2 3; do resolve "uncached-$i.audit.example.org"; done
+sleep 1
+test "$(grep -c '^audit-proxy$' /tmp/lab-https || true)" = "$proxy_after"
+test "$(grep -c '^audit-direct$' /tmp/lab-https || true)" = "$direct_before"
+if grep -qx unproxied /tmp/lab-https; then exit 1; fi
+no_plaintext
+passed proxy-routing
+if [ "$1" = first ] && [ "$(cat /tmp/scenario)" = fresh ]; then
+	step socks-unavailable
+	/etc/init.d/passwall stop
+	test "$(uci get passwall.@global[0].enabled)" = 1
+	grep -q 'passwall_socks=0' /var/run/v6dns-policy.state
+	local_answer
+	resolve uncached-1.audit.example.org
+	ip netns exec client dig +tries=1 +time=9 @"$gw" outage.audit.example.org A >/tmp/outage
+	grep -q 'status: SERVFAIL' /tmp/outage
+	test "$(grep -c '^audit-direct$' /tmp/lab-https || true)" = "$direct_before"
+	no_plaintext
+	/etc/init.d/passwall start
+	resolve outage.audit.example.org
+	grep -q 'passwall_socks=1' /var/run/v6dns-policy.state
+	passed socks-unavailable
+fi
 sync

@@ -121,7 +121,7 @@ exit 0
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
                     "-subj", "/CN=fixture.example.org", "-keyout", "key.pem", "-out", "test.crt",
                     "-addext", "subjectAltName=DNS:connect.rom.miui.com,DNS:fixture.example.org,"
-                    "DNS:cp.cloudflare.com,IP:223.5.5.5,IP:1.12.12.12,IP:1.1.1.1,IP:8.8.8.8"],
+                    "DNS:cp.cloudflare.com,DNS:*.audit.example.org,IP:223.5.5.5,IP:1.12.12.12,IP:1.1.1.1,IP:8.8.8.8"],
                    cwd=data, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     with tarfile.open(lab / "data.tar", "w", format=tarfile.GNU_FORMAT) as tar:
         tar.add(data, arcname="tmp")

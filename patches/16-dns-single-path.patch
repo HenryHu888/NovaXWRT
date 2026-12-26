@@ -1,0 +1,68 @@
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_chinadns_add.lua
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_chinadns_add.lua
+@@ -616,4 +616,13 @@
+ if not DEFAULT_TAG or DEFAULT_TAG == "smart" or DEFAULT_TAG == "none_noip" then DEFAULT_TAG = "none" end
+ 
++-- Both choices terminate at the same local policy resolver. Do not query
++-- it twice or mark unknown IPs as belonging to either list. Explicit
++-- direct, proxy, block and shunt groups still take precedence.
++if FLAG == "default" and DEFAULT_TAG == "none" and DNS_LOCAL == "127.0.0.1#5335" and
++   (DNS_TRUST == "tcp://" .. DNS_LOCAL or DNS_TRUST == "udp://" .. DNS_LOCAL) then
++	table.insert(config_lines, "group novax")
++	table.insert(config_lines, "group-upstream " .. DNS_LOCAL)
++	DEFAULT_TAG = "novax"
++end
+ table.insert(config_lines, "default-tag " .. DEFAULT_TAG)
+ 
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_dnsmasq.lua
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_dnsmasq.lua
+@@ -805,8 +805,17 @@
+ 		end
+ 		if dnsmasq_default_dns then
+-			for s in string.gmatch(dnsmasq_default_dns, '[^' .. "," .. ']+') do
+-				tinsert(conf_lines, string.format("server=%s", s))
+-			end
+-			tinsert(conf_lines, "all-servers")
++			local listener = dnsmasq_default_dns:match("^(127%.0%.0%.1#%d+),::1#%d+$")
++			if FLAG == "default" and USE_CHINADNS_NG == "1" and listener and
++			   LOCAL_DNS == "127.0.0.1#5335" and DEFAULT_DNS == LOCAL_DNS then
++				-- The two loopback addresses lead to the same dual-stack listener.
++				-- Keep both client families and a single local upstream.
++				tinsert(conf_lines, "# novax-policy-frontend")
++				tinsert(conf_lines, "server=" .. listener)
++			else
++				for s in string.gmatch(dnsmasq_default_dns, '[^' .. "," .. ']+') do
++					tinsert(conf_lines, string.format("server=%s", s))
++				end
++				tinsert(conf_lines, "all-servers")
++			end
+ 			tinsert(conf_lines, "no-poll")
+ 			tinsert(conf_lines, "no-resolv")
+--- a/package/network/services/dnsmasq/files/dnsmasq.init
++++ b/package/network/services/dnsmasq/files/dnsmasq.init
+@@ -163,4 +163,15 @@
+ 
+ append_server() {
++	# PassWall restores the UCI server after restarting dnsmasq. A later
++	# network reload must not race the policy frontend with its own backend.
++	if [ "$1" = "127.0.0.1#5335" ]; then
++		local dir file
++		config_get dir "$cfg" confdir "/tmp/dnsmasq${cfg:+.$cfg}.d"
++		file="${dir%%,*}/dnsmasq-passwall.conf"
++		if [ -s "$file" ] && grep -qx '# novax-policy-frontend' "$file" &&
++		   grep -Eq '^server=127[.]0[.]0[.]1#[0-9]+$' "$file"; then
++			return 0
++		fi
++	fi
+ 	xappend "--server=$1"
+ }
+--- a/package/luci-app-mosdns/root/etc/init.d/mosdns
++++ b/package/luci-app-mosdns/root/etc/init.d/mosdns
+@@ -835,5 +835,6 @@
+ 	rm -rf /tmp/log/mosdns*
+ 
+-	$MOSDNS_SCRIPT v2dat_dump
++	# The managed policy contains no geosite or geoip dependency.
++	[ "$CONF" = "/var/etc/mosdns-v6dns.yaml" ] || $MOSDNS_SCRIPT v2dat_dump
+ 
+ 	[ "${CONF}" = "/var/etc/mosdns.json" ] && generate_config
