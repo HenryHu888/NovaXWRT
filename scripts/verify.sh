@@ -65,6 +65,20 @@ done
 for asset in "$project"/luci/brand/*; do
 	cmp "$asset" "$root/www/luci-static/vantage/${asset##*/}"
 done
+for file in runtime.uc controller/admin/index.uc; do
+	cmp "feeds/luci/modules/luci-base/ucode/$file" "$root/usr/share/ucode/luci/$file"
+done
+test -s "$root/usr/lib/ucode/zlib.so"
+grep -Fq 'entityencode(xwrt_assets, true)' "$root/usr/share/ucode/luci/template/themes/vantage/header.ut"
+static="$root/www/luci-static"
+for file in "$static"/{vantage/vantage.css,resources/menu-vantage.js}; do
+	test -s "$file.gz"
+done
+for compressed in "$static"/**/*.gz; do
+	file=${compressed%.gz}
+	[[ ! "$file" -nt "$compressed" && ! "$compressed" -nt "$file" ]]
+	gzip -dc "$compressed" | cmp - "$file"
+done
 grep -q '^DISTRIB_ID=.XWRT.' "$root/etc/openwrt_release"
 cmp "$out/config.buildinfo" <(sed '1,/^$/d' "$root/etc/build.config")
 cmp "$out/feeds.buildinfo" "$root/etc/build.feeds"
@@ -93,7 +107,7 @@ shopt -s nullglob
 require_one() { [[ $# == 1 && -s "$1" ]]; }
 require_one *.manifest
 cp *.manifest "$out/"
-for pkg in luci-ssl-openssl px5g-openssl luci-app-novax-devices luci-app-vantage luci-theme-vantage luci-app-onboarding \
+for pkg in luci-ssl-openssl px5g-openssl ucode-mod-zlib luci-app-novax-devices luci-app-vantage luci-theme-vantage luci-app-onboarding \
 	luci-app-v6dns-policy luci-app-passwall ip-bridge dnsmasq-full chinadns-ng mosdns ca-bundle sing-box \
 	geoview v2ray-geoip v2ray-geosite firewall4; do
 	grep -q "^$pkg - " *.manifest

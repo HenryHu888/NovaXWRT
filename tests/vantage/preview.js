@@ -241,6 +241,7 @@ function page(route,url) {
 	const lang = en ? 'en' : 'zh-cn';
 	const env = {
 		theme:'vantage', media:'/luci-static/vantage', resource:'/luci-static/resources', pkgs_update_time:1,
+		xwrt_assets:'0'.repeat(40) + '-1',
 		ctx:{authsession:login ? null : 'demo',authtoken:'demo',request_path:seg,path:seg,authacl:{},authuser:'demo'},
 		dispatcher:{ lang, build_url:(...parts) => [script,...parts].join('/'), rollback_pending:()=>null,lookup:p=>!!pages[p] },
 		version:{distname:stock?'OpenWrt':'XWRT',distversion:'25.12',luciname:'LuCI',luciversion:'25.12'},

@@ -54,13 +54,17 @@
  	option ubuspath /ubus/
 --- a/feeds/luci/modules/luci-base/ucode/template/header.ut
 +++ b/feeds/luci/modules/luci-base/ucode/template/header.ut
-@@ -6,4 +6,6 @@
+@@ -6,7 +6,9 @@
  {%
  	include(`themes/${theme}/header`);
 +	if (theme == 'vantage' && ctx.authsession)
 +		include('novax-notices');
  -%}
  
+-<script src="{{ resource }}/luci.js?v={# PKG_VERSION #}-{{ pkgs_update_time }}"></script>
++<script src="{{ resource }}/luci.js?v={{ entityencode(xwrt_assets, true) }}"></script>
+ <script>
+ 	L = new LuCI({{ replace(`${ {
 --- a/feeds/vantage/luci-app-vantage/root/usr/share/luci/menu.d/zz-luci-app-vantage.json
 +++ b/feeds/vantage/luci-app-vantage/root/usr/share/luci/menu.d/zz-luci-app-vantage.json
 @@ -2,5 +2,5 @@
@@ -121,18 +125,35 @@
 +<title>{{ page_title ? entityencode(page_title, true) + ' · ' : '' }}XWRT</title>
  <script>
  (function (r) {
+@@ -149,10 +149,10 @@
+ </style>
+ {% endif %}
+-<link rel="stylesheet" href="{{ media }}/vantage.css">
+-<link rel="stylesheet" href="{{ media }}/icons.css">
+-<script src="{{ media }}/text.js"></script>
+-<link rel="icon" href="{{ media }}/logo.svg" type="image/svg+xml">
+-<script src="{{ entityencode(dispatcher.build_url('admin/translations', dispatcher.lang), true) }}"></script>
+-<script src="{{ resource }}/cbi.js"></script>
++<link rel="stylesheet" href="{{ media }}/vantage.css?v={{ entityencode(xwrt_assets, true) }}">
++<link rel="stylesheet" href="{{ media }}/icons.css?v={{ entityencode(xwrt_assets, true) }}">
++<script src="{{ media }}/text.js?v={{ entityencode(xwrt_assets, true) }}"></script>
++<link rel="icon" href="{{ media }}/logo.svg?v={{ entityencode(xwrt_assets, true) }}" type="image/svg+xml">
++<script src="{{ entityencode(dispatcher.build_url('admin/translations', dispatcher.lang), true) }}?v={{ entityencode(xwrt_assets, true) }}"></script>
++<script src="{{ resource }}/cbi.js?v={{ entityencode(xwrt_assets, true) }}"></script>
+ </head>
+ <body class="lang_{{ lang }}{{ authed ? ' vt-auth' : ' vt-anon' }}" data-page="{{ entityencode(join('-', ctx.request_path), true) }}">
 @@ -166,5 +166,5 @@
  	<nav class="vt-rail" id="vt-rail" aria-label="{{ entityencode(_('Main navigation', 'vantage-theme'), true) }}">
  		<a class="vt-brand" href="{{ dispatcher.build_url('admin') }}" aria-label="{{ entityencode(_('Home', 'vantage-theme'), true) }}">
 -			<svg class="vt-svg" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="11" class="vt-brand-tile"/><path d="M9 10.5 16 22" class="vt-brand-l"/><path d="M16 22 23 10.5" class="vt-brand-r"/></svg>
-+			<img src="{{ media }}/logo.svg" width="32" height="32" alt="XWRT">
++			<img src="{{ media }}/logo.svg?v={{ entityencode(xwrt_assets, true) }}" width="32" height="32" alt="XWRT">
  			<span class="vt-brand-name" id="vt-brand-name" hidden></span>
  		</a>
 @@ -183,5 +183,5 @@
  {% if (!authed): %}
  			<span class="vt-brand vt-brand-static" aria-hidden="true">
 -				<svg class="vt-svg" viewBox="0 0 32 32" width="28" height="28"><rect x="1" y="1" width="30" height="30" rx="11" class="vt-brand-tile"/><path d="M9 10.5 16 22" class="vt-brand-l"/><path d="M16 22 23 10.5" class="vt-brand-r"/></svg>
-+				<img src="{{ media }}/logo.svg" width="28" height="28" alt="XWRT">
++				<img src="{{ media }}/logo.svg?v={{ entityencode(xwrt_assets, true) }}" width="28" height="28" alt="XWRT">
  			</span>
  {% else %}
 --- a/feeds/vantage/luci-theme-vantage/ucode/template/themes/vantage/sysauth.ut
@@ -148,10 +169,21 @@
 +<title>{{ entityencode(_('Log in'), true) }} · XWRT</title>
  <script>
  (function (r) {
+@@ -75,7 +75,7 @@
+ })(document.documentElement);
+ </script>
+-<link rel="stylesheet" href="{{ media }}/vantage.css">
+-<script src="{{ media }}/text.js"></script>
+-<link rel="icon" href="{{ media }}/logo.svg" type="image/svg+xml">
++<link rel="stylesheet" href="{{ media }}/vantage.css?v={{ entityencode(xwrt_assets, true) }}">
++<script src="{{ media }}/text.js?v={{ entityencode(xwrt_assets, true) }}"></script>
++<link rel="icon" href="{{ media }}/logo.svg?v={{ entityencode(xwrt_assets, true) }}" type="image/svg+xml">
+ </head>
+ <body class="vt-login-page" data-page="{{ entityencode(join('-', ctx.request_path), true) }}">
 @@ -83,5 +83,5 @@
  	<div class="vt-login-card">
  		<div class="vt-login-head">
 -			<svg class="vt-login-mark vt-svg" viewBox="0 0 32 32" width="44" height="44" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="11" class="vt-brand-tile"/><path d="M9 10.5 16 22" class="vt-brand-l"/><path d="M16 22 23 10.5" class="vt-brand-r"/></svg>
-+			<img class="vt-login-mark" src="{{ media }}/logo.svg" width="44" height="44" alt="XWRT">
++			<img class="vt-login-mark" src="{{ media }}/logo.svg?v={{ entityencode(xwrt_assets, true) }}" width="44" height="44" alt="XWRT">
  			<h1 class="vt-login-title">{{ entityencode(host ?? _('Authorization Required'), true) }}</h1>
  		</div>

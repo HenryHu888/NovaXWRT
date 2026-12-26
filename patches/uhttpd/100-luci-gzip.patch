@@ -1,0 +1,105 @@
+--- a/file.c
++++ b/file.c
+@@ -66,4 +66,6 @@
+ 	HDR_IF_NONE_MATCH,
+ 	HDR_IF_RANGE,
++	HDR_RANGE,
++	HDR_ACCEPT_ENCODING,
+ 	__HDR_MAX
+ };
+@@ -629,13 +631,77 @@
+ }
+ 
++/* Use a prebuilt representation only for large public LuCI assets. */
++static bool uh_accepts_gzip(const char *s)
++{
++	size_t n;
++
++	while (s && *s) {
++		s += strspn(s, " \t,");
++		n = strcspn(s, ",");
++		if (n >= 4 && !strncasecmp(s, "gzip", 4) &&
++		    strspn(s + 4, " \t") == n - 4)
++			return true;
++		s += n;
++	}
++
++	return false;
++}
++
++static int uh_asset_gzip(struct client *cl, struct path_info *pi)
++{
++	char name[PATH_MAX];
++	struct stat st;
++	uint32_t size;
++	int fd, n;
++
++	if (uh_file_header(cl, HDR_RANGE) ||
++	    !uh_accepts_gzip(uh_file_header(cl, HDR_ACCEPT_ENCODING)))
++		return -1;
++
++	n = snprintf(name, sizeof(name), "%s.gz", pi->phys);
++	if (n < 0 || (size_t)n >= sizeof(name))
++		return -1;
++
++	fd = open(name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
++	if (fd < 0)
++		return -1;
++
++	/* Do not serve an obsolete sibling after an overlay or package edit. */
++	if (fstat(fd, &st) || !S_ISREG(st.st_mode) || !(st.st_mode & S_IROTH) ||
++	    st.st_mtim.tv_sec != pi->stat.st_mtim.tv_sec ||
++	    st.st_mtim.tv_nsec != pi->stat.st_mtim.tv_nsec ||
++	    st.st_size < 18 || st.st_size >= pi->stat.st_size ||
++	    pread(fd, &size, 4, st.st_size - 4) != 4 ||
++	    le32_to_cpu(size) != pi->stat.st_size) {
++		close(fd);
++		return -1;
++	}
++
++	pi->stat = st;
++	return fd;
++}
++
+ static void uh_file_data(struct client *cl, struct path_info *pi, int fd)
+ {
+-	/* test preconditions */
++	const char *ext = strrchr(pi->name, '.');
++	bool vary = pi->stat.st_size > 65536 && ext &&
++		(cl->request.method == UH_HTTP_MSG_GET || cl->request.method == UH_HTTP_MSG_HEAD) &&
++		!strncmp(pi->name, "/luci-static/", 13) && (!strcmp(ext, ".js") || !strcmp(ext, ".css"));
++	int gz = vary ? uh_asset_gzip(cl, pi) : -1;
++
++	if (gz >= 0) {
++		close(fd);
++		fd = gz;
++	}
++
++	/* Select the representation before computing validators. */
+ 	if (!cl->dispatch.no_cache &&
+-	    (!uh_file_if_modified_since(cl, &pi->stat) ||
++	    ((!uh_file_header(cl, HDR_IF_NONE_MATCH) && !uh_file_if_modified_since(cl, &pi->stat)) ||
+ 	     !uh_file_if_match(cl, &pi->stat) ||
+ 	     !uh_file_if_range(cl, &pi->stat) ||
+ 	     !uh_file_if_unmodified_since(cl, &pi->stat) ||
+ 	     !uh_file_if_none_match(cl, &pi->stat))) {
++		if (vary)
++			ustream_printf(cl->us, "Vary: Accept-Encoding\r\n");
+ 		ustream_printf(cl->us, "\r\n");
+ 		uh_request_done(cl);
+@@ -646,4 +712,8 @@
+ 	/* write status */
+ 	uh_file_response_200(cl, &pi->stat);
++	if (vary)
++		ustream_printf(cl->us, "Vary: Accept-Encoding\r\n");
++	if (gz >= 0)
++		ustream_printf(cl->us, "Content-Encoding: gzip\r\n");
+ 
+ 	ustream_printf(cl->us, "Content-Type: %s\r\n",
+@@ -911,4 +981,6 @@
+ 		[HDR_IF_MATCH] = { "if-match", BLOBMSG_TYPE_STRING },
+ 		[HDR_IF_NONE_MATCH] = { "if-none-match", BLOBMSG_TYPE_STRING },
++		[HDR_RANGE] = { "range", BLOBMSG_TYPE_STRING },
++		[HDR_ACCEPT_ENCODING] = { "accept-encoding", BLOBMSG_TYPE_STRING },
+ 		[HDR_IF_RANGE] = { "if-range", BLOBMSG_TYPE_STRING },
+ 	};
