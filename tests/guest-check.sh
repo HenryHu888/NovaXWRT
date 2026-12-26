@@ -361,6 +361,18 @@ step proxy-doh
 grep -q '^doh' /tmp/lab-https
 passed proxy
 step proxy-frontend
+test "$(geoview -version)" = "Geoview 0.2.9"
+test -s /usr/share/v2ray/geoip.dat
+test -s /usr/share/v2ray/geosite.dat
+test ! -x /usr/bin/xray
+test ! -d /tmp/etc/passwall_tmp/singbox_srss
+test "$(uci get mosdns.config.geo_auto_update)" = 0
+test "$(grep -c 'subscribe.lua start' /etc/crontabs/root)" = 1
+test "$(grep -c 'rule_update.lua log' /etc/crontabs/root)" = 1
+grep -Eq '^0 4 \* \* \* .*subscribe.lua start sub_novax cron ' /etc/crontabs/root
+grep -Eq '^20 5 \* \* 1 .*rule_update.lua log all cron ' /etc/crontabs/root
+pidof crond
+passed schedule
 grep -qx '# novax-policy-frontend' /tmp/dnsmasq*.d/dnsmasq-passwall.conf
 test "$(grep -hc '^server=' /tmp/dnsmasq*.d/dnsmasq-passwall.conf)" = 1
 if grep -q '^server=127.0.0.1#5335$' /var/etc/dnsmasq.conf.*; then exit 1; fi
@@ -397,6 +409,26 @@ if [ "$1" = first ] && [ "$(cat /tmp/scenario)" = fresh ]; then
 	passed socks-unavailable
 fi
 if [ "$1" = reboot ] && [ "$(cat /tmp/scenario)" = fresh ]; then
+	step subscription-cron
+	# Real BusyBox crond in the disposable VM. Schedule the next local
+	# minute without changing the clock or enabling boot-time downloads.
+	due=$(date -d "@$(($(date +%s) + 80))" +%H:%M)
+	uci set "passwall.sub_novax.update_time_mode=$due"
+	uci commit passwall
+	/etc/init.d/passwall restart
+	before=$(sha256sum /etc/config/passwall)
+	pids=$(pidof sing-box)
+	for i in $(seq 1 105); do
+		grep -q '没有变化，无需更新' /tmp/log/passwall.log && break
+		sleep 1
+	done
+	test "$(grep -c '^subscription-path-query' /tmp/lab-https)" = 1
+	grep -q '没有变化，无需更新' /tmp/log/passwall.log
+	test "$before" = "$(sha256sum /etc/config/passwall)"
+	test "$pids" = "$(pidof sing-box)"
+	agent proxy
+	no_plaintext
+	passed subscription-cron
 	step lan-policy-off
 	# Simulate the volatile configuration disappearing, then reapply the
 	# disabled policy. Only the isolated guest is edited.

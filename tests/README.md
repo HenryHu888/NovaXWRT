@@ -57,6 +57,18 @@ ucode -L "$UCODE_LIB/*.so" -L "$work/*.so" -L "$work/*.uc" "$PROJECT/tests/check
 
 ## 隔离启动
 
+### PassWall 维护
+
+在支持非特权 user、PID、mount 和 network namespace 的 ARM64 Ubuntu 测试机上，用 Python 3、OpenSSL、iproute2、util-linux 和 unsquashfs 执行以下命令。仅使用本次构建的可信 MT 镜像，不能在路由器上直接运行来宾脚本。
+
+```sh
+python3 "$PROJECT/tests/passwall-maintenance.py" "$MT_OUT"/*sysupgrade.bin "$(cat "$MT_OUT/revision")"
+```
+
+该脚本从 sysupgrade 提取临时根，只启用命名空间内的回环接口，启动模拟 HTTPS、原生 ubus、rpcd、UCI 和 sing-box。它用真实调度函数生成 crontab 并执行其中的命令，检查重配、停用与重导、TLS、截断、校验、无变更写入、手工内容和本地 SRS 命中。为单独统计重启请求，替换了该副本里的服务重启和向导网络激活。x86 的 fresh 场景在重启后另用真实 crond 调度模拟订阅，等待约一至两分钟，保留系统时钟。
+
+### x86_64 虚拟机
+
 [isolated-x86.py](isolated-x86.py) 每次生成随机管理密码、临时证书和磁盘副本。只连接两个 QEMU 内部 hub，无外部网卡后端。固件内的两个额外网卡分别交给模拟客户端和 ISP 网络命名空间。测试根证书只加入该虚拟机副本。测试脚本只返回步骤和结果，进程退出后清除临时数据。
 
 在 Ubuntu 24.04 容器中用已有 Go 工具链编译仅依赖标准库的 [模拟服务](isolated-isp.go)。将输出放在本次专用目录中，再从同一开发机上启动测试。

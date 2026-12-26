@@ -25,6 +25,7 @@ for target in "${targets[@]}"; do
 set -euo pipefail
 . /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]]
+(cd /work/custom && sha256sum -c docs/build-inputs.sha256)
 /work/custom/scripts/sources.sh "/work/$TARGET"
 cd "/work/$TARGET/src"
 /work/custom/scripts/apply-patches.sh "$PWD" ../ext
@@ -40,13 +41,23 @@ cp -a bin/targets/*/*/. ../output/
 cp .config ../output/build.config
 printf '%s\n' "$REV" > ../output/revision
 cmp ../output/revision build_dir/target-*/root-*/etc/novaxwrt_version
+root=$(echo build_dir/target-*/root-*)
+test -x "$root/usr/bin/geoview"
+test ! -e "$root/usr/bin/xray"
+cmp files/usr/lib/lua/luci/passwall/maintenance.lua "$root/usr/lib/lua/luci/passwall/maintenance.lua"
+cmp dl/geoip.dat.* "$root/usr/share/v2ray/geoip.dat"
+cmp dl/dlc.dat.* "$root/usr/share/v2ray/geosite.dat"
+for list in chnlist chnroute chnroute6 gfwlist; do
+	test -s "$root/usr/share/passwall/rules/$list"
+	cmp ../ext/passwall/luci-app-passwall/root/usr/share/passwall/rules/"$list" "$root/usr/share/passwall/rules/$list"
+done
 cd ../output
 sha256sum -c sha256sums
 shopt -s nullglob
 require_one() { [[ $# == 1 && -s "$1" ]]; }
 require_one *.manifest
 for pkg in luci-app-novax-devices luci-app-vantage luci-theme-vantage luci-app-onboarding \
-	luci-app-v6dns-policy luci-app-passwall ip-bridge mosdns sing-box firewall4; do
+	luci-app-v6dns-policy luci-app-passwall ip-bridge mosdns sing-box geoview v2ray-geoip v2ray-geosite firewall4; do
 	grep -q "^$pkg - " *.manifest
 done
 if [[ "$TARGET" == x86_64 ]]; then

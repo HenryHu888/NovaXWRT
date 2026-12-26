@@ -48,6 +48,13 @@ assert(c.get('passwall', 'novax_auto', 'urltest_tolerance') == '15', 'selection 
 assert(c.get('passwall', 'novax_auto', 'urltest_interrupt_exist_connections') == '0', 'retain established flows');
 assert(c.get('passwall', 'novax_auto', 'novax_fastpath') == '1', 'managed group');
 if (ARGV[0] == 'seed') {
+    let rules = '@global_rules[0]';
+    assert(c.get('passwall', rules, 'update_week_mode') == '1' &&
+           c.get('passwall', rules, 'update_time_mode') == '5:20', 'weekly rules');
+    for (let k in ['chnlist', 'gfwlist', 'chnroute', 'chnroute6', 'geoip', 'geosite'])
+        assert(c.get('passwall', rules, k + '_update') == '1', 'managed list ' + k);
+    c.delete('passwall', rules, 'update_week_mode');
+    c.set('passwall', rules, 'geoip_update', '0');
     c.set('passwall', 'original', 'nodes');
     c.set('passwall', 'original', 'address', '192.0.2.2');
     c.set('passwall', 'original', 'port', '1080');
@@ -59,6 +66,8 @@ if (ARGV[0] == 'seed') {
     c.commit('passwall');
     assert(read().ours[m]=='direct', 'old format remains owned');
 } else if (ARGV[0] == 'replace') {
+    assert(!c.get('passwall', '@global_rules[0]', 'update_week_mode') &&
+           c.get('passwall', '@global_rules[0]', 'geoip_update') == '0', 'retain opt-out');
     assert(c.get('passwall', key, 'proxy_mode_preset') == 'custom', 'defaults replay');
     assert(read().ours[m]=='direct', 'ownership after package defaults');
     stage(c, read(), m, 'original');

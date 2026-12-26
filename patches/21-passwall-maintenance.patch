@@ -1,0 +1,688 @@
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/0_default_config
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/0_default_config
+@@ -56,12 +56,14 @@
+ 	option show_node_info '0'
+ 
+ config global_rules
++	option update_week_mode '1'
++	option update_time_mode '5:20'
+ 	option chnlist_update '1'
+ 	option chnroute_update '1'
+ 	option chnroute6_update '1'
+ 	option gfwlist_update '1'
+-	option geosite_update '0'
+-	option geoip_update '0'
++	option geosite_update '1'
++	option geoip_update '1'
+ 	list gfwlist_url 'https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/gfw.txt'
+ 	list chnroute_url 'https://ispip.clang.cn/all_cn.txt'
+ 	list chnroute_url 'https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/china.txt'
+@@ -70,8 +72,8 @@
+ 	list chnlist_url 'https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/china-list.txt'
+ 	list chnlist_url 'https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/apple-cn.txt'
+ 	option v2ray_location_asset '/usr/share/v2ray/'
+-	option geoip_url 'https://github.com/Loyalsoldier/geoip/releases/latest/download/geoip.dat'
+-	option geosite_url 'https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat'
++	option geoip_url 'https://github.com/v2fly/geoip/releases/latest/download/geoip.dat'
++	option geosite_url 'https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat'
+ 
+ config global_app
+ 	option geoview_file '/usr/bin/geoview'
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
+@@ -51,6 +51,9 @@
+ update_lock:seek(0)
+ local wizard = arg[1] == "start" and arg[2] == "sub_novax" and arg[3] == "novax"
+ local imported = 0
++local maintenance = require "luci.passwall.maintenance"
++local guard = arg[3] == "cron" and maintenance.guard()
++if guard and (not guard() or uci_get("@global[0]", "enabled") ~= "1") then return end
+ if wizard then
+ 	-- LuCI's ubus cursor ignores confdir. The native cursor and a distinct
+ 	-- package name isolate both the working file and any pending CLI deltas.
+@@ -69,7 +72,7 @@
+ 	uci_save = function()
+ 		assert(uci:commit(c_config))
+ 	end
+-else
++elseif not guard then
+ 	api.uci:revert(c_config)
+ end
+ math.randomseed(os.time() + math.floor(os.clock() * 1000))
+@@ -1790,48 +1793,14 @@
+ 
+ local function curl(url, file, ua, mode)
+ 	if not url or url == "" then return 22, 404 end
+-	local curl_args = {
+-		"-fskL",
+-		"--retry 3",
+-		"--connect-timeout 3",
+-		"-H 'Accept: */*'",
+-		"-H 'Accept-Encoding: identity'",
+-		"--dump-header -",
+-		"-w '\\n%{http_code}'"
+-	}
+-
+ 	ua = (ua and ua ~= "") and ua or "passwall"
+ 	ua = (ua == "passwall") and ("passwall/" .. api.get_version():match("^([^-]+)")) or ua
+-	curl_args[#curl_args + 1] = '--user-agent "' .. ua .. '"'
+-
+ 	local cookie_file = "/tmp/cookie_" .. api.gen_random_char(5)
+-	curl_args[#curl_args + 1] = '-c "' .. cookie_file .. '" -b "' .. cookie_file .. '"'
+-
+-	local return_code, result
+-	if mode == "direct" then
+-		return_code, result = api.curl_direct(url, file, curl_args)
+-	elseif mode == "proxy" then
+-		return_code, result = api.curl_proxy(url, file, curl_args)
+-	else
+-		return_code, result = api.curl_auto(url, file, curl_args)
+-	end
+-
+-	if result and result ~= "" then
+-		local body, code = result:match("^(.-)%s*([0-9]+)$")
+-		if code then
+-			http_code = tonumber(code) or 0
+-			header_str = body
+-		else
+-			http_code = tonumber(result:match("(%d+)%s*$")) or 0
+-		end
+-	end
+-	if header_str ~= "" then
+-		header_str = header_str:gsub("\r", "")
+-	end
+-
++	local cookie = api.util.shellquote(cookie_file)
++	local extra = "-A " .. api.util.shellquote(ua) .. " -c " .. cookie .. " -b " .. cookie
++	local rc, code, header = maintenance.download(url, file, mode, 4194304, extra)
+ 	api.remove(cookie_file)
+-
+-	return return_code, http_code, header_str
++	return rc, code, header
+ end
+ 
+ local function truncate_nodes(group)
+@@ -2313,7 +2282,10 @@
+ 			subscribe_list[1] = sub
+ 		elseif arg[2] ~= "all" then
+ 			string.gsub(arg[2], '[^' .. "," .. ']+', function(w)
+-				subscribe_list[#subscribe_list + 1] = uci_get(w) or {}
++				local sub = uci_get(w)
++				if sub and (not guard or sub.update_week_mode or sub.boot_update == "1") then
++					subscribe_list[#subscribe_list + 1] = sub
++				end
+ 			end)
+ 		else
+ 			uci_foreach("subscribe_list", function(o)
+@@ -2329,21 +2301,25 @@
+ 			local url = value.url or ""
+ 			local tmp_file, ua, headers
+ 
+-			local url_is_local
+ 			if wizard then
+ 				-- The helper downloads via verified HTTPS, outside rpcd and before this lock.
+ 				tmp_file = "/var/run/novax-job/subscription"
+ 			elseif fs.access(url) then
+ 				-- debug, reads local files.
+ 				log('正在订阅:【' .. remark .. '】')
+-				url_is_local = true
+-				tmp_file = url
++				-- The parser strips blank lines in-place. Keep local input intact.
++				tmp_file = api.trim(api.sys.exec("mktemp /tmp/passwall-sub.XXXXXX"))
++				assert(tmp_file ~= "")
++				if api.sys.call("cp " .. api.util.shellquote(url) .. " " .. api.util.shellquote(tmp_file)) ~= 0 then
++					api.remove(tmp_file)
++				end
+ 			else
+ 				ua = value.user_agent
+ 				local access_mode = value.access_mode
+ 				local result = (not access_mode) and "自动" or (access_mode == "direct" and "直连" or (access_mode == "proxy" and "代理" or "自动"))
+ 				log('正在订阅:【' .. remark .. '】' .. ' [' .. result .. ']')
+-				tmp_file = "/tmp/" .. cfgid
++				tmp_file = api.trim(api.sys.exec("mktemp /tmp/passwall-sub.XXXXXX"))
++				assert(tmp_file ~= "")
+ 				local return_code
+ 				return_code, value.http_code, headers = curl(url, tmp_file, ua, access_mode)
+ 				if return_code ~= 0 then
+@@ -2367,12 +2343,12 @@
+ 						value.domain_resolver_dns_https = resolver.domain_resolver_dns_https
+ 					end
+ 					-- 优先提取标准 Clash 订阅响应头中的账户用量与到期时间（不受节点变化与否影响）
+-					if headers and headers ~= "" then
+-						subscribe_info[cfgid] = parse_clash_sub_info(headers)
+-					end
+ 					-- 开启日志事务缓冲：前置解析期间日志暂存，未变更时静默丢弃，避免定时任务刷屏
+ 					log_buffer = {}
+ 					local parsed_nodes = parse_link(raw_data, "2", remark, value)
++					if #parsed_nodes > 0 and headers and headers ~= "" then
++						subscribe_info[cfgid] = parse_clash_sub_info(headers)
++					end
+ 					if auto_dns and resolver and resolver.nodes then
+ 						for _, node in ipairs(parsed_nodes) do
+ 							local dns = resolver.nodes[node.address:lower():gsub("%.$", "")]
+@@ -2412,9 +2388,7 @@
+ 				else
+ 					fail_list[#fail_list + 1] = value
+ 				end
+-				if not url_is_local then
+-					api.remove(tmp_file)
+-				end
++				api.remove(tmp_file)
+ 			end
+ 		end
+ 		if #fail_list > 0 then
+@@ -2431,6 +2405,7 @@
+ 				if key:sub(1, 1) ~= "." and type(val) == "string" then uci_set("sub_novax", key, val) end
+ 			end
+ 		end
++		if guard and not guard() then return end
+ 		local nodes_changed = update_node(0)
+ 		if wizard and nodes_changed then
+ 			local result = nodeResult[1]
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/rule_update.lua
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/rule_update.lua
+@@ -31,7 +31,13 @@
+ -- Record the running task in the same file: s = subscription, r = rule update.
+ update_lock:write("r")
+ update_lock:seek(0)
+-api.uci:revert(api.c_config)
++local maintenance = require "luci.passwall.maintenance"
++local guard = arg[3] == "cron" and maintenance.guard()
++if guard then
++	if not guard() or uci_get("@global[0]", "enabled") ~= "1" or not uci_get("@global_rules[0]", "update_week_mode") then return end
++else
++	api.uci:revert(api.c_config)
++end
+ math.randomseed(os.time() + math.floor(os.clock() * 1000))
+ -- [[ 逻辑锁 End ]] --
+ 
+@@ -39,7 +45,6 @@
+ local arg2 = arg[2]
+ local arg3 = arg[3]
+ 
+-local nftable_name = "inet passwall"
+ local rule_path = "/usr/share/passwall/rules"
+ local reboot = 0
+ local gfwlist_update = "0"
+@@ -85,85 +90,13 @@
+ 	end
+ end
+ 
+---gen cache for nftset from file
+-local function gen_cache(set_name, ip_type, input_file, output_file)
+-	local tmp_set_name = set_name .. "_tmp_" .. os.time()
+-	local final_set_name = set_name .. "_static"
+-	local f_in = io.open(input_file, "r")
+-	if not f_in then return false end
+-	local nft_pipe = io.popen("nft -f -", "w")
+-	if not nft_pipe then
+-		f_in:close()
+-		return false
+-	end
+-	nft_pipe:write('#!/usr/sbin/nft -f\n')
+-	nft_pipe:write(string.format('add table %s\n', nftable_name))
+-	nft_pipe:write(string.format('add set %s %s { type %s; flags interval; auto-merge; }\n', nftable_name, tmp_set_name, ip_type))
+-	nft_pipe:write(string.format('add element %s %s { ', nftable_name, tmp_set_name))
+-	local count = 0
+-	local batch_size = 500
+-	for line in f_in:lines() do
+-		local ip = line:match("^%s*(.-)%s*$")
+-		if ip and ip ~= "" then
+-			nft_pipe:write(ip, ", ")
+-			count = count + 1
+-			if count % batch_size == 0 then
+-				nft_pipe:write("}\n")
+-				nft_pipe:write(string.format('add element %s %s { ', nftable_name, tmp_set_name))
+-			end
+-		end
+-	end
+-	nft_pipe:write("}\n")
+-	f_in:close()
+-
+-	local success = nft_pipe:close()
+-	if not (success == true or success == 0) then
+-		os.execute(string.format('nft delete set %s %s 2>/dev/null', nftable_name, tmp_set_name))
+-		return false
+-	end
+-	os.execute(string.format('nft list set %s %s | sed "s/%s/%s/g" > %s', nftable_name, tmp_set_name, tmp_set_name, final_set_name, output_file))
+-	os.execute(string.format('nft delete set %s %s 2>/dev/null', nftable_name, tmp_set_name))
+-end
+-
+ -- curl
+ local function curl(url, file)
+-	local http_code = 0
+-	local header_str = ""
+ 	local host = url:match("^https?://([^/:?#]+)")
+ 	local use_gh_proxy = gh_proxy_url ~= "" and host and (host:lower() == "github.com" or host:lower() == "raw.githubusercontent.com")
+-	local args = {
+-		"-fskL",
+-		"--retry 3",
+-		"--connect-timeout 3",
+-		"--max-time 300",
+-		"--speed-limit 51200 --speed-time 15",
+-		"-H 'Accept: */*'",
+-		'-A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"',
+-		"--dump-header -",
+-		"-w '\\n%{http_code}'"
+-	}
+-	if file then
+-		args[#args + 1] = "-o " .. file
+-	end
+-	local return_code, result
+-	if use_gh_proxy then
+-		return_code, result = api.curl_direct(gh_proxy_url .. url, nil, args)
+-	else
+-		return_code, result = api.curl_auto(url, nil, args)
+-	end
+-	if result and result ~= "" then
+-		local body, code = result:match("^(.-)%s*([0-9]+)$")
+-		if code then
+-			http_code = tonumber(code) or 0
+-			header_str = body
+-		else
+-			http_code = tonumber(result:match("(%d+)%s*$")) or 0
+-		end
+-	end
+-	if header_str ~= "" then
+-		header_str = header_str:gsub("\r", "")
+-	end
+-	return return_code, http_code, header_str
++	local limit = file:match("%.sha256sum$") and 4096 or (file:match("%.dat$") and 67108864 or 8388608)
++	if use_gh_proxy then return maintenance.download(gh_proxy_url .. url, file, "direct", limit) end
++	return maintenance.download(url, file, nil, limit)
+ end
+ 
+ --check excluded domain
+@@ -385,28 +318,6 @@
+ 	return nil
+ end
+ 
+-local function non_file_check(file_path, header_content)
+-	local remote_file_size = nil
+-	local local_file_size = tonumber(fs.stat(file_path, "size") or 0)
+-	if local_file_size == 0 then
+-		log("下载文件为空或读取出错。")
+-		return true
+-	end
+-	if header_content and header_content ~= "" then
+-		for size in header_content:gmatch("[Cc]ontent%-[Ll]ength:%s*(%d+)") do
+-			local s = tonumber(size)
+-			if s and s > 0 then
+-				remote_file_size = s
+-			end
+-		end
+-	end
+-	if remote_file_size and remote_file_size ~= local_file_size then
+-		log(string.format("校验出错：远程 %dB, 下载 %dB", remote_file_size, local_file_size))
+-		return true
+-	end
+-	return false
+-end
+-
+ -- 检查 Geo 所有分类的边界，每个分类抽查首条规则，仅用于识别 Geo 格式。
+ local function validate_geo_file(file_path, geo_type)
+ 	if geo_type ~= "geoip" and geo_type ~= "geosite" then return false end
+@@ -549,8 +460,8 @@
+ 
+ 		if v ~= "geo2rule" then
+ 			for i = 1, max_attempts do
+-				local return_code, http_code, header = curl(v, current_file)
+-				if return_code == 0 and not non_file_check(current_file, header) then
++				local return_code, http_code = curl(v, current_file)
++				if return_code == 0 then
+ 					success = true
+ 					break
+ 				end
+@@ -563,35 +474,39 @@
+ 		end
+ 
+ 		if success then
++			local valid = false
+ 			local f = io.open(current_file, "r")
+ 			if f then
+ 				if rule_name == "gfwlist" and geo2rule == "0" then
+ 					local decode = api.base64Decode(f:read("*all"))
++					if decode:match("^%s*<") then sret = 1 end
+ 					for line in string.gmatch(decode, "[^\r\n]+") do
+ 						line = line:gsub("full:", "")
+ 						if not (is_comment_line(line) or is_ipv4(line) or has_colon(line) or (exclude_domain and check_excluded_domain(line))) then
+ 							local match = extract_domain(line)
+ 							if match and not is_ipv4(match) then
+-								rule_dataset[match] = true
++								rule_dataset[match], valid = true, true
+ 							end
+ 						end
+ 					end
+ 				else
+ 					for line in f:lines() do
++						line = line:gsub("\r$", "")
++						if line:match("^%s*<") then sret = 1; break end
+ 						if rule_type == "domain" then
+ 							line = line:gsub("full:", "")
+ 							if not (is_comment_line(line) or is_ipv4(line) or has_colon(line) or (exclude_domain and check_excluded_domain(line))) then
+ 								local match = extract_domain(line)
+ 								if match and not is_ipv4(match) then
+-									rule_dataset[match] = true
++									rule_dataset[match], valid = true, true
+ 								end
+ 							end
+ 						elseif rule_type == "ip4" then
+ 							local function is_0dot(s) -- "^0%..*"
+ 								return s and s:byte(1)==48 and s:byte(2)==46
+ 							end
+-							if is_ipv4_cidr(line) and not is_0dot(line) then
+-								rule_dataset[line] = true
++							if is_ipv4_cidr(line) and not is_0dot(line) and not line:match("/0+$") then
++								rule_dataset[line], valid = true, true
+ 							end
+ 						elseif rule_type == "ip6" then
+ 							local function is_double_colon_cidr(s) -- "^::(/%d+)?$"
+@@ -605,17 +520,18 @@
+ 								end
+ 								return true
+ 							end
+-							if is_ipv6_cidr(line) and not is_double_colon_cidr(line) then
+-								rule_dataset[line] = true
++							if is_ipv6_cidr(line) and not is_double_colon_cidr(line) and not line:match("/0+$") then
++								rule_dataset[line], valid = true, true
+ 							end
+ 						end
+ 					end
+ 				end
+ 				f:close()
+ 			end
++			if not valid then sret = 1 end
+ 		else
+ 			sret = 1
+-			log(string.format("%s 第%d条规则: %s 下载失败！", rule_name, k, v))
++			log(string.format("%s 第%d条规则下载失败！", rule_name, k))
+ 		end
+ 		api.remove(current_file)
+ 	end
+@@ -625,27 +541,24 @@
+ 		for line, _ in pairs(rule_dataset) do table.insert(result_list, line) end
+ 		table.sort(result_list)
+ 
+-		local out = io.open(file_tmp, "w")
+-		if out then
+-			for _, line in ipairs(result_list) do out:write(line .. "\n") end
+-			out:close()
+-		end
+-
+-		local old_md5 = api.md5_file(rule_final_path)
+-		local new_md5 = api.md5_file(file_tmp)
+-
+-		if old_md5 ~= new_md5 then
+-			if api.is_finded("fw4") and (rule_type == "ip4" or rule_type == "ip6") then
+-				local nft_file = file_tmp .. ".nft"
+-				local set_name = "psw_" .. rule_name
+-				if rule_name == "chnroute" then set_name = "psw_chn"
+-				elseif rule_name == "chnroute6" then set_name = "psw_chn6" end
+-
+-				local addr_type = (rule_type == "ip4") and "ipv4_addr" or "ipv6_addr"
+-				gen_cache(set_name, addr_type, file_tmp, nft_file)
+-				os.execute(string.format("mv -f %s %s.nft", nft_file, rule_final_path))
+-			end
+-			os.execute(string.format("mv -f %s %s", file_tmp, rule_final_path))
++		if #result_list == 0 or (guard and not maintenance.enough(rule_final_path, #result_list)) then
++			log(rule_name .. " 规则为空或条目异常减少，保留原文件。")
++			return 1
++		end
++		local out = assert(io.open(file_tmp, "w"))
++		for _, line in ipairs(result_list) do assert(out:write(line .. "\n")) end
++		assert(out:close())
++		if sys.call("cmp -s " .. file_tmp .. " " .. rule_final_path) ~= 0 then
++			-- Let nftables.sh load the authoritative CIDRs directly. A
++			-- persisted second copy can get out of sync on a failed move.
++			local cache = rule_final_path .. ".nft"
++			if fs.access(cache) and not fs.unlink(cache) then return 1 end
++			if not maintenance.replace(file_tmp, rule_final_path, guard) then
++				log(rule_name .. " 写入失败，保留原文件。")
++				fs.unlink(file_tmp)
++				return 1
++			end
++			fs.unlink(file_tmp)
+ 			if not rollback then reboot = 1 end
+ 			log(string.format("%s 更新成功，总规则数 %d 条。", rule_name, #result_list))
+ 		else
+@@ -668,6 +581,10 @@
+ 
+ 	local digest
+ 	local sha_verify = select(1, curl(sha_url, sha_path)) == 0
++	if not sha_verify and (guard or url:match("^https://github.com/v2fly/")) then
++		log(geo_type .. " 无法获取校验值，保留原文件。")
++		return 1
++	end
+ 	if sha_verify then
+ 		local f = io.open(sha_path, "r")
+ 		if f then
+@@ -688,55 +605,31 @@
+ 		end
+ 	end
+ 
+-	local sret_tmp, _, header = curl(url, tmp_path)
+-	if sret_tmp == 0 and non_file_check(tmp_path, header) then
+-		log(geo_type .. " 下载文件过程出错，尝试重新下载。")
+-		api.remove(tmp_path)
+-		sret_tmp, _, header= curl(url, tmp_path)
+-		if sret_tmp == 0 and non_file_check(tmp_path, header) then
+-			sret_tmp = 1
+-			log(geo_type .. " 下载文件过程出错，请检查网络或下载链接后重试！")
+-		end
+-	end
+-	if sret_tmp == 0 then
+-		if sha_verify then
+-			if api.verify_sha256(tmp_path, digest) then
+-				sys.call(string.format("mkdir -p %s && mv -f %s %s", backup_path, asset_path, backup_path))
+-				sys.call(string.format("mkdir -p %s && mv -f %s %s", asset_location, tmp_path, asset_path))
+-				reboot = 1
+-				log(geo_type .. " 更新成功。")
+-				if geo_type == "geoip" then
+-					geoip_update_ok = true
+-				else
+-					geosite_update_ok = true
+-				end
+-			else
+-				log(geo_type .. " 更新失败，请稍后重试或更换更新URL。")
+-				return 1
+-			end
+-		else
+-			if not validate_geo_file(tmp_path, geo_type) then
+-				log(geo_type .. " 文件格式校验错误，更新失败。")
+-				return 1
+-			end
+-			if fs.access(asset_path) and sys.call(string.format("cmp -s %s %s", tmp_path, asset_path)) == 0 then
+-				log(geo_type .. " 版本一致，无需更新。")
+-				return 0
+-			end
+-			sys.call(string.format("mkdir -p %s && mv -f %s %s", backup_path, asset_path, backup_path))
+-			sys.call(string.format("mkdir -p %s && mv -f %s %s", asset_location, tmp_path, asset_path))
+-			reboot = 1
+-			log(geo_type .. " 更新成功。")
+-			if geo_type == "geoip" then
+-				geoip_update_ok = true
+-			else
+-				geosite_update_ok = true
+-			end
+-		end
+-	else
+-		log(geo_type .. " 更新失败，请稍后重试或更换更新URL。")
++	if curl(url, tmp_path) ~= 0 or (digest and not api.verify_sha256(tmp_path, digest))
++		or not validate_geo_file(tmp_path, geo_type) or not maintenance.check_tags(geo_type, tmp_path) then
++		log(geo_type .. " 下载或校验失败，保留原文件。")
+ 		return 1
+ 	end
++	local quote = api.util.shellquote
++	if fs.access(asset_path) then
++		if sys.call("cmp -s " .. quote(tmp_path) .. " " .. quote(asset_path)) == 0 then return 0 end
++		if guard and fs.stat(tmp_path, "size") < fs.stat(asset_path, "size") * 0.75 then
++			log(geo_type .. " 数据异常减少，保留原文件。")
++			return 1
++		end
++		fs.mkdirr(backup_path)
++		if not maintenance.replace(asset_path, backup_path .. geo_name) then
++			log(geo_type .. " 无法保存备份，保留原文件。")
++			return 1
++		end
++	end
++	fs.mkdirr(asset_location)
++	if not maintenance.replace(tmp_path, asset_path, guard) then
++		log(geo_type .. " 写入失败，保留原文件。")
++		return 1
++	end
++	if geo_type == "geoip" then geoip_update_ok = true else geosite_update_ok = true end
++	log(geo_type .. " 更新成功。")
+ 	return 0
+ end
+ 
+@@ -889,7 +782,7 @@
+ 	end
+ end
+ 
+-if not rollback then
++if not rollback and not guard then
+ 	uci_set("@global_rules[0]", "gfwlist_update", gfwlist_update)
+ 	uci_set("@global_rules[0]", "chnroute_update", chnroute_update)
+ 	uci_set("@global_rules[0]", "chnroute6_update", chnroute6_update)
+@@ -899,10 +792,19 @@
+ 	uci_save(true)
+ end
+ 
++if geoip_update_ok or geosite_update_ok then
++	-- DAT-only refreshes need no service interruption on the default
++	-- URLTest path. Invalidate converted data before reloading a shunt.
++	local cache = api.CACHE_PATH .. "/singbox_srss"
++	if fs.access(cache) or uci_get("@global_rules[0]", "enable_geoview") == "1" then
++		sys.call("rm -rf " .. api.util.shellquote(cache))
++		reboot = 1
++	end
++end
++if reboot == 1 and guard and not guard() then return end
+ if reboot == 1 then
+ 	log("重启服务，应用新的规则。")
+-	uci_set("@global[0]", "flush_set", "1")
+-	uci_save(true)
++	fs.writefile(api.LOCK_PREFIX .. "_flush_sets", "1")
+ end
+ log("规则更新完毕...\n")
+ 
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/nftables.sh
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/nftables.sh
+@@ -1722,13 +1722,16 @@
+ stop() {
+ 	[ -z "$(command -v echolog)" ] && . "$UTILS_PATH"
+ 	local flush_sets=0
+-	if [ "$(config_n_get @global[0] flush_set_on_reboot 0)" = "1" ] || [ "$(config_n_get @global[0] flush_set 0)" = "1" ]; then
++	if [ -e "$LOCK_PATH/${CONFIG}_flush_sets" ] || [ "$(config_n_get @global[0] flush_set_on_reboot 0)" = "1" ] || [ "$(config_n_get @global[0] flush_set 0)" = "1" ]; then
+ 		flush_sets=1
+ 	fi
+ 	if del_firewall_rule "$flush_sets" && [ "$flush_sets" = "1" ]; then
+ 		echolog "清空 NFTSet。"
+-		uci -q delete ${CONFIG}.@global[0].flush_set
+-		uci -q commit ${CONFIG}
++		rm -f "$LOCK_PATH/${CONFIG}_flush_sets"
++		if [ "$(config_n_get @global[0] flush_set 0)" = "1" ]; then
++			uci -q delete ${CONFIG}.@global[0].flush_set
++			uci -q commit ${CONFIG}
++		fi
+ 		rm -rf $TMP_PATH2/singbox*
+ 		rm -rf $TMP_PATH2/dnsmasq*
+ 		rm -rf $TMP_PATH2/geo_output
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/app.sh
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/app.sh
+@@ -938,19 +938,29 @@
+ 	}
+ }
+ 
++# Generate the complete native schedule in RAM, then publish only changes.
++# Match PassWall-generated jobs, leaving the administrator's lines alone.
+ clean_crontab() {
+-	touch /etc/crontabs/root
+-	#sed -i "/${CONFIG}/d" /etc/crontabs/root >/dev/null 2>&1
+-	sed -i "/$(echo "/etc/init.d/${CONFIG}" | sed 's#\/#\\\/#g')/d" /etc/crontabs/root >/dev/null 2>&1
+-	sed -i "/$(echo "lua ${APP_PATH}/rule_update.lua log" | sed 's#\/#\\\/#g')/d" /etc/crontabs/root >/dev/null 2>&1
+-	sed -i "/$(echo "lua ${APP_PATH}/subscribe.lua start" | sed 's#\/#\\\/#g')/d" /etc/crontabs/root >/dev/null 2>&1
+-
++	cron_tmp=$(mktemp /tmp/passwall-cron.XXXXXX) || return 1
++	if [ -f /etc/crontabs/root ]; then
++		sed -E '\@^[0-9]+ [0-9]+ \* \* [*0-6] (setsid )?(/etc/init.d/passwall (start|stop|restart)|lua /usr/share/passwall/(rule_update.lua log all|subscribe.lua start [[:alnum:]_,]+)) cron > /dev/null 2>&1 &$@d' /etc/crontabs/root > "$cron_tmp" || return 1
++	fi
+ 	busybox pgrep -af "${CONFIG}/" | awk '/tasks\.sh/{print $1}' | xargs kill -9 >/dev/null 2>&1
+ 	rm -f ${LOCK_PATH}/${CONFIG}_tasks.lock
+ }
+ 
++publish_crontab() {
++	if ! cmp -s "$cron_tmp" /etc/crontabs/root; then
++		if [ -s "$cron_tmp" ] || [ -e /etc/crontabs/root ]; then
++			cp "$cron_tmp" /etc/crontabs/.root-passwall && mv /etc/crontabs/.root-passwall /etc/crontabs/root
++		fi
++	fi
++	rm -f "$cron_tmp"
++	[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
++}
++
+ start_crontab() {
+-	local update_loop
++	local cron_tmp update_loop
+ 	local setsid_cmd=""
+ 	command -v setsid >/dev/null 2>&1 && setsid_cmd="setsid "
+ 
+@@ -964,10 +974,10 @@
+ 		return
+ 	fi
+ 
+-	clean_crontab
++	clean_crontab || return 1
+ 
+ 	if [ "$ENABLED" != "1" ]; then
+-		[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
++		publish_crontab
+ 		return
+ 	fi
+ 
+@@ -1001,7 +1011,7 @@
+ 		if [ "$week" = "8" ]; then
+ 			update_loop=1
+ 		else
+-			echo "$svr_t ${setsid_cmd}/etc/init.d/$CONFIG $action cron > /dev/null 2>&1 &" >>/etc/crontabs/root
++			echo "$svr_t ${setsid_cmd}/etc/init.d/$CONFIG $action cron > /dev/null 2>&1 &" >>"$cron_tmp"
+ 		fi
+ 		echolog "$logmsg"
+ 	}
+@@ -1021,7 +1031,7 @@
+ 		if [ "$rules_update_week_mode" = "8" ]; then
+ 			update_loop=1
+ 		else
+-			echo "$rule_t ${setsid_cmd}lua $APP_PATH/rule_update.lua log all cron > /dev/null 2>&1 &" >>/etc/crontabs/root
++			echo "$rule_t ${setsid_cmd}lua $APP_PATH/rule_update.lua log all cron > /dev/null 2>&1 &" >>"$cron_tmp"
+ 		fi
+ 		echolog "配置定时任务：自动更新规则。"
+ 	fi
+@@ -1049,7 +1059,7 @@
+ 			if [ "$sub_update_week_mode" = "8" ]; then
+ 				update_loop=1
+ 			else
+-				echo "$sub_t ${setsid_cmd}lua $APP_PATH/subscribe.lua start $cfgids cron > /dev/null 2>&1 &" >>/etc/crontabs/root
++				echo "$sub_t ${setsid_cmd}lua $APP_PATH/subscribe.lua start $cfgids cron > /dev/null 2>&1 &" >>"$cron_tmp"
+ 			fi
+ 		done
+ 		rm -rf "$TMP_SUB_PATH"
+@@ -1065,14 +1075,14 @@
+ 		echolog "运行于非代理模式，仅允许服务启停的定时任务。"
+ 	fi
+ 
+-	[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
++	publish_crontab
+ }
+ 
+ stop_crontab() {
++	local cron_tmp
+ 	[ "$1" = "cron" ] && return
+-	clean_crontab
+-	[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
+-	#echolog "清除定时执行命令。"
++	[ "${PASSWALL_RESTART:-0}" = "1" ] && return
++	clean_crontab && publish_crontab
+ }
+ 
+ get_direct_dns_mode() {

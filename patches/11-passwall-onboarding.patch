@@ -128,15 +128,6 @@
  	if log_buffer then
  		local n = select("#", ...)
  		tinsert(log_buffer, n == 1 and (...) or table.concat({...}, " "))
-@@ -1765,7 +1788,7 @@
- local function curl(url, file, ua, mode)
- 	if not url or url == "" then return 22, 404 end
- 	local curl_args = {
--		"-fskL",
-+		"-fsL",
- 		"--retry 3",
- 		"--connect-timeout 3",
- 		"-H 'Accept: */*'",
 @@ -2113,7 +2136,14 @@
  				values[key] = #value > 0 and value or nil
  			end
@@ -153,7 +144,7 @@
  		end
  	end
  	if next(CONFIG) then
-@@ -2244,7 +2274,23 @@
+@@ -2244,7 +2274,25 @@
  	do
  		local subscribe_list = {}
  		local fail_list = {}
@@ -162,11 +153,13 @@
 +			local req = assert(jsonParse(fs.readfile("/var/run/novax-job/request")))
 +			local previous = uci_get("sub_novax")
 +			assert(not previous or previous[".type"] == "subscribe_list")
-+			local sub = {
++			local sub = previous or {
 +				[".name"] = "sub_novax", remark = req.remark, url = req.url,
-+				allowInsecure = "0", auto_update = "1", week_update = "7", time_update = "4",
++				allowInsecure = "0", update_week_mode = "7", update_time_mode = "4:00",
 +				user_agent = "v2rayN/7.0", access_mode = "direct", filter_keyword_mode = "global", domain_resolver = "disable"
 +			}
++			-- Existing settings include a deliberate absence of scheduling options.
++			sub.remark, sub.url, sub.md5 = req.remark, req.url, nil
 +			-- Do not overwrite another subscription sharing a group name.
 +			uci_foreach("subscribe_list", function(other)
 +				if other[".name"] ~= "sub_novax" and (other.remark or ""):lower() == sub.remark:lower() then
@@ -178,7 +171,7 @@
  			string.gsub(arg[2], '[^' .. "," .. ']+', function(w)
  				subscribe_list[#subscribe_list + 1] = uci_get(w) or {}
  			end)
-@@ -2263,16 +2309,19 @@
+@@ -2263,16 +2311,19 @@
  			local tmp_file, ua, headers
  
  			local url_is_local
@@ -201,7 +194,7 @@
  				tmp_file = "/tmp/" .. cfgid
  				local return_code
  				return_code, value.http_code, headers = curl(url, tmp_file, ua, access_mode)
-@@ -2352,7 +2401,25 @@
+@@ -2352,7 +2403,25 @@
  				log(string.format('【%s】订阅失败，可能是订阅地址无效，或是网络问题，请诊断！[%s]', (value.remark or ""), tostring(value.http_code or 0)))
  			end
  		end
@@ -211,7 +204,7 @@
 +			local sub = result.sub_cfg
 +			uci_set("sub_novax", nil, "subscribe_list")
 +			for key, val in pairs(sub) do
-+				if key ~= ".name" and type(val) == "string" then uci_set("sub_novax", key, val) end
++				if key:sub(1, 1) ~= "." and type(val) == "string" then uci_set("sub_novax", key, val) end
 +			end
 +		end
  		local nodes_changed = update_node(0)
@@ -227,7 +220,7 @@
  		local info_changed = update_subscribe_info()
  		-- 节点、引用关系和 MD5 必须在同一次提交中保存。
  		for _, result in ipairs(nodeResult) do
-@@ -2372,7 +2439,7 @@
+@@ -2372,7 +2441,7 @@
  
  if arg[1] == "start" then
  	log('开始订阅...')
@@ -236,7 +229,7 @@
  		flush_log_buffer()
  		log(e)
  		if type(debug) == "table" and type(debug.traceback) == "function" then
-@@ -2380,6 +2447,14 @@
+@@ -2380,6 +2449,14 @@
  		end
  		log('订阅发生错误。')
  	end)
