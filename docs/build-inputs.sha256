@@ -72,7 +72,7 @@ b110821a195c4bcc501ffe04e1ddc31a992c9a661986783950f1d2246356c5e9  packages/luci-
 8eba9471429d89899840da26bf51a5222f88b17934fcad6fe24ba8fe27d334ee  packages/luci-app-v6dns-policy/root/usr/share/luci/menu.d/luci-app-v6dns-policy.json
 5392978bd6dd760c57384be25b07aff7ae3649600729bc6e9d078ead1692ecb2  packages/luci-app-v6dns-policy/root/usr/share/rpcd/acl.d/luci-app-v6dns-policy.json
 227745370e8dc8ad5b1e3df282ed6fa3615281db71340855a435d69b578157dc  packages/luci-app-v6dns-policy/root/usr/share/rpcd/ucode/luci.v6dns_policy
-50ada0f23d6d56afa909f83b3222509116d560b075382a9b6e6674073c07cbf5  packages/luci-app-v6dns-policy/root/usr/share/v6dns-policy/gen-config.uc
+1336d41a7e0f0206bf6ae9c21007ee11ff12c40601db5d6ee9ad968ccd5c19ff  packages/luci-app-v6dns-policy/root/usr/share/v6dns-policy/gen-config.uc
 b7a6f213e58e0f7db5ffe01d01d8b9cbbb31a7025f4aa9298835c1504eb2e45d  patches/01-mt_wifi7-028-set-bss-index-for-each-peer-mld-link.patch
 4789ad1f1e83073e3933e48c8ae4117ca75b53ec3af181eac48c942594bb9460  patches/02-luci-app-eqos-mtk-2500m.patch
 b93706b2945e936463c0cf073de2c22afa241671b1bf00c86f3f63eca7f68d38  patches/05-turboacc-status.patch
@@ -85,6 +85,7 @@ c1060711f8ebeda483e0ca37f521a99a10e3e932c83c20b8177a0fcc1a598679  patches/11-pas
 5cad0ada604d34c635fdf077a2c0ec2ee2ce97ce0b77f9efdefd1c5aeb26863a  patches/14-luci-vantage.patch
 0954738de8228406edef58b5831e7bfaad477fe4f6a51b2a282ef7344c284ebe  patches/15-passwall-devices.patch
 1cea6863fe94df158f851dc71d976eae7ee16018901ef2ec1f74e0da5915e126  patches/16-dns-single-path.patch
+8f767106cc23571ccbc3a0e06b8a9e3ef00c5f3249f288bf416979738e076ede  patches/17-mosdns-reuse.patch
 55c7b69ea2249382724ba2a901cb4e501e9026e82b21c31ab7313ac5a4f824f3  scripts/apply-patches.sh
 40e48ec953bca4b70b943e7c309674d17c503ed3a8c51e15194e58c3eff414f0  scripts/install-luci.sh
 b6276fc62aae5118bbd61f435eabfa2638d0bbe4b4d2967577062fc69ca789ca  scripts/prepare-files.sh

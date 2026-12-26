@@ -285,9 +285,11 @@ push(y, '      upstreams:');
 push(y, '        - addr: "https://223.5.5.5/dns-query"');
 push(y, '          dial_addr: "223.5.5.5:443"');
 push(y, '          idle_timeout: 90');
+push(y, '          share_doh: true');
 push(y, '        - addr: "https://1.12.12.12/dns-query"');
 push(y, '          dial_addr: "1.12.12.12:443"');
 push(y, '          idle_timeout: 90');
+push(y, '          share_doh: true');
 push(y, '');
 
 // Overseas encrypted DoH strictly via PassWall SOCKS5 when active
@@ -301,9 +303,11 @@ if (proxy_required) {
 	push(y, '        - addr: "https://1.1.1.1/dns-query"');
 	push(y, '          dial_addr: "1.1.1.1:443"');
 	push(y, '          idle_timeout: 90');
+push(y, '          share_doh: true');
 	push(y, '        - addr: "https://8.8.8.8/dns-query"');
 	push(y, '          dial_addr: "8.8.8.8:443"');
 	push(y, '          idle_timeout: 90');
+push(y, '          share_doh: true');
 	push(y, '');
 }
 

@@ -117,7 +117,13 @@ for addr in 11.0.0.1 11.0.0.2 223.5.5.5 1.12.12.12 1.1.1.1 8.8.8.8; do
 done
 mkdir -p /etc/netns/isp
 echo 'nameserver 198.51.100.1' >/etc/netns/isp/resolv.conf
-if [ "$1" = first ]; then cat /tmp/test.crt >>/etc/ssl/certs/ca-certificates.crt; fi
+if [ "$1" = first ]; then
+	# Install the private fixture CA in the disposable guest. Go snapshots
+	# system roots at resolver startup. Reload it after changing the trust
+	# store, before any ISP path exists. No reload is needed on reboot.
+	cat /tmp/test.crt >>/etc/ssl/certs/ca-certificates.crt
+	/etc/init.d/mosdns restart
+fi
 ttlopt=
 if [ "$(cat /tmp/scenario)" = hot ]; then
 	ttlopt='--local-ttl=300 --address=/connect.rom.miui.com/cp.cloudflare.com/11.0.0.2'

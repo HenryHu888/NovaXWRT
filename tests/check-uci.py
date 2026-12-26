@@ -167,6 +167,7 @@ config whitelist_domain
         run(dns, str(stage), str(int(active)), "1070")
         yaml = (stage / "mosdns-v6dns.yaml").read_text()
         assert 'udp://' not in yaml and 'geosite_' not in yaml and 'insecure' not in yaml
+        assert yaml.count('share_doh: true') == (4 if active else 2)
         assert ("socks5:" in yaml) == active
         assert ("exec: reject 2" in yaml) != active
         assert (stage/'rules/ipv6_allowed_domains.txt').read_text() == 'domain:dual.example.org\n'
