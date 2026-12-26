@@ -8,12 +8,20 @@
 
 ```sh
 CGO_ENABLED=0 GOARCH=arm64 go build -o tail tests/isolated-isp.go tests/dns-tail.go
+tests/mt-tail.sh "$MT_SYSUPGRADE" "$REV" ./tail box nodelay split > split-1.log
+tests/mt-tail.sh "$BASE_SYSUPGRADE" "$BASE_REV" ./tail box nodelay baseline > baseline-1.log
+python3 tests/summarize-split.py split-*.log > split.json
+python3 tests/summarize-split.py baseline-*.log > baseline.json
 tests/mt-tail.sh "$MT_SYSUPGRADE" "$REV" ./tail direct nodelay full
 tests/mt-tail.sh "$MT_SYSUPGRADE" "$REV" ./tail box nodelay china
 TRACE_QUEUE=1 tests/mt-tail.sh "$MT_SYSUPGRADE" "$REV" ./tail socks downstream diag
 CGO_ENABLED=0 GOARCH=amd64 go build -o isp tests/isolated-isp.go
 python3 tests/wan-proxy.py "$QCOW2" ./isp "$REV" --ovmf "$OVMF" --accel tcg --scenario fresh
 ```
+
+`REV` 和 `BASE_REV` 使用各自镜像内的完整 Git 提交。基准模式 `baseline` 专门复现 `94b6122` 把国内域名发给境外上游的旧行为。其通过表示成功复现。`split` 检查修复后的国内、国外和未知域名、节点精确引导、转发、IPv6、跨分支缓存和并发、代理中断、证书错误以及名单替换。两种模式都使用镜像内的 PassWall 生成器、ChinaDNS-NG、MosDNS、sing-box 和 dnsmasq。由脚本接管进程启停，另用 QEMU 核对实际启动顺序和防火墙。
+
+每轮包含 1792 次 DNS 和 48 次 HTTPS 请求。汇总时保留所有轮次，按阶段报告失败、超时、P50、P95 和 P99。先检查 `incomplete` 是否为空。故障注入与正常负载分开统计。模拟域名、证书、节点和 DoH 均在隔离环境，不能据此判断真实公网 CDN 调度或路由器吞吐。
 
 `socks` 直接在本地 1070 模拟接收，`box` 使用成品生成的自动组和 sing-box 后接模拟节点。接收端可选 `micro`、`nodelay`、`nagle`，或只让通往上游的 `upstream` 或回客户端的 `downstream` 一侧使用 Nagle。按相同 CPU 和工作负载交错运行旧版和新版，分开看首次建连、复用 DoH 的新名字、缓存、前端、后端、突发与持续流量。查看 `q` 行的阶段、端口、序号、客户端、模拟标签、起始时间和耗时（微秒）、应答状态。用 `up` 行核对模拟上游请求，`proc` 行核对进程 CPU ticks、RSS 和峰值 KiB、存活线程运行和等待纳秒。队列追踪会增加开销，正式对照关闭。
 

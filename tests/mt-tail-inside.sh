@@ -64,12 +64,19 @@ if [ "$mode" != direct ];then
   /tmp/mock-isp tail-relay "$ip:$port" "$receiver" >/tmp/socks.log 2>&1 &
  fi
  relay=$!
- chinadns-ng -b :: -l 15353 -c 127.0.0.1#5335 -t tcp://127.0.0.1#5335 --group novax --group-upstream 127.0.0.1#5335 --default-tag novax >/tmp/china.log 2>&1 &
+ if [ -n "${NOVAX_SPLIT:-}" ]; then
+	. /tmp/mt-split.sh
+	exit 0
+ fi
+ direct=$(uci get passwall.@global[0].direct_dns | tr : '#')
+ trust=$(uci get passwall.@global[0].remote_dns | tr : '#')
+ chinadns-ng -b :: -l 15353 -c "$direct" -t "tcp://$trust" --group novax --group-upstream "$trust" --default-tag novax >/tmp/china.log 2>&1 &
 	port=15353
 	enabled=1
 else port=5335; enabled=0;fi
 dnsmasq -d --log-facility=- -C /dev/null --user=root --no-resolv --no-hosts --cache-size=0 --server=127.0.0.1#$port --interface=lo >/tmp/dns.log 2>&1 &
-mkdir -p /var/etc/v6dns-policy
+mkdir -p /var/etc/v6dns-policy/rules
+cp /usr/share/passwall/rules/chnlist /usr/share/passwall/rules/gfwlist /var/etc/v6dns-policy/rules/
 /usr/share/v6dns-policy/gen-config.uc /var/etc/v6dns-policy "$enabled" 1070
 mosdns start -c /var/etc/v6dns-policy/mosdns-v6dns.yaml -d /etc/mosdns >/tmp/mos.log 2>&1 &
 p=$!

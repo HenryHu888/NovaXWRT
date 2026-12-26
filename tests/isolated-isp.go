@@ -26,7 +26,14 @@ func doh(w http.ResponseWriter, r *http.Request) {
 	direct := local == "223.5.5.5" || local == "1.12.12.12"
 	// The ISP proxy connects from its own loopback address, not the WAN.
 	// Use a real origin check even when both sets of resolvers would answer.
-	if !direct && peer != local {
+	if os.Getenv("NOVAX_SPLIT") != "" {
+		// Only the lab relay binds this source. Both paths use loopback.
+		if direct == (peer == "127.0.0.2") {
+			fmt.Println("unproxied", local, peer)
+			http.Error(w, "wrong origin", http.StatusForbidden)
+			return
+		}
+	} else if !direct && peer != local {
 		fmt.Println("unproxied")
 		http.Error(w, "wrong origin", http.StatusForbidden)
 		return
@@ -62,6 +69,7 @@ func doh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host := strings.ToLower(strings.Join(labels, "."))
+	fmt.Println("answer", host, local, binary.BigEndian.Uint16(q[i+1:]))
 	if strings.HasSuffix(host, ".audit.example.org") {
 		if direct {
 			fmt.Println("audit-direct")
@@ -84,10 +92,27 @@ func doh(w http.ResponseWriter, r *http.Request) {
 			ttl = 120
 		}
 		// Different test answers make cross-policy cache reuse visible.
-		if direct && strings.HasSuffix(host, ".probe.audit.example.org") {
+		if direct && (strings.HasSuffix(host, ".probe.audit.example.org") || os.Getenv("NOVAX_SPLIT") != "") {
 			last = 2
 		}
-		d = append(d, 0xc0, 0x0c, 0, 1, 0, 1)
+		if host == "alias.aliyun.com" || host == "alias.audit.example.org" {
+			// The final A record belongs to a name from the opposite list.
+			alias := "www.google.com"
+			if host == "alias.audit.example.org" {
+				alias = "www.aliyun.com"
+			}
+			d[7] = 2
+			d = append(d, 0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 60, 0, byte(len(alias)+2))
+			offset := len(d)
+			for _, part := range strings.Split(alias, ".") {
+				d = append(d, byte(len(part)))
+				d = append(d, part...)
+			}
+			d = append(d, 0, 0xc0, byte(offset))
+		} else {
+			d = append(d, 0xc0, 0x0c)
+		}
+		d = append(d, 0, 1, 0, 1)
 		d = binary.BigEndian.AppendUint32(d, ttl)
 		if strings.HasSuffix(host, "-flow.audit.example.org") {
 			d = append(d, 0, 4, 11, 0, 9, 9)

@@ -184,6 +184,9 @@ echo first >/tmp/mode
 job rule_update
 sleep 1
 for k in gfwlist chnlist chnroute chnroute6; do grep -q "^first /$k" /tmp/requests; done
+for list in chnlist gfwlist; do
+	test "$(sha256sum "$share/rules/$list" | cut -d' ' -f1)" = "$(cat "$share/rules/$list.sha256")"
+done
 grep -Fxq 'direct.lab.test' "$share/rules/chnlist"
 grep -Fxq 'extra.lab.test' "$share/rules/chnlist"
 grep -Fxq 'proxy.lab.test' "$share/rules/gfwlist"

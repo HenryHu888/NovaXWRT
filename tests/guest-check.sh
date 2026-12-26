@@ -135,9 +135,10 @@ ip netns exec isp dnsmasq -k -C /dev/null --interface=eth3 --no-resolv \
 	--pid-file=/tmp/lab.pid --dhcp-leasefile=/tmp/lab.leases --user=root >/tmp/lab-dnsmasq 2>&1 </dev/null &
 ip netns exec isp nft add table inet audit
 ip netns exec isp nft 'add chain inet audit input { type filter hook input priority filter; policy accept; }'
-ip netns exec isp nft 'add rule inet audit input iifname eth3 meta l4proto { tcp, udp } th dport 53 counter'
+ip netns exec isp nft 'add rule inet audit input iifname eth3 meta l4proto { tcp, udp } th dport { 53, 853 } counter'
+ip netns exec isp nft 'add rule inet audit input iifname eth3 ip daddr { 1.1.1.1, 8.8.8.8 } tcp dport 443 counter'
 no_plaintext() {
-	ip netns exec isp nft list chain inet audit input | grep -q 'counter packets 0 bytes 0'
+	test "$(ip netns exec isp nft list chain inet audit input | grep -c 'counter packets 0 bytes 0')" = 2
 }
 ip netns exec isp /tmp/mock-isp >/tmp/lab-https 2>&1 </dev/null &
 ip netns exec isp microsocks -i 198.51.100.1 -p 1080 >/tmp/lab-socks 2>&1 </dev/null &
@@ -214,6 +215,15 @@ local_answer() {
 	ip netns exec client dig +short +tries=1 +time=3 @"$gw" "$(uci get system.@system[0].hostname).lan" A | grep -Fxq "$gw"
 }
 local_answer
+dot_guard() {
+	for addr in 198.51.100.1 3fff:0:1::1; do
+		for mode in +tcp +notcp; do
+			if dig "$mode" +tries=1 +time=1 @"$addr" -p 853 guard.example.org A >/dev/null; then exit 1; fi
+			if ip netns exec client dig "$mode" +tries=1 +time=1 @"$addr" -p 853 guard.example.org A >/dev/null; then exit 1; fi
+		done
+	done
+	no_plaintext
+}
 step dns-redirect
 for addr in 198.51.100.1 3fff:0:1::1; do
 	for mode in +tcp +notcp; do
@@ -392,6 +402,30 @@ test "$(grep -c '^audit-direct$' /tmp/lab-https || true)" = "$direct_before"
 if grep -qx unproxied /tmp/lab-https; then exit 1; fi
 no_plaintext
 passed proxy-routing
+if [ "$(uci -q get passwall.@global[0].remote_dns)" = 127.0.0.1:5337 ]; then
+	step encrypted-split
+	file=/tmp/etc/passwall/acl/default/chinadns_ng.conf
+	grep -qx 'china-dns 127.0.0.1#5336' "$file"
+	grep -qx 'trust-dns tcp://127.0.0.1#5337' "$file"
+	grep -qx 'default-tag novax' "$file"
+	for side in client router; do
+		for domain in aliyun.com google.com unlisted.example.org; do
+			host="$side.$domain"
+			if [ "$side" = client ]; then resolve "$host"; else
+				dig +short +tcp +tries=1 +time=6 @127.0.0.1 "$host" A | grep -qx '11.0.0.1'
+			fi
+			awk -v h="$host" -v domain="$domain" '$1=="answer" && $2==h {
+				n++; if (($3=="223.5.5.5" || $3=="1.12.12.12") != (domain=="aliyun.com")) bad++
+			} END {exit !(n && !bad)}' /tmp/lab-https
+		done
+	done
+	passed encrypted-split
+	step dns-ports
+	dot_guard
+	nft list chain inet fw4 output_wan | grep 'Reject-Router-WAN-DoT-853' | grep -Eq 'packets [1-9]'
+	nft list chain inet fw4 forward_lan | grep 'Block-LAN-WAN-DoT-853' | grep -Eq 'packets [1-9]'
+	passed dns-ports
+fi
 if [ "$1" = first ] && [ "$(cat /tmp/scenario)" = fresh ]; then
 	step socks-unavailable
 	/etc/init.d/passwall stop

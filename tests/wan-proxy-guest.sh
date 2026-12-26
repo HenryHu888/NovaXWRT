@@ -176,9 +176,14 @@ for cycle in 1 2; do
 	}
 	probe cached
 	probe "offline-$cycle"
+	# Wall clocks may be corrected by NTP. Measure the completed responses
+	# from ifup with guest monotonic uptime, including all failed probes.
+	uptime_cs() { awk '{printf "%.0f", $1 * 100}' /proc/uptime; }
+	started=$(uptime_cs)
 	ifup wan
 	for i in $(seq 1 15); do
 		probe "resume-$cycle-$i"
+		step "elapsed-$cycle-$i-cs-$(($(uptime_cs)-started))"
 		sleep 1
 	done
 	for i in $(seq 1 100); do

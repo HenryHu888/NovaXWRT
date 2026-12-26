@@ -110,7 +110,11 @@ func tailRelay(c *net.TCPConn, mode string) {
 	if ip != "1.1.1.1" && ip != "8.8.8.8" {
 		return
 	}
-	target, err := net.DialTimeout("tcp4", ip+":443", time.Second)
+	dialer := net.Dialer{Timeout: time.Second}
+	if os.Getenv("NOVAX_SPLIT") != "" {
+		dialer.LocalAddr = &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}
+	}
+	target, err := dialer.Dial("tcp4", ip+":443")
 	if err != nil {
 		return
 	}
@@ -177,17 +181,25 @@ func tailClient(scope string) {
 					tcp := stage == "mixed" && id%2 == 0
 					var c net.Conn
 					var err error
+					dial := time.Now()
 					if tcp {
 						c, err = (&net.Dialer{LocalAddr: &net.TCPAddr{IP: local}, Timeout: time.Second}).Dial("tcp4", addr)
 					} else {
 						c, err = (&net.Dialer{LocalAddr: &net.UDPAddr{IP: local}}).Dial("udp4", addr)
 					}
-					if err != nil {
-						log.Fatal(err)
+					if err == nil {
+						defer c.Close()
 					}
-					defer c.Close()
+					dialTime := time.Since(dial)
 					q := []byte{byte(id >> 8), byte(id), 1, 0, 0, 1, 0, 0, 0, 0, 0, 0}
 					suffix := ".audit.example.org"
+					last := byte(1)
+					if strings.HasPrefix(label, "cn-") || (label == "split" && id%2 == 0) {
+						suffix = ".aliyun.com"
+						if scope == "split" {
+							last = 2
+						}
+					}
 					if label == "expiry" {
 						suffix = ".example.org"
 					}
@@ -200,26 +212,33 @@ func tailClient(scope string) {
 					prepared.Done()
 					<-ready
 					start := time.Now()
-					c.SetDeadline(start.Add(6 * time.Second))
+					if err != nil {
+						status := "dial-error"
+						if e, ok := err.(net.Error); ok && e.Timeout() {
+							status = "timeout"
+						}
+						samples <- fmt.Sprintln("q", stage, port, id, client, name, dial.UnixMicro(), dialTime.Microseconds(), status)
+						return
+					}
 					frame := q
 					if tcp {
 						frame = append(binary.BigEndian.AppendUint16(nil, uint16(len(q))), q...)
 					}
-					_, err = c.Write(frame)
-					if err != nil {
-						log.Fatal(err)
+					if err = c.SetDeadline(start.Add(6 * time.Second)); err == nil {
+						_, err = c.Write(frame)
 					}
 					var n int
-					if tcp {
+					if err == nil && tcp {
 						_, err = io.ReadFull(c, ans[:2])
 						if err == nil {
 							n = int(binary.BigEndian.Uint16(ans[:]))
 							if n > len(ans) {
-								log.Fatal("unexpected frame")
+								err = io.ErrShortBuffer
+							} else {
+								n, err = io.ReadFull(c, ans[:n])
 							}
-							n, err = io.ReadFull(c, ans[:n])
 						}
-					} else {
+					} else if err == nil {
 						n, err = c.Read(ans[:])
 					}
 					us := time.Since(start).Microseconds()
@@ -232,7 +251,7 @@ func tailClient(scope string) {
 					} else if n >= len(q) && bytes.Equal(q[:2], ans[:2]) && ans[2]&0x80 != 0 && bytes.Equal(q[12:], ans[12:len(q)]) {
 						if ans[3]&15 == 2 {
 							status = "servfail"
-						} else if ans[3]&15 == 0 && ans[7] == 1 && n >= len(q)+16 && bytes.Equal(ans[n-4:n], []byte{11, 0, 0, 1}) {
+						} else if ans[3]&15 == 0 && ans[7] == 1 && n >= len(q)+16 && bytes.Equal(ans[n-4:n], []byte{11, 0, 0, last}) {
 							status = "ok"
 						}
 					}
@@ -259,6 +278,20 @@ func tailClient(scope string) {
 				bad++
 			}
 		}
+	}
+	if scope == "split" || scope == "baseline" {
+		run("cn-cold", "cn-cold", 53, 1, 128, false)
+		run("cn-hot", "cn-cold", 53, 1, 128, false)
+		run("proxy-cold", "proxy-cold", 53, 1, 128, false)
+		run("proxy-hot", "proxy-cold", 53, 1, 128, false)
+		run("cn-burst", "cn-burst", 53, 16, 16, false)
+		run("proxy-burst", "proxy-burst", 53, 16, 16, false)
+		run("split", "split", 53, 16, 32, false)
+		run("same", "same", 5335, 16, 16, true)
+		if bad > 0 {
+			log.Fatalf("bad replies %d", bad)
+		}
+		return
 	}
 	run("connect", "connect", 53, 1, 1, false)
 	time.Sleep(120 * time.Millisecond)
