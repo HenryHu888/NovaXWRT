@@ -28,6 +28,8 @@ scripts/build.sh x86_64 build/x86
 (cd build/x86/output && sha256sum -c SHA256SUMS)
 ```
 
-`XWRT_BUILD_HOST=主机别名 scripts/build-remote.sh all` 使用远端预装的 `localhost/openwrt-builder:ubuntu2404`。镜像内的 `/etc/xwrt_version` 与输出目录中的 `revision` 对应。运行 `tests/run.sh help` 查看入口。测试仅使用隔离环境和可信镜像，勿在路由器上执行来宾脚本。
+本地可设置 `XWRT_CACHE_DIR` 按平台复用下载与编译缓存。已有 Go 1.24.6 及以上版本时，可设置 `GOROOT_BOOTSTRAP` 省去引导编译。`XWRT_BUILD_HOST=主机别名 scripts/build-remote.sh all` 使用远端预装的 `localhost/openwrt-builder:ubuntu2404` 和 `~/.cache/xwrt`。
+
+镜像内的 `/etc/xwrt_version` 与输出目录中的 `revision` 对应。运行 `tests/run.sh help` 查看入口。仅在隔离环境中测试可信镜像，勿在路由器上执行来宾脚本。
 
 本仓库 LuCI 包标注 [GPL-2.0-only](LICENSES/GPL-2.0-only.txt)。Vantage 与 MosDNS 沿用各自的 [GPLv3](LICENSES/GPL-3.0-or-later.txt) 声明。字体、联发科 Wi-Fi 7 SDK 及其他第三方组件保留各自许可。

@@ -48,8 +48,14 @@ cmp "$out/version.buildinfo" "$root/etc/build.version"
 test -x "$root/usr/bin/geoview"
 test ! -e "$root/usr/bin/xray"
 cmp files/usr/lib/lua/luci/passwall/maintenance.lua "$root/usr/lib/lua/luci/passwall/maintenance.lua"
-cmp dl/geoip.dat.* "$root/usr/share/v2ray/geoip.dat"
-cmp dl/dlc.dat.* "$root/usr/share/v2ray/geosite.dat"
+for dat in geoip geosite; do
+	hash=$(awk -v key="Download/$dat" '
+		$1 == "define" { selected = ($2 == key) }
+		selected && sub(/^HASH:=/, "", $1) { print $1; exit }
+	' feeds/packages/net/v2ray-geodata/Makefile)
+	[[ "$hash" =~ ^[0-9a-f]{64}$ ]]
+	printf '%s  %s/usr/share/v2ray/%s.dat\n' "$hash" "$root" "$dat" | sha256sum --strict -c -
+done
 for list in chnlist chnroute chnroute6 gfwlist; do
 	test -s "$root/usr/share/passwall/rules/$list"
 	cmp ../ext/passwall/luci-app-passwall/root/usr/share/passwall/rules/"$list" "$root/usr/share/passwall/rules/$list"

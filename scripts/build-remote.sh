@@ -21,12 +21,13 @@ if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 25
 digest=$("${sum[@]}" "$archive" | cut -d' ' -f1)
 [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
 for target in "${targets[@]}"; do
-	tag=$("${remote[@]}" 'umask 077; cd "$HOME"; mktemp -d xwrt-build.XXXXXXXX')
+	tag=$("${remote[@]}" 'umask 077; cd "$HOME" && mkdir -p .cache/xwrt && mktemp -d xwrt-build.XXXXXXXX')
 	[[ "$tag" =~ ^xwrt-build\.[[:alnum:]]{8}$ ]]
 	echo "$tag $rev $target"
 	"${remote[@]}" "cd '$tag' && cat > source.tar" <"$archive"
-	"${remote[@]}" "cd '$tag' && podman run --pull=never --rm --userns=keep-id --security-opt label=disable \
-		-v \"\$PWD:/work\" -w /work -i -e TARGET='$target' -e REV='$rev' -e DIGEST='$digest' \
+	"${remote[@]}" "cd '$tag' && podman run --pull=never --rm --userns=keep-id \
+		-v \"\$PWD:/work:Z\" -v \"\$HOME/.cache/xwrt:/cache:z\" -w /work -i \
+		-e XWRT_CACHE_DIR=/cache -e TARGET='$target' -e REV='$rev' -e DIGEST='$digest' \
 		localhost/openwrt-builder:ubuntu2404 bash -se" <<'BUILD'
 set -euo pipefail
 printf '%s  source.tar\n' "$DIGEST" | sha256sum -c -
