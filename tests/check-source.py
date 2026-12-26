@@ -12,6 +12,7 @@ root = Path(__file__).resolve().parents[1]
 sources = ("configs", "scripts", "packages", "files-common", "files-mt3600be",
            "files-x86_64", "luci", "tests", "patches")
 js = []
+patched = {}
 count = 0
 for folder in sources:
     for path in sorted((root / folder).rglob("*")):
@@ -27,6 +28,12 @@ for folder in sources:
         elif path.suffix == ".patch":
             subprocess.run(["git", "apply", "--numstat", str(path)], cwd=root,
                            check=True, stdout=subprocess.DEVNULL)
+            targets = re.findall(r"^\+\+\+ b/(\S+)", path.read_text(), re.M)
+            assert targets, path
+            for target in targets:
+                key = (path.parent, target)
+                assert key not in patched, f"Overlapping patches for {target}: {patched[key]} and {path}"
+                patched[key] = path
         elif path.suffix == ".sh" or path.read_bytes().startswith(b"#!/bin/sh"):
             first = path.read_text().splitlines()[0]
             subprocess.run(["bash" if "bash" in first else "sh", "-n", str(path)], check=True)
@@ -62,4 +69,4 @@ assert ElementTree.parse(brand / "logo.svg").getroot().tag.endswith("}svg")
 for name, size in (("apple-touch-icon", 180), ("icon-192", 192), ("icon-512", 512), ("icon-maskable-512", 512)):
     png = (brand / f"{name}.png").read_bytes()
     assert png.startswith(b"\x89PNG\r\n\x1a\n") and struct.unpack(">II", png[16:24]) == (size, size), name
-print(f"PASS {count} source files, {len(names)} pinned revisions, two targets and XWRT icons")
+print(f"PASS {count} source files, {len(names)} pinned revisions, {len(patched)} patch targets, two boards and XWRT icons")

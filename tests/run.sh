@@ -21,6 +21,15 @@ case "${1:-help}" in
 	native)
 		src=$(realpath "${2:?patched ImmortalWrt tree}")
 		pw="$src/feeds/luci/applications/luci-app-passwall/root"
+		lib=()
+		if [[ -n "${UCODE_LIB:-}" ]]; then lib+=(-L "$UCODE_LIB/*.so"); fi
+		for dir in "$src"/package/luci-app-*/root/usr/share/ucode/novax; do
+			lib+=(-L "${dir%/*}/*.uc")
+		done
+		for file in "$src"/package/luci-app-*/root/usr/share/{rpcd/ucode/luci.*,novax-devices/apply.uc,onboarding/import.uc,v6dns-policy/gen-config.uc} \
+				"$src"/package/luci-app-novax-fanctrl/root/usr/sbin/fanctrl-daemon; do
+			ucode "${lib[@]}" -c -o /dev/null "$file"
+		done
 		python3 "$here/check-uci.py"
 		unshare -Urmn sh -ec 'mount -t tmpfs -o mode=755 tmpfs /run; exec python3 "$1"' sh "$here/check-onboarding.py"
 		python3 "$here/check-novax-devices.py"

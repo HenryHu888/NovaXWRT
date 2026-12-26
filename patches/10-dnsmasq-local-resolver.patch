@@ -11,18 +11,38 @@
  	grep -q debugfs /proc/filesystems && /bin/mount -o nosuid,nodev,noexec,noatime -t debugfs debugfs /sys/kernel/debug
  	grep -q bpf /proc/filesystems && /bin/mount -o nosuid,nodev,noexec,noatime,mode=0700 -t bpf bpffs /sys/fs/bpf
  	grep -q pstore /proc/filesystems && /bin/mount -o nosuid,nodev,noexec,noatime -t pstore pstore /sys/fs/pstore
+--- a/package/network/services/dnsmasq/Makefile
++++ b/package/network/services/dnsmasq/Makefile
+@@ -10,7 +10,7 @@
+ PKG_NAME:=dnsmasq
+ PKG_UPSTREAM_VERSION:=2.93
+ PKG_VERSION:=$(subst test,~~test,$(subst rc,~rc,$(PKG_UPSTREAM_VERSION)))
+-PKG_RELEASE:=4
++PKG_RELEASE:=5
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_UPSTREAM_VERSION).tar.xz
+ PKG_SOURCE_URL:=https://thekelleys.org.uk/dnsmasq/
 --- a/package/network/services/dnsmasq/files/dnsmasq.init
 +++ b/package/network/services/dnsmasq/files/dnsmasq.init
-@@ -164,7 +164,7 @@
+@@ -162,6 +162,17 @@
+ }
+ 
  append_server() {
- 	# PassWall restores the UCI server after restarting dnsmasq. A later
- 	# network reload must not race the policy frontend with its own backend.
--	if [ "$1" = "127.0.0.1#5335" ]; then
++	# PassWall restores the UCI server after restarting dnsmasq. A later
++	# network reload must not race the policy frontend with its own backend.
 +	if [ "${1%#*}" = 127.0.0.1 ] && [ "$1" = "127.0.0.1#$(uci -q get v6dns_policy.global.mosdns_port || echo 5335)" ]; then
- 		local dir file
- 		config_get dir "$cfg" confdir "/tmp/dnsmasq${cfg:+.$cfg}.d"
- 		file="${dir%%,*}/dnsmasq-passwall.conf"
-@@ -1261,15 +1261,18 @@
++		local dir file
++		config_get dir "$cfg" confdir "/tmp/dnsmasq${cfg:+.$cfg}.d"
++		file="${dir%%,*}/dnsmasq-passwall.conf"
++		if [ -s "$file" ] && grep -qx '# novax-policy-frontend' "$file" &&
++		   grep -Eq '^server=127[.]0[.]0[.]1#[0-9]+$' "$file"; then
++			return 0
++		fi
++	fi
+ 	xappend "--server=$1"
+ }
+ 
+@@ -1250,15 +1261,18 @@
  	mv -f "$HOSTFILE_TMP" "$HOSTFILE"
  
  	[ "$localuse" -gt 0 ] && {
@@ -50,7 +70,15 @@
  	}
  
  	config_list_foreach "$cfg" addnmount append_extramount
-@@ -1319,7 +1322,7 @@
+@@ -1267,6 +1281,7 @@
+ 	procd_set_param command $PROG -C $CONFIGFILE -k -x /var/run/dnsmasq/dnsmasq."${cfg}".pid
+ 	procd_set_param file $CONFIGFILE
+ 	[ -n "$user_dhcpscript" ] && procd_set_param env USER_DHCPSCRIPT="$user_dhcpscript"
++	procd_set_param limits nofile="65535 65535"
+ 	procd_set_param respawn
+ 
+ 	local instance_ifc instance_netdev
+@@ -1307,7 +1322,7 @@
  
  	[ "$noresolv" = 0 ] && [ "$resolvfile" != "/tmp/resolv.conf.d/resolv.conf.auto" ] && localuse=0
  	config_get_bool localuse "$cfg" localuse "$localuse"
@@ -59,38 +87,3 @@
  
  	rm -f ${BASEDHCPSTAMPFILE}.${cfg}.*.dhcp
  }
---- a/package/network/services/dnsmasq/Makefile
-+++ b/package/network/services/dnsmasq/Makefile
-@@ -10,7 +10,7 @@
- PKG_NAME:=dnsmasq
- PKG_UPSTREAM_VERSION:=2.93
- PKG_VERSION:=$(subst test,~~test,$(subst rc,~rc,$(PKG_UPSTREAM_VERSION)))
--PKG_RELEASE:=4
-+PKG_RELEASE:=5
- 
- PKG_SOURCE:=$(PKG_NAME)-$(PKG_UPSTREAM_VERSION).tar.xz
- PKG_SOURCE_URL:=https://thekelleys.org.uk/dnsmasq/
---- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_chinadns_add.lua
-+++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_chinadns_add.lua
-@@ -112,7 +112,7 @@
- 
- config_lines = {
- 	LOG_FILE ~= "/dev/null" and "verbose" or "",
--	"bind-addr ::",
-+	managed and "bind-addr 127.0.0.1" or "bind-addr ::",
- 	"bind-port " .. LISTEN_PORT,
- 	"china-dns " .. DNS_LOCAL,
- 	"trust-dns " .. DNS_TRUST,
---- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_dnsmasq.lua
-+++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_dnsmasq.lua
-@@ -810,8 +810,8 @@
- 		if dnsmasq_default_dns then
- 			local listener = dnsmasq_default_dns:match("^(127%.0%.0%.1#%d+),::1#%d+$")
- 			if FLAG == "default" and USE_CHINADNS_NG == "1" and listener and
--			   LOCAL_DNS == "127.0.0.1#5336" and DEFAULT_DNS == "127.0.0.1#5335" then
--				-- The two loopback addresses lead to the same dual-stack listener.
-+			   LOCAL_DNS == "127.0.0.1#5336" and DEFAULT_DNS == "127.0.0.1#" .. (api.uci_get("v6dns_policy", "global", "mosdns_port") or "5335") then
-+				-- Managed ChinaDNS only accepts DNS on IPv4 loopback.
- 				-- Keep both client families and a single local upstream.
- 				tinsert(conf_lines, "# novax-policy-frontend")
- 				tinsert(conf_lines, "server=" .. listener)

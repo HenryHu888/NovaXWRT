@@ -28,157 +28,6 @@
  
  config global_app
  	option geoview_file '/usr/bin/geoview'
---- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
-+++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
-@@ -51,6 +51,9 @@
- update_lock:seek(0)
- local wizard = arg[1] == "start" and arg[2] == "sub_novax" and arg[3] == "novax"
- local imported = 0
-+local maintenance = require "luci.passwall.maintenance"
-+local guard = arg[3] == "cron" and maintenance.guard()
-+if guard and (not guard() or uci_get("@global[0]", "enabled") ~= "1") then return end
- if wizard then
- 	-- LuCI's ubus cursor ignores confdir. The native cursor and a distinct
- 	-- package name isolate both the working file and any pending CLI deltas.
-@@ -69,7 +72,7 @@
- 	uci_save = function()
- 		assert(uci:commit(c_config))
- 	end
--else
-+elseif not guard then
- 	api.uci:revert(c_config)
- end
- math.randomseed(os.time() + math.floor(os.clock() * 1000))
-@@ -1790,48 +1793,14 @@
- 
- local function curl(url, file, ua, mode)
- 	if not url or url == "" then return 22, 404 end
--	local curl_args = {
--		"-fskL",
--		"--retry 3",
--		"--connect-timeout 3",
--		"-H 'Accept: */*'",
--		"-H 'Accept-Encoding: identity'",
--		"--dump-header -",
--		"-w '\\n%{http_code}'"
--	}
--
- 	ua = (ua and ua ~= "") and ua or "passwall"
- 	ua = (ua == "passwall") and ("passwall/" .. api.get_version():match("^([^-]+)")) or ua
--	curl_args[#curl_args + 1] = '--user-agent "' .. ua .. '"'
--
- 	local cookie_file = "/tmp/cookie_" .. api.gen_random_char(5)
--	curl_args[#curl_args + 1] = '-c "' .. cookie_file .. '" -b "' .. cookie_file .. '"'
--
--	local return_code, result
--	if mode == "direct" then
--		return_code, result = api.curl_direct(url, file, curl_args)
--	elseif mode == "proxy" then
--		return_code, result = api.curl_proxy(url, file, curl_args)
--	else
--		return_code, result = api.curl_auto(url, file, curl_args)
--	end
--
--	if result and result ~= "" then
--		local body, code = result:match("^(.-)%s*([0-9]+)$")
--		if code then
--			http_code = tonumber(code) or 0
--			header_str = body
--		else
--			http_code = tonumber(result:match("(%d+)%s*$")) or 0
--		end
--	end
--	if header_str ~= "" then
--		header_str = header_str:gsub("\r", "")
--	end
--
-+	local cookie = api.util.shellquote(cookie_file)
-+	local extra = "-A " .. api.util.shellquote(ua) .. " -c " .. cookie .. " -b " .. cookie
-+	local rc, code, header = maintenance.download(url, file, mode, 4194304, extra)
- 	api.remove(cookie_file)
--
--	return return_code, http_code, header_str
-+	return rc, code, header
- end
- 
- local function truncate_nodes(group)
-@@ -2313,7 +2282,10 @@
- 			subscribe_list[1] = sub
- 		elseif arg[2] ~= "all" then
- 			string.gsub(arg[2], '[^' .. "," .. ']+', function(w)
--				subscribe_list[#subscribe_list + 1] = uci_get(w) or {}
-+				local sub = uci_get(w)
-+				if sub and (not guard or sub.update_week_mode or sub.boot_update == "1") then
-+					subscribe_list[#subscribe_list + 1] = sub
-+				end
- 			end)
- 		else
- 			uci_foreach("subscribe_list", function(o)
-@@ -2329,21 +2301,25 @@
- 			local url = value.url or ""
- 			local tmp_file, ua, headers
- 
--			local url_is_local
- 			if wizard then
- 				-- The helper downloads via verified HTTPS, outside rpcd and before this lock.
- 				tmp_file = "/var/run/novax-job/subscription"
- 			elseif fs.access(url) then
- 				-- debug, reads local files.
- 				log('正在订阅:【' .. remark .. '】')
--				url_is_local = true
--				tmp_file = url
-+				-- The parser strips blank lines in-place. Keep local input intact.
-+				tmp_file = api.trim(api.sys.exec("mktemp /tmp/passwall-sub.XXXXXX"))
-+				assert(tmp_file ~= "")
-+				if api.sys.call("cp " .. api.util.shellquote(url) .. " " .. api.util.shellquote(tmp_file)) ~= 0 then
-+					api.remove(tmp_file)
-+				end
- 			else
- 				ua = value.user_agent
- 				local access_mode = value.access_mode
- 				local result = (not access_mode) and "自动" or (access_mode == "direct" and "直连" or (access_mode == "proxy" and "代理" or "自动"))
- 				log('正在订阅:【' .. remark .. '】' .. ' [' .. result .. ']')
--				tmp_file = "/tmp/" .. cfgid
-+				tmp_file = api.trim(api.sys.exec("mktemp /tmp/passwall-sub.XXXXXX"))
-+				assert(tmp_file ~= "")
- 				local return_code
- 				return_code, value.http_code, headers = curl(url, tmp_file, ua, access_mode)
- 				if return_code ~= 0 then
-@@ -2367,12 +2343,12 @@
- 						value.domain_resolver_dns_https = resolver.domain_resolver_dns_https
- 					end
- 					-- 优先提取标准 Clash 订阅响应头中的账户用量与到期时间（不受节点变化与否影响）
--					if headers and headers ~= "" then
--						subscribe_info[cfgid] = parse_clash_sub_info(headers)
--					end
- 					-- 开启日志事务缓冲：前置解析期间日志暂存，未变更时静默丢弃，避免定时任务刷屏
- 					log_buffer = {}
- 					local parsed_nodes = parse_link(raw_data, "2", remark, value)
-+					if #parsed_nodes > 0 and headers and headers ~= "" then
-+						subscribe_info[cfgid] = parse_clash_sub_info(headers)
-+					end
- 					if auto_dns and resolver and resolver.nodes then
- 						for _, node in ipairs(parsed_nodes) do
- 							local dns = resolver.nodes[node.address:lower():gsub("%.$", "")]
-@@ -2412,9 +2388,7 @@
- 				else
- 					fail_list[#fail_list + 1] = value
- 				end
--				if not url_is_local then
--					api.remove(tmp_file)
--				end
-+				api.remove(tmp_file)
- 			end
- 		end
- 		if #fail_list > 0 then
-@@ -2431,6 +2405,7 @@
- 				if key:sub(1, 1) ~= "." and type(val) == "string" then uci_set("sub_novax", key, val) end
- 			end
- 		end
-+		if guard and not guard() then return end
- 		local nodes_changed = update_node(0)
- 		if wizard and nodes_changed then
- 			local result = nodeResult[1]
 --- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/rule_update.lua
 +++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/rule_update.lua
 @@ -31,7 +31,13 @@
@@ -422,8 +271,6 @@
 -				local addr_type = (rule_type == "ip4") and "ipv4_addr" or "ipv6_addr"
 -				gen_cache(set_name, addr_type, file_tmp, nft_file)
 -				os.execute(string.format("mv -f %s %s.nft", nft_file, rule_final_path))
--			end
--			os.execute(string.format("mv -f %s %s", file_tmp, rule_final_path))
 +		if #result_list == 0 or (guard and not maintenance.enough(rule_final_path, #result_list)) then
 +			log(rule_name .. " 规则为空或条目异常减少，保留原文件。")
 +			return 1
@@ -440,7 +287,8 @@
 +				log(rule_name .. " 写入失败，保留原文件。")
 +				fs.unlink(file_tmp)
 +				return 1
-+			end
+ 			end
+-			os.execute(string.format("mv -f %s %s", file_tmp, rule_final_path))
 +			fs.unlink(file_tmp)
  			if not rollback then reboot = 1 end
  			log(string.format("%s 更新成功，总规则数 %d 条。", rule_name, #result_list))
@@ -504,21 +352,20 @@
 -			else
 -				geosite_update_ok = true
 -			end
--		end
--	else
--		log(geo_type .. " 更新失败，请稍后重试或更换更新URL。")
 +	if curl(url, tmp_path) ~= 0 or (digest and not api.verify_sha256(tmp_path, digest))
 +		or not validate_geo_file(tmp_path, geo_type) or not maintenance.check_tags(geo_type, tmp_path) then
 +		log(geo_type .. " 下载或校验失败，保留原文件。")
- 		return 1
- 	end
++		return 1
++	end
 +	local quote = api.util.shellquote
 +	if fs.access(asset_path) then
 +		if sys.call("cmp -s " .. quote(tmp_path) .. " " .. quote(asset_path)) == 0 then return 0 end
 +		if guard and fs.stat(tmp_path, "size") < fs.stat(asset_path, "size") * 0.75 then
 +			log(geo_type .. " 数据异常减少，保留原文件。")
 +			return 1
-+		end
+ 		end
+-	else
+-		log(geo_type .. " 更新失败，请稍后重试或更换更新URL。")
 +		fs.mkdirr(backup_path)
 +		if not maintenance.replace(asset_path, backup_path .. geo_name) then
 +			log(geo_type .. " 无法保存备份，保留原文件。")
@@ -528,8 +375,8 @@
 +	fs.mkdirr(asset_location)
 +	if not maintenance.replace(tmp_path, asset_path, guard) then
 +		log(geo_type .. " 写入失败，保留原文件。")
-+		return 1
-+	end
+ 		return 1
+ 	end
 +	if geo_type == "geoip" then geoip_update_ok = true else geosite_update_ok = true end
 +	log(geo_type .. " 更新成功。")
  	return 0
@@ -566,123 +413,315 @@
  end
  log("规则更新完毕...\n")
  
---- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/nftables.sh
-+++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/nftables.sh
-@@ -1722,13 +1722,16 @@
- stop() {
- 	[ -z "$(command -v echolog)" ] && . "$UTILS_PATH"
- 	local flush_sets=0
--	if [ "$(config_n_get @global[0] flush_set_on_reboot 0)" = "1" ] || [ "$(config_n_get @global[0] flush_set 0)" = "1" ]; then
-+	if [ -e "$LOCK_PATH/${CONFIG}_flush_sets" ] || [ "$(config_n_get @global[0] flush_set_on_reboot 0)" = "1" ] || [ "$(config_n_get @global[0] flush_set 0)" = "1" ]; then
- 		flush_sets=1
- 	fi
- 	if del_firewall_rule "$flush_sets" && [ "$flush_sets" = "1" ]; then
- 		echolog "清空 NFTSet。"
--		uci -q delete ${CONFIG}.@global[0].flush_set
--		uci -q commit ${CONFIG}
-+		rm -f "$LOCK_PATH/${CONFIG}_flush_sets"
-+		if [ "$(config_n_get @global[0] flush_set 0)" = "1" ]; then
-+			uci -q delete ${CONFIG}.@global[0].flush_set
-+			uci -q commit ${CONFIG}
-+		fi
- 		rm -rf $TMP_PATH2/singbox*
- 		rm -rf $TMP_PATH2/dnsmasq*
- 		rm -rf $TMP_PATH2/geo_output
---- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/app.sh
-+++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/app.sh
-@@ -938,19 +938,29 @@
- 	}
- }
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
+@@ -36,7 +36,7 @@
+ if not update_lock:lock("tlock") then
+ 	if arg[3] ~= "cron" then
+ 		api.log("订阅或规则更新正在运行，本次请求跳过。")
+-		os.exit(0)
++		os.exit(arg[3] == "novax" and 75 or 0)
+ 	end
+ 	local running = ({s = "订阅", r = "规则更新"})[update_lock:read(1)] or "订阅/规则更新"
+ 	update_lock:seek(0)
+@@ -49,7 +49,32 @@
+ -- Record the running task in the same file: s = subscription, r = rule update.
+ update_lock:write("s")
+ update_lock:seek(0)
+-api.uci:revert(c_config)
++local wizard = arg[1] == "start" and arg[2] == "sub_novax" and arg[3] == "novax"
++local imported = 0
++local maintenance = require "luci.passwall.maintenance"
++local guard = arg[3] == "cron" and maintenance.guard()
++if guard and (not guard() or uci_get("@global[0]", "enabled") ~= "1") then return end
++if wizard then
++	-- LuCI's ubus cursor ignores confdir. The native cursor and a distinct
++	-- package name isolate both the working file and any pending CLI deltas.
++	local dir = "/var/run/novax-job"
++	c_config = "novax_import"
++	uci = require("uci").cursor(dir, dir .. "/delta")
++	assert(uci:set_conf2dir(""))
++	assert(uci:load(c_config))
++	api.uci, api.c_config = uci, c_config
++	uci_set = function(id, key, value)
++		if not key then return assert(uci:set(c_config, id, value)) end
++		if type(value) == "number" then value = tostring(value) end
++		if #value == 0 then return uci_del(id, key) end
++		return assert(uci:set(c_config, id, key, value))
++	end
++	uci_save = function()
++		assert(uci:commit(c_config))
++	end
++elseif not guard then
++	api.uci:revert(c_config)
++end
+ math.randomseed(os.time() + math.floor(os.clock() * 1000))
+ local restart_required = false
+ -- [[ 逻辑锁 End ]] --
+@@ -134,6 +159,7 @@
+ local log_buffer = nil
  
-+# Generate the complete native schedule in RAM, then publish only changes.
-+# Match PassWall-generated jobs, leaving the administrator's lines alone.
- clean_crontab() {
--	touch /etc/crontabs/root
--	#sed -i "/${CONFIG}/d" /etc/crontabs/root >/dev/null 2>&1
--	sed -i "/$(echo "/etc/init.d/${CONFIG}" | sed 's#\/#\\\/#g')/d" /etc/crontabs/root >/dev/null 2>&1
--	sed -i "/$(echo "lua ${APP_PATH}/rule_update.lua log" | sed 's#\/#\\\/#g')/d" /etc/crontabs/root >/dev/null 2>&1
--	sed -i "/$(echo "lua ${APP_PATH}/subscribe.lua start" | sed 's#\/#\\\/#g')/d" /etc/crontabs/root >/dev/null 2>&1
+ local log = function(...)
++	if wizard then return end
+ 	if log_buffer then
+ 		local n = select("#", ...)
+ 		tinsert(log_buffer, n == 1 and (...) or table.concat({...}, " "))
+@@ -285,12 +311,14 @@
+ 		local i = 0
+ 		uci_foreach("acl_rule", function(t)
+ 			i = i + 1
++			local pinned = t.novax_owner == "devices_v1" and t[".name"]:match("^nxdev_%x+$")
+ 			local option = "node"
+ 			local node_id = t[option]
+ 			CONFIG[#CONFIG + 1] = {
+ 				log = true,
+ 				id = t[".name"],
+ 				remarks = "访问控制列表[" .. i .. "]",
++				pinned = pinned,
+ 				currentNode = (function(id)
+ 					local section = id and uci_get(id) or nil
+ 					if not section then return nil end
+@@ -300,6 +328,7 @@
+ 					return section
+ 				end)(node_id),
+ 				set = function(o, server)
++					if pinned and (not server or server == "") then return end
+ 					uci_set(t[".name"], option, server)
+ 					o.newNodeId = server
+ 				end
+@@ -1764,48 +1793,14 @@
+ 
+ local function curl(url, file, ua, mode)
+ 	if not url or url == "" then return 22, 404 end
+-	local curl_args = {
+-		"-fskL",
+-		"--retry 3",
+-		"--connect-timeout 3",
+-		"-H 'Accept: */*'",
+-		"-H 'Accept-Encoding: identity'",
+-		"--dump-header -",
+-		"-w '\\n%{http_code}'"
+-	}
 -
-+	cron_tmp=$(mktemp /tmp/passwall-cron.XXXXXX) || return 1
-+	if [ -f /etc/crontabs/root ]; then
-+		sed -E '\@^[0-9]+ [0-9]+ \* \* [*0-6] (setsid )?(/etc/init.d/passwall (start|stop|restart)|lua /usr/share/passwall/(rule_update.lua log all|subscribe.lua start [[:alnum:]_,]+)) cron > /dev/null 2>&1 &$@d' /etc/crontabs/root > "$cron_tmp" || return 1
-+	fi
- 	busybox pgrep -af "${CONFIG}/" | awk '/tasks\.sh/{print $1}' | xargs kill -9 >/dev/null 2>&1
- 	rm -f ${LOCK_PATH}/${CONFIG}_tasks.lock
- }
+ 	ua = (ua and ua ~= "") and ua or "passwall"
+ 	ua = (ua == "passwall") and ("passwall/" .. api.get_version():match("^([^-]+)")) or ua
+-	curl_args[#curl_args + 1] = '--user-agent "' .. ua .. '"'
+-
+ 	local cookie_file = "/tmp/cookie_" .. api.gen_random_char(5)
+-	curl_args[#curl_args + 1] = '-c "' .. cookie_file .. '" -b "' .. cookie_file .. '"'
+-
+-	local return_code, result
+-	if mode == "direct" then
+-		return_code, result = api.curl_direct(url, file, curl_args)
+-	elseif mode == "proxy" then
+-		return_code, result = api.curl_proxy(url, file, curl_args)
+-	else
+-		return_code, result = api.curl_auto(url, file, curl_args)
+-	end
+-
+-	if result and result ~= "" then
+-		local body, code = result:match("^(.-)%s*([0-9]+)$")
+-		if code then
+-			http_code = tonumber(code) or 0
+-			header_str = body
+-		else
+-			http_code = tonumber(result:match("(%d+)%s*$")) or 0
+-		end
+-	end
+-	if header_str ~= "" then
+-		header_str = header_str:gsub("\r", "")
+-	end
+-
++	local cookie = api.util.shellquote(cookie_file)
++	local extra = "-A " .. api.util.shellquote(ua) .. " -c " .. cookie .. " -b " .. cookie
++	local rc, code, header = maintenance.download(url, file, mode, 4194304, extra)
+ 	api.remove(cookie_file)
+-
+-	return return_code, http_code, header_str
++	return rc, code, header
+ end
  
-+publish_crontab() {
-+	if ! cmp -s "$cron_tmp" /etc/crontabs/root; then
-+		if [ -s "$cron_tmp" ] || [ -e /etc/crontabs/root ]; then
-+			cp "$cron_tmp" /etc/crontabs/.root-passwall && mv /etc/crontabs/.root-passwall /etc/crontabs/root
-+		fi
-+	fi
-+	rm -f "$cron_tmp"
-+	[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
-+}
-+
- start_crontab() {
--	local update_loop
-+	local cron_tmp update_loop
- 	local setsid_cmd=""
- 	command -v setsid >/dev/null 2>&1 && setsid_cmd="setsid "
+ local function truncate_nodes(group)
+@@ -1857,6 +1852,22 @@
  
-@@ -964,10 +974,10 @@
- 		return
- 	fi
- 
--	clean_crontab
-+	clean_crontab || return 1
- 
- 	if [ "$ENABLED" != "1" ]; then
--		[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
-+		publish_crontab
- 		return
- 	fi
- 
-@@ -1001,7 +1011,7 @@
- 		if [ "$week" = "8" ]; then
- 			update_loop=1
+ local function select_node(nodes, config, parentConfig)
+ 	if config.currentNode then
++		-- A subscription replaces section IDs. Never use the fuzzy or first-node
++		-- fallback for a device pinned to one specific server.
++		if config.pinned then
++			local old, exact = config.currentNode, nil
++			for _, n in pairs(nodes) do
++				if n[".name"] == old[".name"] then return end
++				if old.address and old.port and n.address == old.address and n.port == old.port
++					and n.protocol == old.protocol and n.type == old.type and n.group == old.group
++					and n.remarks == old.remarks then
++					if exact then return end
++					exact = n[".name"]
++				end
++			end
++			if exact then config.set(config, exact) end
++			return
++		end
+ 		local server
+ 		if parentConfig and not parentConfig.usedNodes then parentConfig.usedNodes = {} end
+ 		local usedNodes = parentConfig and parentConfig.usedNodes or config.usedNodes
+@@ -2113,7 +2124,14 @@
+ 				values[key] = #value > 0 and value or nil
+ 			end
+ 			-- 整个节点创建时只传一次字段表；ubus UCI 合并为一次请求，原生 UCI 也支持此接口。
+-			uci:section(c_config, "nodes", api.gen_random_char(), values)
++			if wizard then
++				local id = api.gen_random_char()
++				assert(not uci_get(id))
++				uci_set(id, nil, "nodes")
++				for k, v in pairs(values) do uci_set(id, k, v) end
++			else
++				uci:section(c_config, "nodes", api.gen_random_char(), values)
++			end
+ 		end
+ 	end
+ 	if next(CONFIG) then
+@@ -2244,9 +2262,30 @@
+ 	do
+ 		local subscribe_list = {}
+ 		local fail_list = {}
+-		if arg[2] ~= "all" then
++		if wizard then
++			local req = assert(jsonParse(fs.readfile("/var/run/novax-job/request")))
++			local previous = uci_get("sub_novax")
++			assert(not previous or previous[".type"] == "subscribe_list")
++			local sub = previous or {
++				[".name"] = "sub_novax", remark = req.remark, url = req.url,
++				allowInsecure = "0", update_week_mode = "7", update_time_mode = "4:00",
++				user_agent = "v2rayN/7.0", access_mode = "direct", filter_keyword_mode = "global", domain_resolver = "disable"
++			}
++			-- Existing settings include a deliberate absence of scheduling options.
++			sub.remark, sub.url, sub.md5 = req.remark, req.url, nil
++			-- Do not overwrite another subscription sharing a group name.
++			uci_foreach("subscribe_list", function(other)
++				if other[".name"] ~= "sub_novax" and (other.remark or ""):lower() == sub.remark:lower() then
++					error("duplicate group")
++				end
++			end)
++			subscribe_list[1] = sub
++		elseif arg[2] ~= "all" then
+ 			string.gsub(arg[2], '[^' .. "," .. ']+', function(w)
+-				subscribe_list[#subscribe_list + 1] = uci_get(w) or {}
++				local sub = uci_get(w)
++				if sub and (not guard or sub.update_week_mode or sub.boot_update == "1") then
++					subscribe_list[#subscribe_list + 1] = sub
++				end
+ 			end)
  		else
--			echo "$svr_t ${setsid_cmd}/etc/init.d/$CONFIG $action cron > /dev/null 2>&1 &" >>/etc/crontabs/root
-+			echo "$svr_t ${setsid_cmd}/etc/init.d/$CONFIG $action cron > /dev/null 2>&1 &" >>"$cron_tmp"
- 		fi
- 		echolog "$logmsg"
- 	}
-@@ -1021,7 +1031,7 @@
- 		if [ "$rules_update_week_mode" = "8" ]; then
- 			update_loop=1
- 		else
--			echo "$rule_t ${setsid_cmd}lua $APP_PATH/rule_update.lua log all cron > /dev/null 2>&1 &" >>/etc/crontabs/root
-+			echo "$rule_t ${setsid_cmd}lua $APP_PATH/rule_update.lua log all cron > /dev/null 2>&1 &" >>"$cron_tmp"
- 		fi
- 		echolog "配置定时任务：自动更新规则。"
- 	fi
-@@ -1049,7 +1059,7 @@
- 			if [ "$sub_update_week_mode" = "8" ]; then
- 				update_loop=1
+ 			uci_foreach("subscribe_list", function(o)
+@@ -2262,18 +2301,25 @@
+ 			local url = value.url or ""
+ 			local tmp_file, ua, headers
+ 
+-			local url_is_local
+-			if fs.access(url) then
++			if wizard then
++				-- The helper downloads via verified HTTPS, outside rpcd and before this lock.
++				tmp_file = "/var/run/novax-job/subscription"
++			elseif fs.access(url) then
+ 				-- debug, reads local files.
+-				log('正在订阅:【' .. remark .. '】' .. url)
+-				url_is_local = true
+-				tmp_file = url
++				log('正在订阅:【' .. remark .. '】')
++				-- The parser strips blank lines in-place. Keep local input intact.
++				tmp_file = api.trim(api.sys.exec("mktemp /tmp/passwall-sub.XXXXXX"))
++				assert(tmp_file ~= "")
++				if api.sys.call("cp " .. api.util.shellquote(url) .. " " .. api.util.shellquote(tmp_file)) ~= 0 then
++					api.remove(tmp_file)
++				end
  			else
--				echo "$sub_t ${setsid_cmd}lua $APP_PATH/subscribe.lua start $cfgids cron > /dev/null 2>&1 &" >>/etc/crontabs/root
-+				echo "$sub_t ${setsid_cmd}lua $APP_PATH/subscribe.lua start $cfgids cron > /dev/null 2>&1 &" >>"$cron_tmp"
- 			fi
- 		done
- 		rm -rf "$TMP_SUB_PATH"
-@@ -1065,14 +1075,14 @@
- 		echolog "运行于非代理模式，仅允许服务启停的定时任务。"
- 	fi
+ 				ua = value.user_agent
+ 				local access_mode = value.access_mode
+ 				local result = (not access_mode) and "自动" or (access_mode == "direct" and "直连" or (access_mode == "proxy" and "代理" or "自动"))
+-				log('正在订阅:【' .. remark .. '】' .. url .. ' [' .. result .. ']')
+-				tmp_file = "/tmp/" .. cfgid
++				log('正在订阅:【' .. remark .. '】' .. ' [' .. result .. ']')
++				tmp_file = api.trim(api.sys.exec("mktemp /tmp/passwall-sub.XXXXXX"))
++				assert(tmp_file ~= "")
+ 				local return_code
+ 				return_code, value.http_code, headers = curl(url, tmp_file, ua, access_mode)
+ 				if return_code ~= 0 then
+@@ -2297,12 +2343,12 @@
+ 						value.domain_resolver_dns_https = resolver.domain_resolver_dns_https
+ 					end
+ 					-- 优先提取标准 Clash 订阅响应头中的账户用量与到期时间（不受节点变化与否影响）
+-					if headers and headers ~= "" then
+-						subscribe_info[cfgid] = parse_clash_sub_info(headers)
+-					end
+ 					-- 开启日志事务缓冲：前置解析期间日志暂存，未变更时静默丢弃，避免定时任务刷屏
+ 					log_buffer = {}
+ 					local parsed_nodes = parse_link(raw_data, "2", remark, value)
++					if #parsed_nodes > 0 and headers and headers ~= "" then
++						subscribe_info[cfgid] = parse_clash_sub_info(headers)
++					end
+ 					if auto_dns and resolver and resolver.nodes then
+ 						for _, node in ipairs(parsed_nodes) do
+ 							local dns = resolver.nodes[node.address:lower():gsub("%.$", "")]
+@@ -2342,9 +2388,7 @@
+ 				else
+ 					fail_list[#fail_list + 1] = value
+ 				end
+-				if not url_is_local then
+-					api.remove(tmp_file)
+-				end
++				api.remove(tmp_file)
+ 			end
+ 		end
+ 		if #fail_list > 0 then
+@@ -2352,7 +2396,26 @@
+ 				log(string.format('【%s】订阅失败，可能是订阅地址无效，或是网络问题，请诊断！[%s]', (value.remark or ""), tostring(value.http_code or 0)))
+ 			end
+ 		end
++		if wizard then
++			local result = nodeResult[1]
++			if not result or not result.md5 or result.md5 == "" then return end
++			local sub = result.sub_cfg
++			uci_set("sub_novax", nil, "subscribe_list")
++			for key, val in pairs(sub) do
++				if key:sub(1, 1) ~= "." and type(val) == "string" then uci_set("sub_novax", key, val) end
++			end
++		end
++		if guard and not guard() then return end
+ 		local nodes_changed = update_node(0)
++		if wizard and nodes_changed then
++			local result = nodeResult[1]
++			assert(uci_get("novax_auto", "protocol") == "_urltest")
++			uci_set("novax_auto", "node_group", UrlEncode(result.remark))
++			uci_set("novax_auto", "node_add_mode", "batch")
++			uci_set("@global[0]", "node", "novax_auto")
++			uci_set("@global[0]", "enabled", "1")
++			imported = #result.list
++		end
+ 		local info_changed = update_subscribe_info()
+ 		-- 节点、引用关系和 MD5 必须在同一次提交中保存。
+ 		for _, result in ipairs(nodeResult) do
+@@ -2372,7 +2435,7 @@
  
--	[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
-+	publish_crontab
- }
- 
- stop_crontab() {
-+	local cron_tmp
- 	[ "$1" = "cron" ] && return
--	clean_crontab
--	[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
--	#echolog "清除定时执行命令。"
-+	[ "${PASSWALL_RESTART:-0}" = "1" ] && return
-+	clean_crontab && publish_crontab
- }
- 
- get_direct_dns_mode() {
+ if arg[1] == "start" then
+ 	log('开始订阅...')
+-	xpcall(execute, function(e)
++	local completed = xpcall(execute, function(e)
+ 		flush_log_buffer()
+ 		log(e)
+ 		if type(debug) == "table" and type(debug.traceback) == "function" then
+@@ -2380,6 +2443,14 @@
+ 		end
+ 		log('订阅发生错误。')
+ 	end)
++	if wizard then
++		if not completed or not restart_required or imported < 1 then os.exit(1) end
++		-- Keep the fcntl lock through publication, activation and recovery.
++		-- novax-setup holds the service flock and closes its fd in this child.
++		local rc = os.execute("ucode /usr/share/onboarding/import.uc " .. imported)
++		update_lock:close()
++		os.exit(rc == 0 and 0 or 76)
++	end
+ 	log('订阅完毕...\n')
+ elseif arg[1] == "add" then
+ 	local f = assert(io.open("/tmp/links.conf", 'r'))

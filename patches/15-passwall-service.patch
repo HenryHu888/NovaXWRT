@@ -1,0 +1,272 @@
+--- a/feeds/luci/applications/luci-app-passwall/Makefile
++++ b/feeds/luci/applications/luci-app-passwall/Makefile
+@@ -8,7 +8,7 @@
+ 
+ PKG_NAME:=luci-app-passwall
+ PKG_VERSION:=26.12.26
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ PKG_PO_VERSION:=$(PKG_VERSION)
+ 
+ PKG_CONFIG_DEPENDS:= \
+--- a/feeds/luci/applications/luci-app-passwall/root/etc/hotplug.d/iface/98-passwall
++++ b/feeds/luci/applications/luci-app-passwall/root/etc/hotplug.d/iface/98-passwall
+@@ -36,6 +36,10 @@
+ 
+ 	# Keep this lock file: removing it would allow locks on different inodes.
+ 	# The worker holds the lock until restart returns; children must not inherit it.
++	if [ -x "$APP_PATH/xwrt-ifup" ] && "$APP_PATH/xwrt-ifup" resume 9>&-; then
++		logger -p notice -t network "${CONFIG}: retained services on $INTERFACE ifup" 9>&-
++		exit 0
++	fi
+ 	logger -p notice -t network -s "${CONFIG}: restart when $INTERFACE ifup" 9>&-
+ 	"/etc/init.d/${CONFIG}" restart 9>&-
+ ) </dev/null >/dev/null 2>&1 &
+--- a/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
++++ b/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
+@@ -1,6 +1,11 @@
+ #!/bin/sh /etc/rc.common
+ 
+ START=99
++# Install proxy-only routing before enabling forwarding, then refresh readiness.
++sync_novax_dns() {
++	[ -x /usr/sbin/v6dns-policy-apply ] || return 0
++	/usr/sbin/v6dns-policy-apply sync 9>&- >/dev/null 2>&1
++}
+ STOP=15
+ 
+ ROOT="${IPKG_INSTROOT:-}"
+@@ -42,14 +47,17 @@
+ 
+ start() {
+ 	set_lock || { echolog "脚本已经在运行，不重复运行，退出."; return 0; }
++	sync_novax_dns || { unset_lock; return 1; }
+ 	"$APP_FILE" start "$2" 9>&-
+ 	unset_lock
++	sync_novax_dns
+ }
+ 
+ stop() {
+ 	set_lock_wait || { echolog "无法取得停止锁，退出."; return 1; }
+ 	"$APP_FILE" stop "$2" 9>&-
+ 	unset_lock
++	sync_novax_dns
+ }
+ 
+ all_disabled() {
+@@ -75,7 +83,9 @@
+ 			"$APP_FILE" stop "$action" 9>&-
+ 			local stop_status=$?
+ 			unset_lock
+-			return "$stop_status"
++			[ "$stop_status" = 0 ] || return "$stop_status"
++			sync_novax_dns
++			return $?
+ 		fi
+ 		PASSWALL_UPDATE_LOCK="${LOCK_PATH}/${CONFIG}_sub_rule.lock" lua -e '
+ 			local nixio = require "nixio"
+@@ -93,9 +103,11 @@
+ 		return 1
+ 	fi
+ 	# PASSWALL_RESTART 标记本次停服属于重启流程，符合条件时由 start_dns() 重启 dnsmasq。
++	sync_novax_dns || { unset_lock; return 1; }
+ 	PASSWALL_RESTART=1 "$APP_FILE" stop "$action" 9>&-
+ 	"$APP_FILE" start "$action" 9>&-
+ 	unset_lock
++	sync_novax_dns
+ }
+ 
+ reload() {
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/app.sh
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/app.sh
+@@ -938,19 +938,29 @@
+ 	}
+ }
+ 
++# Generate the complete native schedule in RAM, then publish only changes.
++# Match PassWall-generated jobs, leaving the administrator's lines alone.
+ clean_crontab() {
+-	touch /etc/crontabs/root
+-	#sed -i "/${CONFIG}/d" /etc/crontabs/root >/dev/null 2>&1
+-	sed -i "/$(echo "/etc/init.d/${CONFIG}" | sed 's#\/#\\\/#g')/d" /etc/crontabs/root >/dev/null 2>&1
+-	sed -i "/$(echo "lua ${APP_PATH}/rule_update.lua log" | sed 's#\/#\\\/#g')/d" /etc/crontabs/root >/dev/null 2>&1
+-	sed -i "/$(echo "lua ${APP_PATH}/subscribe.lua start" | sed 's#\/#\\\/#g')/d" /etc/crontabs/root >/dev/null 2>&1
+-
++	cron_tmp=$(mktemp /tmp/passwall-cron.XXXXXX) || return 1
++	if [ -f /etc/crontabs/root ]; then
++		sed -E '\@^[0-9]+ [0-9]+ \* \* [*0-6] (setsid )?(/etc/init.d/passwall (start|stop|restart)|lua /usr/share/passwall/(rule_update.lua log all|subscribe.lua start [[:alnum:]_,]+)) cron > /dev/null 2>&1 &$@d' /etc/crontabs/root > "$cron_tmp" || return 1
++	fi
+ 	busybox pgrep -af "${CONFIG}/" | awk '/tasks\.sh/{print $1}' | xargs kill -9 >/dev/null 2>&1
+ 	rm -f ${LOCK_PATH}/${CONFIG}_tasks.lock
+ }
+ 
++publish_crontab() {
++	if ! cmp -s "$cron_tmp" /etc/crontabs/root; then
++		if [ -s "$cron_tmp" ] || [ -e /etc/crontabs/root ]; then
++			cp "$cron_tmp" /etc/crontabs/.root-passwall && mv /etc/crontabs/.root-passwall /etc/crontabs/root
++		fi
++	fi
++	rm -f "$cron_tmp"
++	[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
++}
++
+ start_crontab() {
+-	local update_loop
++	local cron_tmp update_loop
+ 	local setsid_cmd=""
+ 	command -v setsid >/dev/null 2>&1 && setsid_cmd="setsid "
+ 
+@@ -964,10 +974,10 @@
+ 		return
+ 	fi
+ 
+-	clean_crontab
++	clean_crontab || return 1
+ 
+ 	if [ "$ENABLED" != "1" ]; then
+-		[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
++		publish_crontab
+ 		return
+ 	fi
+ 
+@@ -1001,7 +1011,7 @@
+ 		if [ "$week" = "8" ]; then
+ 			update_loop=1
+ 		else
+-			echo "$svr_t ${setsid_cmd}/etc/init.d/$CONFIG $action cron > /dev/null 2>&1 &" >>/etc/crontabs/root
++			echo "$svr_t ${setsid_cmd}/etc/init.d/$CONFIG $action cron > /dev/null 2>&1 &" >>"$cron_tmp"
+ 		fi
+ 		echolog "$logmsg"
+ 	}
+@@ -1021,7 +1031,7 @@
+ 		if [ "$rules_update_week_mode" = "8" ]; then
+ 			update_loop=1
+ 		else
+-			echo "$rule_t ${setsid_cmd}lua $APP_PATH/rule_update.lua log all cron > /dev/null 2>&1 &" >>/etc/crontabs/root
++			echo "$rule_t ${setsid_cmd}lua $APP_PATH/rule_update.lua log all cron > /dev/null 2>&1 &" >>"$cron_tmp"
+ 		fi
+ 		echolog "配置定时任务：自动更新规则。"
+ 	fi
+@@ -1049,7 +1059,7 @@
+ 			if [ "$sub_update_week_mode" = "8" ]; then
+ 				update_loop=1
+ 			else
+-				echo "$sub_t ${setsid_cmd}lua $APP_PATH/subscribe.lua start $cfgids cron > /dev/null 2>&1 &" >>/etc/crontabs/root
++				echo "$sub_t ${setsid_cmd}lua $APP_PATH/subscribe.lua start $cfgids cron > /dev/null 2>&1 &" >>"$cron_tmp"
+ 			fi
+ 		done
+ 		rm -rf "$TMP_SUB_PATH"
+@@ -1065,14 +1075,14 @@
+ 		echolog "运行于非代理模式，仅允许服务启停的定时任务。"
+ 	fi
+ 
+-	[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
++	publish_crontab
+ }
+ 
+ stop_crontab() {
++	local cron_tmp
+ 	[ "$1" = "cron" ] && return
+-	clean_crontab
+-	[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
+-	#echolog "清除定时执行命令。"
++	[ "${PASSWALL_RESTART:-0}" = "1" ] && return
++	clean_crontab && publish_crontab
+ }
+ 
+ get_direct_dns_mode() {
+@@ -1456,6 +1466,23 @@
+ 		chinadns_port=11500
+ 		for sid in $items; do
+ 			[ "$(config_n_get $sid enabled)" = "1" ] || continue
++			# XWRT device ACLs never start a stand-alone proxy or override
++			# the system DNS service. Fail back to inheritance on changed profiles.
++			local nx_device=0
++			case "$sid" in
++				nxdev_*) if [ "$(config_n_get "$sid" novax_owner)" = devices_v1 ]; then
++					[ "$ENABLED_DEFAULT_ACL" = 1 ] && [ "$CLIENT_PROXY" = 1 ] && [ "$USE_TABLES" = nftables ] &&
++					[ "$TCP_PROXY_WAY" = tproxy ] && [ "$PROXY_IPV6" = 0 ] &&
++					[ "$(config_n_get @global[0] dns_redirect 1)" = 0 ] || continue
++					if [ "$(config_n_get "$sid" mode)" = 1 ]; then
++						local nx_node="$(config_n_get "$sid" node)"
++						[ -n "$nx_node" ] && [ "$(config_get_type "$nx_node")" = nodes ] &&
++						[ "$(config_n_get "$nx_node" type)" = sing-box ] &&
++						[ "$(config_n_get "$nx_node" fakedns)" != 1 ] || continue
++					fi
++					nx_device=1
++				fi ;;
++			esac
+ 			has_enabled=1
+ 			eval $(uci -q show "${CONFIG}.${sid}" | cut -d'.' -sf 3-)
+ 
+@@ -1569,6 +1596,7 @@
+ 						use_shunt_rules=0
+ 						need_shunt_rules "$tcp_proxy_mode" "$udp_proxy_mode" "$tcp_no_redir_ports" "$udp_no_redir_ports" && use_shunt_rules=1
+ 						run_dns() {
++							[ "$nx_device" = 1 ] && return 0
+ 							local dns_fwd_port=$1
+ 							[ -z "$dns_fwd_port" ] && {
+ 								dns_port=$(get_new_port $(expr $dns_port + 1))
+@@ -1679,7 +1707,7 @@
+ 							if [ "${type}" = "sing-box" ] || [ "${type}" = "xray" ]; then
+ 								config_file="acl/${node}_${redir_port}.json"
+ 								_extra_param="socks_address=127.0.0.1 socks_port=$socks_port"
+-								[ "${type}" = "${dns_mode}" ] && {
++								[ "$nx_device" != 1 ] && [ "${type}" = "${dns_mode}" ] && {
+ 									dns_port=$(get_new_port $(expr $dns_port + 1))
+ 									_dns_port=$dns_port
+ 									dnsmasq_filter_proxy_ipv6=0
+@@ -1789,6 +1817,7 @@
+ 	fi
+ 
+ 	start_crontab "$1"
++	[ ! -x "$APP_PATH/xwrt-ifup" ] || "$APP_PATH/xwrt-ifup" record
+ 	echolog "运行完成！\n"
+ 
+ 	[ "$ENABLED" = 1 ] && [ "$1" = "boot" ] && {
+@@ -1875,6 +1904,19 @@
+ 		fi
+ 	}
+ 	ENABLED_ACLS=$(config_n_get @global[0] acl_enable 0)
++	# Device ACLs belong to an active global profile. Keep external ACLs
++	# working if the user configured a separate ACL-only installation.
++	if [ "$ENABLED_DEFAULT_ACL" = 0 ] && [ "$ENABLED_ACLS" = 1 ]; then
++		local nx_own=0 nx_other=0 nx_id
++		for nx_id in $(uci show "$CONFIG" | grep '=acl_rule$' | cut -d. -f2 | cut -d= -f1); do
++			[ "$(config_n_get "$nx_id" enabled)" = 1 ] || continue
++			case "$nx_id:$(config_n_get "$nx_id" novax_owner)" in
++				nxdev_*:devices_v1) nx_own=1 ;;
++				*) nx_other=1 ;;
++			esac
++		done
++		[ "$nx_own:$nx_other" != 1:0 ] || ENABLED_ACLS=0
++	fi
+ 	set_cache_var ENABLED_DEFAULT_ACL $ENABLED_DEFAULT_ACL
+ 	set_cache_var ENABLED_ACLS $ENABLED_ACLS
+ 
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/monitor.sh
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/monitor.sh
+@@ -16,6 +16,7 @@
+ sleep 58s 9>&-
+ last_cleanup_date=$(date +%Y%m%d)
+ while [ "$ENABLED" -eq 1 ]; do
++	nx_restarted=0
+ 	for file in "$TMP_SCRIPT_FUNC_PATH"/*; do
+ 		[ -f "$file" ] || continue
+ 		{
+@@ -46,10 +47,15 @@
+ 				printf '%s\n' "$pid" "$(get_process_start_time "$pid")"
+ 				printf '%s\n' "$cmd"
+ 			} > "$file"
++			nx_restarted=1
+ 			sleep 1 9>&-
+ 		fi
+ 	done
+ 
++	if [ "$nx_restarted" = 1 ] && [ -x /usr/sbin/v6dns-policy-apply ]; then
++		/usr/sbin/v6dns-policy-apply sync 9>&- >/dev/null 2>&1 || :
++	fi
++
+ 	# 每天清理一次统计文件（跨天后执行一次）
+ 	current_date=$(date +%Y%m%d)
+ 	if [ "$current_date" != "$last_cleanup_date" ]; then
