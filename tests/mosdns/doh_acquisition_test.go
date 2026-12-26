@@ -48,7 +48,7 @@ func TestNovaAcquire(t *testing.T) {
 		}
 	}
 	// Both failed attempts must release their permits.
-	if n := len(rt.(*dohAcquisition).pending); n != 0 {
+	if n := len(rt.(*dohAcquisition).pending); n != 0 || len(rt.(*dohAcquisition).reserve) != 0 {
 		t.Fatalf("%d permits leaked", n)
 	}
 }
@@ -76,5 +76,58 @@ func TestNovaRetryAndFallback(t *testing.T) {
 	case <-acq.http1:
 	default:
 		t.Fatal("fallback not active")
+	}
+}
+
+func TestNovaDelayedReserve(t *testing.T) {
+	entered := make(chan struct{}, 5)
+	stop := make(chan struct{})
+	sentinel := errors.New("stalled")
+	rt := shareDoH(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		entered <- struct{}{}
+		<-stop
+		return nil, sentinel
+	})).(*dohAcquisition)
+	req, _ := http.NewRequest("GET", "https://fixture.invalid/", nil)
+	results := make(chan error, 4)
+	start := func() { go func() { _, err := rt.RoundTrip(req); results <- err }() }
+	waitEntered := func(limit time.Duration) {
+		t.Helper()
+		select {
+		case <-entered:
+		case <-time.After(limit):
+			t.Fatal("missing connection")
+		}
+	}
+	start()
+	start()
+	waitEntered(time.Second)
+	waitEntered(time.Second)
+	start()
+	start()
+	select {
+	case <-entered:
+		t.Fatal("no delay")
+	case <-time.After(100 * time.Millisecond):
+	}
+	waitEntered(time.Second)
+	select {
+	case <-entered:
+		t.Fatal("more than one reserve slot")
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(stop)
+	for range 4 {
+		select {
+		case err := <-results:
+			if !errors.Is(err, sentinel) {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("blocked after release")
+		}
+	}
+	if len(rt.pending) != 0 || len(rt.reserve) != 0 {
+		t.Fatal("slot leak")
 	}
 }

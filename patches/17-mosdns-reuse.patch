@@ -5,16 +5,16 @@
  PKG_NAME:=mosdns
  PKG_VERSION:=5.3.4
 -PKG_RELEASE:=15
-+PKG_RELEASE:=16
++PKG_RELEASE:=17
  
  PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
  PKG_SOURCE_URL:=https://codeload.github.com/IrineSistiana/mosdns/tar.gz/v$(PKG_VERSION)?
 --- /dev/null
 +++ b/package/mosdns/patches/240-novax-doh-reuse.patch
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,234 @@
 +--- /dev/null
 ++++ b/pkg/upstream/doh_acquisition.go
-+@@ -0,0 +1,52 @@
++@@ -0,0 +1,88 @@
 ++package upstream
 ++
 ++import (
@@ -23,6 +23,7 @@
 ++	"net/http"
 ++	"net/http/httptrace"
 ++	"sync"
+++	"time"
 ++)
 ++
 ++// The trust store is loaded by the normal verifier, once and without I/O to
@@ -34,30 +35,65 @@
 ++type dohAcquisition struct {
 ++	rt       http.RoundTripper
 ++	pending  chan struct{}
+++	reserve  chan struct{}
 ++	http1    chan struct{}
 ++	fallback sync.Once
 ++}
 ++
 ++func shareDoH(t http.RoundTripper) http.RoundTripper {
 ++	primeSystemRoots.Do(func() { go func() { _, _ = x509.SystemCertPool() }() })
-++	return &dohAcquisition{rt: t, pending: make(chan struct{}, 2), http1: make(chan struct{})}
+++	return &dohAcquisition{rt: t, pending: make(chan struct{}, 2), reserve: make(chan struct{}, 1), http1: make(chan struct{})}
 ++}
 ++
-++func (t *dohAcquisition) RoundTrip(req *http.Request) (*http.Response, error) {
+++// Two dials cover an ordinary burst. When both stall, let one waiting
+++// request use its own connection after a grace period. Only one waiter
+++// owns the timer, even when many clients arrive simultaneously. This
+++// does not duplicate a DNS request, extend its deadline or change routes.
+++func (t *dohAcquisition) slot(done <-chan struct{}) chan struct{} {
 ++	select {
 ++	case <-t.http1:
-++		return t.rt.RoundTrip(req)
+++		return nil
 ++	default:
 ++	}
 ++	select {
-++	case <-req.Context().Done():
-++		return nil, req.Context().Err()
-++	case <-t.http1:
-++		return t.rt.RoundTrip(req)
 ++	case t.pending <- struct{}{}:
+++		return t.pending
+++	default:
+++	}
+++	select {
+++	case <-done:
+++		return nil
+++	case <-t.http1:
+++		return nil
+++	case t.pending <- struct{}{}:
+++		return t.pending
+++	case t.reserve <- struct{}{}:
+++	}
+++	timer := time.NewTimer(250 * time.Millisecond)
+++	defer timer.Stop()
+++	select {
+++	case <-done:
+++	case <-t.http1:
+++	case t.pending <- struct{}{}:
+++		<-t.reserve
+++		return t.pending
+++	case <-timer.C:
+++		return t.reserve
+++	}
+++	<-t.reserve
+++	return nil
+++}
+++
+++func (t *dohAcquisition) RoundTrip(req *http.Request) (*http.Response, error) {
+++	slot := t.slot(req.Context().Done())
+++	if slot == nil {
+++		if err := req.Context().Err(); err != nil {
+++			return nil, err
+++		}
+++		return t.rt.RoundTrip(req)
 ++	}
 ++	// A failed dial may never call GotConn; retries may call it more than once.
-++	release := sync.OnceFunc(func() { <-t.pending })
+++	release := sync.OnceFunc(func() { <-slot })
 ++	defer release()
 ++	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
 ++		if c, ok := info.Conn.(*tls.Conn); !ok || c.ConnectionState().NegotiatedProtocol != "h2" {

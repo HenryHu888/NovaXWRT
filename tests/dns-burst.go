@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log"
 	"net"
@@ -46,6 +47,28 @@ func init() {
 				fmt.Println("accepted")
 			}
 		}}
+		// Simulate a transient route outage that affects the first two
+		// handshakes per endpoint. Later connections succeed immediately.
+		if mode == "stall" || mode == "stall-long" {
+			var mu sync.Mutex
+			n := map[string]int{}
+			server.TLSConfig = &tls.Config{GetConfigForClient: func(hi *tls.ClientHelloInfo) (*tls.Config, error) {
+				addr := hi.Conn.LocalAddr().String()
+				mu.Lock()
+				n[addr]++
+				initial := n[addr] <= 2
+				mu.Unlock()
+				if initial {
+					fmt.Println("stalled")
+					if mode == "stall-long" {
+						time.Sleep(3700 * time.Millisecond)
+					} else {
+						time.Sleep(1500 * time.Millisecond)
+					}
+				}
+				return nil, nil
+			}}
+		}
 		if mode == "h1" {
 			server.Protocols = new(http.Protocols)
 			server.Protocols.SetHTTP1(true)
@@ -73,7 +96,11 @@ func init() {
 						}}
 						ready.Done()
 						<-start
-						c, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+						wait := 3 * time.Second
+						if os.Getenv("BURST_MODE") == "stall-long" {
+							wait = 5 * time.Second
+						}
+						c, cancel := context.WithTimeout(context.Background(), wait)
 						defer cancel()
 						t := time.Now()
 						ans, err := rr.LookupIP(c, "ip4", name)
@@ -99,6 +126,9 @@ func init() {
 			log.Fatal(err)
 		}
 		s := string(raw)
+		if strings.HasPrefix(os.Getenv("BURST_MODE"), "stall") && strings.Count(s, "stalled\n") != 4 {
+			log.Fatal("stall fixture not exercised")
+		}
 		fmt.Printf("cumulative accepted=%d direct=%d proxy=%d h2=%d h1=%d\n", strings.Count(s, "accepted\n"), strings.Count(s, "audit-direct\n"), strings.Count(s, "audit-proxy\n"), strings.Count(s, "protocol 2\n"), strings.Count(s, "protocol 1\n"))
 	}
 	query("first", "first", 24, 1, 1, false)
