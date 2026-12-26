@@ -10,6 +10,7 @@ test ! -e src && test ! -e ext || { echo "Use an empty build directory" >&2; exi
 while read -r name url commit; do
 	case "$name" in
 		base) tree=src ;;
+		passwall|passwall-packages) tree="ext/$name" ;;
 		mosdns) tree=ext/luci-app-mosdns ;;
 		*) tree="src/feeds/$name" ;;
 	esac
@@ -20,6 +21,7 @@ while read -r name url commit; do
 	test "$(git -C "$tree" rev-parse HEAD)" = "$commit"
 done < "$lock"
 "$scripts/vantage-source.sh" src/feeds/vantage
+"$scripts/proxy-source.sh" src ext
 cd src
 cp feeds.conf.default feeds.conf
 printf '\n' >> feeds.conf

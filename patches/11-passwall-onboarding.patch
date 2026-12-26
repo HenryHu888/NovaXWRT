@@ -1,13 +1,96 @@
+--- a/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
++++ b/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
+@@ -1,6 +1,11 @@
+ #!/bin/sh /etc/rc.common
+ 
+ START=99
++# Install proxy-only routing before enabling forwarding, then refresh readiness.
++sync_novax_dns() {
++	[ -x /usr/sbin/v6dns-policy-apply ] || return 0
++	/usr/sbin/v6dns-policy-apply sync 9>&- >/dev/null 2>&1
++}
+ STOP=15
+ 
+ ROOT="${IPKG_INSTROOT:-}"
+@@ -42,14 +47,17 @@
+ 
+ start() {
+ 	set_lock || { echolog "脚本已经在运行，不重复运行，退出."; return 0; }
++	sync_novax_dns || { unset_lock; return 1; }
+ 	"$APP_FILE" start "$2" 9>&-
+ 	unset_lock
++	sync_novax_dns
+ }
+ 
+ stop() {
+ 	set_lock_wait || { echolog "无法取得停止锁，退出."; return 1; }
+ 	"$APP_FILE" stop "$2" 9>&-
+ 	unset_lock
++	sync_novax_dns
+ }
+ 
+ all_disabled() {
+@@ -93,9 +101,11 @@
+ 		return 1
+ 	fi
+ 	# PASSWALL_RESTART 标记本次停服属于重启流程，符合条件时由 start_dns() 重启 dnsmasq。
++	sync_novax_dns || { unset_lock; return 1; }
+ 	PASSWALL_RESTART=1 "$APP_FILE" stop "$action" 9>&-
+ 	"$APP_FILE" start "$action" 9>&-
+ 	unset_lock
++	sync_novax_dns
+ }
+ 
+ reload() {
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_dnsmasq.lua
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_dnsmasq.lua
+@@ -19,9 +19,15 @@
+ 	return false
+ end
+ 
++-- The wizard publishes a single verified PassWall file. During this
++-- restart keep the round-trip inside logic_restart() in the same process,
++-- without committing the administrator's pending changes in PassWall.
++local setup = os.getenv("NOVAX_SETUP") == "1"
++local saved_servers
+ local function backup_servers()
+ 	local DNSMASQ_DNS = api.uci_get("dhcp", "@dnsmasq[0]", "server")
+ 	if DNSMASQ_DNS and #DNSMASQ_DNS > 0 then
++		if setup then saved_servers = DNSMASQ_DNS; return end
+ 		api.uci_set_c("@global[0]", "dnsmasq_servers", DNSMASQ_DNS)
+ 		api.uci_save_c(true)
+ 	end
+@@ -36,12 +42,15 @@
+ 		end
+ 	end
+ 	local OLD_SERVER = api.uci_get(api.c_config, "@global[0]", "dnsmasq_servers")
++	if setup then OLD_SERVER = saved_servers end
+ 	if OLD_SERVER and #OLD_SERVER > 0 then
+ 		for k, v in ipairs(OLD_SERVER) do
+ 			tinsert(dns_table, v)
+ 		end
+-		api.uci_del_c("@global[0]", "dnsmasq_servers")
+-		api.uci_save_c(true)
++		if not setup then
++			api.uci_del_c("@global[0]", "dnsmasq_servers")
++			api.uci_save_c(true)
++		end
+ 	end
+ 	if dns_table and #dns_table > 0 then
+ 		api.uci_set("dhcp", "@dnsmasq[0]", "server", dns_table)
 --- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
 +++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
-@@ -37,5 +37,5 @@
+@@ -36,7 +36,7 @@
+ if not update_lock:lock("tlock") then
  	if arg[3] ~= "cron" then
  		api.log("订阅或规则更新正在运行，本次请求跳过。")
 -		os.exit(0)
 +		os.exit(arg[3] == "novax" and 75 or 0)
  	end
  	local running = ({s = "订阅", r = "规则更新"})[update_lock:read(1)] or "订阅/规则更新"
-@@ -50,5 +50,27 @@
+ 	update_lock:seek(0)
+@@ -49,7 +49,29 @@
+ -- Record the running task in the same file: s = subscription, r = rule update.
  update_lock:write("s")
  update_lock:seek(0)
 -api.uci:revert(c_config)
@@ -36,20 +119,26 @@
 +end
  math.randomseed(os.time() + math.floor(os.clock() * 1000))
  local restart_required = false
-@@ -135,4 +157,5 @@
+ -- [[ 逻辑锁 End ]] --
+@@ -134,6 +156,7 @@
+ local log_buffer = nil
  
  local log = function(...)
 +	if wizard then return end
  	if log_buffer then
  		local n = select("#", ...)
-@@ -1898,5 +1921,5 @@
+ 		tinsert(log_buffer, n == 1 and (...) or table.concat({...}, " "))
+@@ -1765,7 +1788,7 @@
+ local function curl(url, file, ua, mode)
  	if not url or url == "" then return 22, 404 end
  	local curl_args = {
 -		"-fskL",
 +		"-fsL",
  		"--retry 3",
  		"--connect-timeout 3",
-@@ -2246,5 +2269,12 @@
+ 		"-H 'Accept: */*'",
+@@ -2113,7 +2136,14 @@
+ 				values[key] = #value > 0 and value or nil
  			end
  			-- 整个节点创建时只传一次字段表；ubus UCI 合并为一次请求，原生 UCI 也支持此接口。
 -			uci:section(c_config, "nodes", api.gen_random_char(), values)
@@ -63,7 +152,9 @@
 +			end
  		end
  	end
-@@ -2377,5 +2407,21 @@
+ 	if next(CONFIG) then
+@@ -2244,7 +2274,23 @@
+ 	do
  		local subscribe_list = {}
  		local fail_list = {}
 -		if arg[2] ~= "all" then
@@ -86,7 +177,9 @@
 +		elseif arg[2] ~= "all" then
  			string.gsub(arg[2], '[^' .. "," .. ']+', function(w)
  				subscribe_list[#subscribe_list + 1] = uci_get(w) or {}
-@@ -2396,7 +2442,10 @@
+ 			end)
+@@ -2263,16 +2309,19 @@
+ 			local tmp_file, ua, headers
  
  			local url_is_local
 -			if fs.access(url) then
@@ -99,14 +192,17 @@
 +				log('正在订阅:【' .. remark .. '】')
  				url_is_local = true
  				tmp_file = url
-@@ -2405,5 +2454,5 @@
+ 			else
+ 				ua = value.user_agent
  				local access_mode = value.access_mode
  				local result = (not access_mode) and "自动" or (access_mode == "direct" and "直连" or (access_mode == "proxy" and "代理" or "自动"))
 -				log('正在订阅:【' .. remark .. '】' .. url .. ' [' .. result .. ']')
 +				log('正在订阅:【' .. remark .. '】' .. ' [' .. result .. ']')
  				tmp_file = "/tmp/" .. cfgid
  				local return_code
-@@ -2485,5 +2534,23 @@
+ 				return_code, value.http_code, headers = curl(url, tmp_file, ua, access_mode)
+@@ -2352,7 +2401,25 @@
+ 				log(string.format('【%s】订阅失败，可能是订阅地址无效，或是网络问题，请诊断！[%s]', (value.remark or ""), tostring(value.http_code or 0)))
  			end
  		end
 +		if wizard then
@@ -130,14 +226,18 @@
 +		end
  		local info_changed = update_subscribe_info()
  		-- 节点、引用关系和 MD5 必须在同一次提交中保存。
-@@ -2505,5 +2572,5 @@
+ 		for _, result in ipairs(nodeResult) do
+@@ -2372,7 +2439,7 @@
+ 
  if arg[1] == "start" then
  	log('开始订阅...')
 -	xpcall(execute, function(e)
 +	local completed = xpcall(execute, function(e)
  		flush_log_buffer()
  		log(e)
-@@ -2513,4 +2580,12 @@
+ 		if type(debug) == "table" and type(debug.traceback) == "function" then
+@@ -2380,6 +2447,14 @@
+ 		end
  		log('订阅发生错误。')
  	end)
 +	if wizard then
@@ -150,68 +250,4 @@
 +	end
  	log('订阅完毕...\n')
  elseif arg[1] == "add" then
---- a/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
-+++ b/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
-@@ -2,4 +2,9 @@
- 
- START=99
-+# Install proxy-only routing before enabling forwarding, then refresh readiness.
-+sync_novax_dns() {
-+	[ -x /usr/sbin/v6dns-policy-apply ] || return 0
-+	/usr/sbin/v6dns-policy-apply sync 9>&- >/dev/null 2>&1
-+}
- STOP=15
- 
-@@ -45,4 +50,6 @@
-+	sync_novax_dns || { unset_lock; return 1; }
- 	"$APP_FILE" start "$2" 9>&-
- 	unset_lock
-+	sync_novax_dns
- }
- 
-@@ -51,4 +58,5 @@
- 	"$APP_FILE" stop "$2" 9>&-
- 	unset_lock
-+	sync_novax_dns
- }
- 
-@@ -77,5 +85,7 @@
-+	sync_novax_dns || { unset_lock; return 1; }
- 	PASSWALL_RESTART=1 "$APP_FILE" stop "$action" 9>&-
- 	"$APP_FILE" start "$action" 9>&-
- 	unset_lock
-+	sync_novax_dns
- }
- 
---- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_dnsmasq.lua
-+++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_dnsmasq.lua
-@@ -20,7 +20,13 @@
- end
- 
-+-- The wizard publishes a single verified PassWall file. During this
-+-- restart keep the round-trip inside logic_restart() in the same process,
-+-- without committing the administrator's pending changes in PassWall.
-+local setup = os.getenv("NOVAX_SETUP") == "1"
-+local saved_servers
- local function backup_servers()
- 	local DNSMASQ_DNS = api.uci_get("dhcp", "@dnsmasq[0]", "server")
- 	if DNSMASQ_DNS and #DNSMASQ_DNS > 0 then
-+		if setup then saved_servers = DNSMASQ_DNS; return end
- 		api.uci_set_c("@global[0]", "dnsmasq_servers", DNSMASQ_DNS)
- 		api.uci_save_c(true)
-@@ -37,10 +43,13 @@
- 	end
- 	local OLD_SERVER = api.uci_get(api.c_config, "@global[0]", "dnsmasq_servers")
-+	if setup then OLD_SERVER = saved_servers end
- 	if OLD_SERVER and #OLD_SERVER > 0 then
- 		for k, v in ipairs(OLD_SERVER) do
- 			tinsert(dns_table, v)
- 		end
--		api.uci_del_c("@global[0]", "dnsmasq_servers")
--		api.uci_save_c(true)
-+		if not setup then
-+			api.uci_del_c("@global[0]", "dnsmasq_servers")
-+			api.uci_save_c(true)
-+		end
- 	end
- 	if dns_table and #dns_table > 0 then
+ 	local f = assert(io.open("/tmp/links.conf", 'r'))

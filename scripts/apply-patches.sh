@@ -8,6 +8,7 @@ while read -r name url commit; do
 	case "$name" in
 		base) tree=. ;;
 		vantage) tree=feeds/vantage; commit="$(cat "$project/upstream/vantage.rev")" ;;
+		passwall|passwall-packages) tree="$ext/$name" ;;
 		mosdns) tree="$ext/luci-app-mosdns" ;;
 		*) tree="feeds/$name" ;;
 	esac
@@ -16,6 +17,9 @@ while read -r name url commit; do
 		exit 1
 	fi
 done < "$project/scripts/sources.lock"
+
+diff -qr "$ext/passwall/luci-app-passwall" feeds/luci/applications/luci-app-passwall
+diff -qr "$ext/passwall-packages/sing-box" feeds/packages/net/sing-box
 
 # No reset or checkout. Refuse unrelated trees and patch drift.
 test -d package/feeds/luci && test -f package/network/config/firewall4/Makefile

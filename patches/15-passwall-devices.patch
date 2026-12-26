@@ -1,6 +1,6 @@
 --- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/app.sh
 +++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/app.sh
-@@ -1431,6 +1431,23 @@
+@@ -1456,6 +1456,23 @@
  		chinadns_port=11500
  		for sid in $items; do
  			[ "$(config_n_get $sid enabled)" = "1" ] || continue
@@ -24,15 +24,15 @@
  			has_enabled=1
  			eval $(uci -q show "${CONFIG}.${sid}" | cut -d'.' -sf 3-)
  
-@@ -1542,6 +1559,7 @@
- 						fi
- 
+@@ -1569,6 +1586,7 @@
+ 						use_shunt_rules=0
+ 						need_shunt_rules "$tcp_proxy_mode" "$udp_proxy_mode" "$tcp_no_redir_ports" "$udp_no_redir_ports" && use_shunt_rules=1
  						run_dns() {
 +							[ "$nx_device" = 1 ] && return 0
  							local dns_fwd_port=$1
  							[ -z "$dns_fwd_port" ] && {
  								dns_port=$(get_new_port $(expr $dns_port + 1))
-@@ -1652,7 +1670,7 @@
+@@ -1679,7 +1697,7 @@
  							if [ "${type}" = "sing-box" ] || [ "${type}" = "xray" ]; then
  								config_file="acl/${node}_${redir_port}.json"
  								_extra_param="socks_address=127.0.0.1 socks_port=$socks_port"
@@ -41,7 +41,7 @@
  									dns_port=$(get_new_port $(expr $dns_port + 1))
  									_dns_port=$dns_port
  									dnsmasq_filter_proxy_ipv6=0
-@@ -1848,6 +1866,19 @@
+@@ -1875,6 +1893,19 @@
  		fi
  	}
  	ENABLED_ACLS=$(config_n_get @global[0] acl_enable 0)
@@ -61,17 +61,46 @@
  	set_cache_var ENABLED_DEFAULT_ACL $ENABLED_DEFAULT_ACL
  	set_cache_var ENABLED_ACLS $ENABLED_ACLS
  
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/monitor.sh
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/monitor.sh
+@@ -16,6 +16,7 @@
+ sleep 58s 9>&-
+ last_cleanup_date=$(date +%Y%m%d)
+ while [ "$ENABLED" -eq 1 ]; do
++	nx_restarted=0
+ 	for file in "$TMP_SCRIPT_FUNC_PATH"/*; do
+ 		[ -f "$file" ] || continue
+ 		{
+@@ -46,9 +47,14 @@
+ 				printf '%s\n' "$pid" "$(get_process_start_time "$pid")"
+ 				printf '%s\n' "$cmd"
+ 			} > "$file"
++			nx_restarted=1
+ 			sleep 1 9>&-
+ 		fi
+ 	done
++
++	if [ "$nx_restarted" = 1 ] && [ -x /usr/sbin/v6dns-policy-apply ]; then
++		/usr/sbin/v6dns-policy-apply sync 9>&- >/dev/null 2>&1 || :
++	fi
+ 
+ 	# 每天清理一次统计文件（跨天后执行一次）
+ 	current_date=$(date +%Y%m%d)
 --- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/nftables.sh
 +++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/nftables.sh
-@@ -302,4 +302,5 @@
+@@ -299,6 +299,7 @@
+ 	[ "$ENABLED_ACLS" = 1 ] && {
  		acl_app
  		for sid in $(ls -F ${TMP_ACL_PATH} | grep '/$' | awk -F '/' '{print $1}' | grep -v 'default'); do
 +			unset mode novax_owner
  			eval "$(uci -q show "${CONFIG}.${sid}" | cut -d'.' -sf 3-)"
  
-@@ -378,4 +379,24 @@
+ 			mode=${mode:-0}
+@@ -375,6 +376,27 @@
+ 				shunt6_set_name_static=${NFTSET_SHUNT6_STATIC}
  				use_fakedns=${USE_FAKEDNS}
  			}
++
 +
 +			# The system resolver populates only the shared IPv4 sets.
 +			# Keep native block/direct and port exclusions. A dedicated
@@ -93,22 +122,27 @@
 +					;;
 +			esac
  
- 			_acl_list=${TMP_ACL_PATH}/${sid}/source_list
-@@ -420,4 +441,5 @@
+ 			# 共享全局配置的 ACL 已继承防火墙的中国列表策略。
+ 			local shunt_geoip_exclude='^geoip:private'
+@@ -425,6 +447,7 @@
+ 					_ipt_source=$(factor ${_mac} "${_ipt_source}ether saddr")
  					msg="${msg}MAC【${_mac}】，"
  					unset _mac
 +					case "$sid:$novax_owner" in nxdev_*:devices_v1) _ipv4=1 ;; esac
  				elif [ -n "$(echo ${i} | grep '^any')" ]; then
  					msg="${msg}所有设备，"
-@@ -505,4 +527,5 @@
+ 				else
+@@ -510,6 +533,7 @@
+ 					[ -n "${DIRECT_DNSMASQ_PORT}" ] && dns_redirect=${DIRECT_DNSMASQ_PORT}
  				fi
  
 +				case "$sid:$novax_owner" in nxdev_*:devices_v1) unset dns_redirect ;; esac
  				if [ -n "$dns_redirect" ]; then
  					nft "add rule $NFTABLE_NAME PSW_MANGLE ip protocol udp ${_ipt_source} udp dport 53 counter return comment \"$remarks\""
+ 					nft "add rule $NFTABLE_NAME PSW_MANGLE ip protocol tcp ${_ipt_source} tcp dport 53 counter return comment \"$remarks\""
 --- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
 +++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
-@@ -285,12 +285,14 @@
+@@ -308,12 +308,14 @@
  		local i = 0
  		uci_foreach("acl_rule", function(t)
  			i = i + 1
@@ -123,7 +157,7 @@
  				currentNode = (function(id)
  					local section = id and uci_get(id) or nil
  					if not section then return nil end
-@@ -300,6 +302,7 @@
+@@ -323,6 +325,7 @@
  					return section
  				end)(node_id),
  				set = function(o, server)
@@ -131,7 +165,7 @@
  					uci_set(t[".name"], option, server)
  					o.newNodeId = server
  				end
-@@ -1989,6 +1992,22 @@
+@@ -1880,6 +1883,22 @@
  
  local function select_node(nodes, config, parentConfig)
  	if config.currentNode then
@@ -154,24 +188,3 @@
  		local server
  		if parentConfig and not parentConfig.usedNodes then parentConfig.usedNodes = {} end
  		local usedNodes = parentConfig and parentConfig.usedNodes or config.usedNodes
---- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/monitor.sh
-+++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/monitor.sh
-@@ -17,4 +17,5 @@
- last_cleanup_date=$(date +%Y%m%d)
- while [ "$ENABLED" -eq 1 ]; do
-+	nx_restarted=0
- 	for file in "$TMP_SCRIPT_FUNC_PATH"/*; do
- 		[ -f "$file" ] || continue
-@@ -47,7 +48,12 @@
- 				printf '%s\n' "$cmd"
- 			} > "$file"
-+			nx_restarted=1
- 			sleep 1 9>&-
- 		fi
- 	done
-+
-+	if [ "$nx_restarted" = 1 ] && [ -x /usr/sbin/v6dns-policy-apply ]; then
-+		/usr/sbin/v6dns-policy-apply sync 9>&- >/dev/null 2>&1 || :
-+	fi
- 
- 	# 每天清理一次统计文件（跨天后执行一次）

@@ -1,6 +1,7 @@
 --- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_chinadns_add.lua
 +++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_chinadns_add.lua
-@@ -616,4 +616,13 @@
+@@ -553,6 +553,15 @@
+ 
  if not DEFAULT_TAG or DEFAULT_TAG == "smart" or DEFAULT_TAG == "none_noip" then DEFAULT_TAG = "none" end
  
 +-- Both choices terminate at the same local policy resolver. Do not query
@@ -14,9 +15,11 @@
 +end
  table.insert(config_lines, "default-tag " .. DEFAULT_TAG)
  
+ if DEFAULT_TAG == "none" then
 --- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_dnsmasq.lua
 +++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_dnsmasq.lua
-@@ -805,8 +805,17 @@
+@@ -808,10 +808,19 @@
+ 			tinsert(conf_lines, string.format("conf-dir=%s", TMP_DNSMASQ_PATH))
  		end
  		if dnsmasq_default_dns then
 -			for s in string.gmatch(dnsmasq_default_dns, '[^' .. "," .. ']+') do
@@ -38,6 +41,7 @@
 +			end
  			tinsert(conf_lines, "no-poll")
  			tinsert(conf_lines, "no-resolv")
+ 			if USE_CHINADNS_NG == "0" then
 --- a/package/network/services/dnsmasq/files/dnsmasq.init
 +++ b/package/network/services/dnsmasq/files/dnsmasq.init
 @@ -163,4 +163,15 @@

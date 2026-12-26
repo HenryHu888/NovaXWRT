@@ -1,0 +1,56 @@
+--- a/feeds/luci/applications/luci-app-passwall/luasrc/passwall/util_sing-box.lua
++++ b/feeds/luci/applications/luci-app-passwall/luasrc/passwall/util_sing-box.lua
+@@ -1349,6 +1349,18 @@
+ 			end
+ 		end
+ 
++		-- The managed URLTest has one fixed routing decision. Waiting for
++		-- application bytes here delays server-first protocols. Keep the
++		-- normal sniffers for shunts, DNS, manual nodes and custom settings.
++		local fast_group = node_id == "novax_auto" and node and node.protocol == "_urltest"
++			and node.novax_fastpath == "1" and singbox_settings.fragment ~= "1"
++			and singbox_settings.record_fragment ~= "1"
++		local function inspect_inbound(tag)
++			if not fast_group then
++				table.insert(route.rules, { action = "sniff", inbound = tag })
++			end
++		end
++
+ 		if local_socks_port then
+ 			local inbound = {
+ 				type = "socks",
+@@ -1365,10 +1377,7 @@
+ 				}
+ 			end
+ 			table.insert(inbounds, inbound)
+-			table.insert(route.rules, {
+-				action = "sniff",
+-				inbound = inbound.tag
+-			})
++			inspect_inbound(inbound.tag)
+ 		end
+ 
+ 		if local_http_port then
+@@ -1404,20 +1413,14 @@
+ 					listen_port = tonumber(redir_port),
+ 				}
+ 				table.insert(inbounds, inbound)
+-				table.insert(route.rules, {
+-					action = "sniff",
+-					inbound = inbound.tag
+-				})
++				inspect_inbound(inbound.tag)
+ 
+ 				inbound_tproxy.tag = "tproxy_udp"
+ 				inbound_tproxy.network = "udp"
+ 			end
+ 
+ 			table.insert(inbounds, inbound_tproxy)
+-			table.insert(route.rules, {
+-				action = "sniff",
+-				inbound = inbound_tproxy.tag
+-			})
++			inspect_inbound(inbound_tproxy.tag)
+ 		end
+ 
+ 		function get_node_by_id(node_id)

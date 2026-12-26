@@ -69,7 +69,9 @@ uci -q batch <<-EOF
 	set passwall.novax_auto.node_add_mode='batch'
 	set passwall.novax_auto.urltest_url='https://cp.cloudflare.com/generate_204'
 	set passwall.novax_auto.urltest_interval='3m'
-	set passwall.novax_auto.urltest_tolerance='50'
+	# Prefer the faster measured path without tearing down live sessions.
+	set passwall.novax_auto.urltest_tolerance='15'
+	set passwall.novax_auto.novax_fastpath='1'
 	set passwall.novax_auto.urltest_idle_timeout='30m'
 	set passwall.novax_auto.urltest_interrupt_exist_connections='0'
 

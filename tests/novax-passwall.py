@@ -15,7 +15,7 @@ def function(source, key):
     return re.search(rf'^{key}\(\) \{{.*?^\}}', source, re.S | re.M).group()
 
 
-script = function(app, 'acl_app') + '\n'
+script = ''.join(function(app, key) + '\n' for key in ('need_shunt_rules', 'acl_app'))
 for key in ('factor', 'REDIRECT', 'get_jump_nft', 'nft_rule_dual', 'load_acl'):
     script += function(nft, key) + '\n'
 script += r"""
