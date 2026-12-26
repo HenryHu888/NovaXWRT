@@ -266,7 +266,15 @@ def actions():
             expect(page.locator('.nx-launch a[href$="/fanctrl"]')).to_have_count(int(count == 4))
             if count == 4:
                 expect(page.locator('.nx-summary')).to_contain_text('等待代理')
+                counters = page.get_by_role('button', name='读取计数', exact=True)
+                counters.click()
+                expect(page.locator('.nx-summary')).to_contain_text('PPE0 41 · PPE1 23')
+                refresh = page.locator('#view').get_by_role('button', name='刷新', exact=True)
+                refresh.click()
+                expect(refresh).to_be_enabled()
+                expect(page.locator('.nx-summary')).to_contain_text('PPE0 41 · PPE1 23')
             if count == 2:
+                expect(page.locator('.nx-summary')).not_to_contain_text('硬件绑定数')
                 capture(page, 'xwrt-home-x86-dark')
     with visit('stock', 'interfaces', ('desktop', 1920, 1080), 'dark') as page:
         capture(page, 'interfaces-wide-dark')

@@ -10,21 +10,31 @@ const state = dir + '/state';
 const pid = int(split(readfile('/proc/self/stat'), ' ')[0]);
 const tmp = state + '.' + pid;
 const cfg = config();
-let active = false, tick;
+let active = false, zeroSince = null, tick;
 
 function poll() {
 	let s = sample(cfg.critical_temp);
 	let target = control(cfg, s, active);
+	let now = clock(true)[0];
+	// pwm-fan samples RPM once per second. Allow spin-up and ignore
+	// absent tachometers, but override a sustained zero under power.
+	if (target.target_percent > 0 && s.rpm === 0) {
+		if (zeroSince == null) zeroSince = now;
+		if (now - zeroSince >= 3 && (target.status == 'auto' || target.status == 'manual'))
+			target = { status: 'safe_stall', target_percent: 100 };
+	} else {
+		zeroSince = null;
+	}
 	let actual = output(s, target.target_percent);
 	if (actual == null) target.status = s.fan || s.cooling ? 'pwm_error' : 'unsupported';
 	active = target.target_percent > 0;
 	let data = sprintf('%J\n', {
-		pid, updated: clock(true)[0], status: target.status, mode: cfg.mode,
+		pid, updated: now, status: target.status, mode: cfg.mode,
 		cpu_temp: s.cpu_temp, wifi_temp: s.wifi_temp, phy_temp: s.phy_temp, max_temp: s.max_temp,
 		rpm: s.rpm, pwm_percent: actual, target_percent: target.target_percent
 	});
 	if (writefile(tmp, data) == length(data)) rename(tmp, state);
-	tick.set(cfg.poll_interval * 1000);
+	tick.set((zeroSince != null ? 1 : cfg.poll_interval) * 1000);
 }
 
 function shutdown() {

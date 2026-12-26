@@ -94,10 +94,23 @@ test "$(uci get fanctrl.globals.mode)" = manual
 start
 await_state manual 40
 test "$(cat "$fan/pwm1")" = 102
+echo 0 >"$fan/fan1_input"
+await_state safe_stall 100
+test "$(cat "$fan/pwm1")" = 255
+echo 3000 >"$fan/fan1_input"
+await_state manual 40
+rm "$fan/fan1_input"
+sleep 4
+await_state manual 40
+test "$(cat "$fan/pwm1")" = 102
+echo 'PASS zero RPM under power, recovery and optional tachometer'
 echo 82000 >"$wifi/temp1_input"
 await_state safe_critical 100
 test "$(cat "$fan/pwm1")" = 255
 echo 42000 >"$wifi/temp1_input"
+mkdir -p /sys/class/thermal/thermal_zone1
+echo pmic > /sys/class/thermal/thermal_zone1/type
+echo 44000 > /sys/class/thermal/thermal_zone1/temp
 echo invalid >"$cpu/temp"
 await_state safe_sensor_error 100
 echo 0 >"$cpu/temp"

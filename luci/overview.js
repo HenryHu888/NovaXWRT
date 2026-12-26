@@ -5,7 +5,7 @@
 'require novax as nx';
 
 const t = nx.t;
-const snapshot = rpc.declare({ object: 'luci.onboarding', method: 'overview', expect: {} });
+const snapshot = rpc.declare({ object: 'luci.onboarding', method: 'overview', params: ['ppe'], expect: {} });
 const bytes = n => Math.round(n / 1048576) + ' MiB';
 
 function duration(seconds) {
@@ -27,12 +27,13 @@ function flag(value, up, down) {
 }
 
 return view.extend({
-	load() { return snapshot(); },
+	load() { return snapshot(false); },
 
 	render(data) {
 		const area = E('div', { 'class': 'nx-summary' });
 		const message = E('p', { 'class': 'nx-muted', role: 'status' });
 		const refresh = nx.button(t('刷新', 'Refresh'), () => update(true));
+		const ppe = nx.button(t('读取计数', 'Read counters'), () => update(true, true));
 		let previous, pending = false;
 		function draw(s) {
 			const mem = s.memory || {};
@@ -54,7 +55,7 @@ return view.extend({
 					s.proxy_required ? t('等待代理', 'Waiting for proxy') : t('直连', 'Direct') ],
 				[ t('连接跟踪', 'Tracked flows'), String(s.connections ?? '—') ]
 			];
-			if (s.ppe?.length) services.push([t('硬件绑定数', 'Bound flows'), s.ppe.map((n, i) => 'PPE' + i + '  ' + n).join('   ·   ')]);
+			if (s.has_ppe) services.push([t('硬件绑定数', 'Bound flows'), ppe]);
 			area.replaceChildren(
 				nx.section(t('网络', 'Network'), [nx.facts([
 					[ 'IPv4', flag(s.wan, connected, down) ],
@@ -77,12 +78,19 @@ return view.extend({
 			);
 			message.textContent = t('更新于 ', 'Updated ') + new Date().toLocaleTimeString();
 		}
-		async function update(force) {
+		async function update(force, counters = false) {
 			if (pending || (!force && document.hidden)) return;
-			pending = refresh.disabled = true;
-			try { draw(await snapshot()); }
+			pending = refresh.disabled = ppe.disabled = true;
+			try {
+				const s = await snapshot(counters);
+				if (counters) {
+					ppe.textContent = (s.ppe?.join(' · ') || '—') + '  ↻';
+					ppe.title = t('采样于 ', 'Sampled at ') + new Date().toLocaleTimeString();
+				}
+				draw(s);
+			}
 			catch (_) { message.textContent = t('刷新失败，保留上次数据', 'Refresh failed. Showing previous data.'); }
-			finally { pending = refresh.disabled = false; }
+			finally { pending = refresh.disabled = ppe.disabled = false; }
 		}
 		const actions = [nx.link(t('网络接口', 'Interfaces'), 'admin/network/network', 'network')];
 		if (data.wifi) actions.push(nx.link(t('无线设置', 'Wireless'), 'admin/network/wireless', 'wifi'));

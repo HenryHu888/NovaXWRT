@@ -23,6 +23,7 @@ return view.extend({
 				manual: t('手动', 'Manual'), auto: t('自动', 'Automatic'), disabled: t('未启用', 'Disabled'),
 				stopped: t('控制服务已停止', 'Controller stopped'), unsupported: t('未检测到风扇', 'No fan detected'),
 				pwm_error: t('风扇控制失败，请检查散热', 'Fan control failed, check cooling'),
+				safe_stall: t('转速持续为零，已请求全速', 'Zero RPM, full power requested'),
 				safe_sensor_error: t('传感器异常，全速运行', 'Sensor error, full speed'),
 				safe_critical: t('高温保护，全速运行', 'Thermal protection, full speed')
 			};

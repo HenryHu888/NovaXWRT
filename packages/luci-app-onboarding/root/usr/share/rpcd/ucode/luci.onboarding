@@ -756,7 +756,8 @@ const methods = {
 	},
 
 	overview: {
-		call: function() {
+		args: { ppe: false },
+		call: function(req) {
 			let ub = connect(), info = ub?.call('system', 'info', {}) || {};
 			let board = ub?.call('system', 'board', {}) || {};
 			let cur = cursor();
@@ -769,17 +770,21 @@ const methods = {
 			let busy = 0;
 			for (let i in [ 1, 2, 3, 6, 7, 8 ]) busy += int(ticks[i] || 0);
 			let total = busy + int(ticks[4] || 0) + int(ticks[5] || 0);
-			let ppe = [];
-			for (let line in split(read_trim('/sys/kernel/debug/hnat/hnat_stats'), '\n')) {
-				let m = match(line, /^PPE[0-9]+:.*BIND state num=(\d+)/);
-				if (m) push(ppe, int(m[1]));
+			// Each stats read walks every hardware flow. Keep it out of polling.
+			let stats = '/sys/kernel/debug/hnat/hnat_stats', ppe = [];
+			if (req.args.ppe) {
+				for (let line in split(read_trim(stats), '\n')) {
+					let m = match(line, /^(PPE\d+):.* BIND state num=(\d+)$/);
+					if (m) push(ppe, m[1] + ' ' + m[2]);
+				}
 			}
 			let leases = read_trim('/tmp/dhcp.leases');
 			let policy = read_trim('/var/run/v6dns-policy.state');
 			return {
 				model: board.model, release: board.release?.version, kernel: board.kernel,
 				uptime: info.uptime, memory: info.memory, load: info.load,
-				busy, total, ppe, frequency: int(read_trim('/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq') || 0),
+				busy, total, ppe, has_ppe: access(stats, 'r'),
+				frequency: int(read_trim('/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq') || 0),
 				leases: leases ? length(split(leases, '\n')) : 0,
 				connections: int(read_trim('/proc/sys/net/netfilter/nf_conntrack_count') || 0),
 				wan: !!wan.up && length(wan['ipv4-address']) > 0, protocol: wan.proto || '',

@@ -70,13 +70,14 @@ function radio_temp() {
 
 // Discover hotplugged sensors without caching a reused hwmon index.
 export function sample(critical) {
-	let cpu = null, wifi = null, phy = null, rpm = null, fan = null, cooling = null;
+	let cpu = null, wifi = null, phy = null, other = null, rpm = null, fan = null, cooling = null;
 	for (let dir in glob('/sys/class/thermal/thermal_zone*')) {
 		let kind = lc(value(dir + '/type'));
 		let n = temp(dir + '/temp');
 		if (match(kind, /wifi|wlan|mt799/)) wifi = hotter(wifi, n);
 		else if (match(kind, /phy|eth|2p5g/)) phy = hotter(phy, n);
-		else if (kind) cpu = hotter(cpu, n);
+		else if (match(kind, /cpu|soc|lvts|mt798/)) cpu = hotter(cpu, n);
+		else other = hotter(other, n);
 	}
 	for (let dir in glob('/sys/class/hwmon/hwmon*')) {
 		let kind = lc(value(dir + '/name'));
@@ -104,12 +105,13 @@ export function sample(critical) {
 		for (let path in glob('/sys/class/hwmon/hwmon*/fan*_input'))
 			rpm = hotter(rpm, number(value(path)));
 	}
-	if (wifi == null && critical && cpu != null && hotter(cpu, phy) < critical)
+	let hottest = hotter(hotter(cpu, phy), other);
+	if (wifi == null && critical && cpu != null && hottest < critical)
 		wifi = radio_temp();
 	return {
 		fan, cooling, rpm,
 		cpu_temp: cpu, wifi_temp: wifi, phy_temp: phy,
-		max_temp: hotter(hotter(cpu, wifi), phy)
+		max_temp: hotter(hottest, wifi)
 	};
 }
 
@@ -121,11 +123,11 @@ export function output(sensor, percent) {
 		let current = number(value(ch.path));
 		if (percent != null) {
 			let target = int((min(100, max(0, percent)) * ch.limit + 99) / 100);
-			if (current != target) {
+			if (current !== target) {
 				let data = `${target}\n`;
 				if (writefile(ch.path, data) != length(data)) continue;
 				current = number(value(ch.path));
-				if (target > 0 && current == 0) continue;
+				if (current !== target) continue;
 			}
 		}
 		if (current != null && current <= ch.limit)

@@ -153,7 +153,8 @@ function response(req) {
 			return reply({ model:wifi?'Example Board':'Generic x86_64', release:'25.12-SNAPSHOT',
 				kernel:'6.12.118', uptime:198000, memory:{total:536870912,available:316669952}, load:[16900,14500,13620],
 				busy:97000+39*samples,total:480000+400*samples,frequency:wifi?1300000:0,leases:12,connections:438,
-				wan:!scenario.has('offline'),ipv6:true,protocol:uiMode,wifi,fan:wifi && !scenario.has('nofan'),dns:true,proxy:false,proxy_required:scenario.has('waiting'),ppe:wifi?[41,23]:[] });
+				wan:!scenario.has('offline'),ipv6:true,protocol:uiMode,wifi,fan:wifi && !scenario.has('nofan'),dns:true,proxy:false,
+				proxy_required:scenario.has('waiting'),has_ppe:wifi,ppe:wifi && args.ppe ? ['PPE0 41','PPE1 23'] : [] });
 		}
 		if (method === 'get_state' && busyReads > 0) {
 			busyReads--;
