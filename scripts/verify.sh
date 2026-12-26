@@ -25,6 +25,7 @@ root=${roots[0]}
 cmp "$out/revision" "$root/etc/xwrt_version"
 "$project/scripts/check-config.sh" "$project/configs/$target.config" "$out/build.config"
 python3 -I "$project/tests/check-linkage.py" "$root" "$target"
+cmp package/network/services/ppp/files/ppp.sh "$root/lib/netifd/proto/ppp.sh"
 grep -Fxq 'HOME_URL="https://github.com/HenryHu888/XWRT"' "$root/etc/os-release"
 repo=$(sed -n 's/^CONFIG_VERSION_REPO="\(.*\)"$/\1/p' "$project/configs/$target.config")
 arch=$(sed -n 's/^OPENWRT_ARCH="\(.*\)"$/\1/p' "$root/etc/os-release")

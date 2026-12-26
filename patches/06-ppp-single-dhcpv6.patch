@@ -1,6 +1,35 @@
+--- a/package/network/services/ppp/Makefile
++++ b/package/network/services/ppp/Makefile
+@@ -10,7 +10,7 @@
+ 
+ PKG_NAME:=ppp
+ PKG_VERSION:=2.5.2
+-PKG_RELEASE:=5
++PKG_RELEASE:=6
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL:=https://github.com/ppp-project/ppp
 --- a/package/network/services/ppp/files/ppp.sh
 +++ b/package/network/services/ppp/files/ppp.sh
-@@ -101,6 +101,15 @@
+@@ -86,21 +86,32 @@
+ 	proto_config_add_boolean sourcefilter
+ 	proto_config_add_boolean delegate
+ 	proto_config_add_boolean norelease
++	proto_config_add_boolean peerdns
+ }
+ 
+ ppp_generic_setup() {
+ 	local config="$1"; shift
+-	local localip
++	local localip request_dns=usepeerdns
+ 
+ 	json_get_vars ip6table demand keepalive keepalive_adaptive username password pppd_options pppname unnumbered reqprefix persist maxfail holdoff peerdns sourcefilter delegate norelease
+ 
++	[ "$peerdns" = 0 ] && request_dns=""
+ 	[ ! -e /proc/sys/net/ipv6 ] && ipv6=0 || json_get_var ipv6 ipv6
+ 
+ 	if [ "$ipv6" = 0 ]; then
+ 		ipv6=""
  	elif [ -z "$ipv6" -o "$ipv6" = auto ]; then
  		ipv6=1
 -		autoipv6=1
@@ -17,3 +46,12 @@
  	fi
  
  	if [ "$autoipv6" != 1 ]; then
+@@ -160,7 +171,7 @@
+ 		${sourcefilter:+set NOSOURCEFILTER=1} \
+ 		${delegate:+set DELEGATE=0} \
+ 		nodefaultroute \
+-		usepeerdns \
++		$request_dns \
+ 		$demand $persist maxfail $maxfail \
+ 		${holdoff:+holdoff "$holdoff"} \
+ 		${username:+user "$username" password "$password"} \

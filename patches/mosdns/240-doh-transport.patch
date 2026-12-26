@@ -125,7 +125,7 @@
  	// DialAddr specifies the address the upstream will
  	// actually dial to in the network layer by overwriting
  	// the address inferred from upstream url.
-@@ -447,6 +449,13 @@
+@@ -447,8 +449,18 @@
  			}
  			t1 := &http.Transport{
  				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) { // overwrite server addr
@@ -138,8 +138,13 @@
 +					}
  					c, err := tcpDialer(ctx)
  					c = wrapConn(c, opt.EventObserver)
++					if err == nil && opt.ShareDoH && opt.Socks5 == "" {
++						c = trackDoH(c)
++					}
  					return c, err
-@@ -469,6 +478,13 @@
+ 				},
+ 				TLSClientConfig:     opt.TLSConfig,
+@@ -469,6 +481,13 @@
  			t2.ReadIdleTimeout = time.Second * 30
  			t2.PingTimeout = time.Second * 5
  			t = t1
@@ -324,3 +329,96 @@
 +	}
 +	return uint32(n)
 +}
+--- /dev/null
++++ b/pkg/upstream/doh_uplink_linux.go
+@@ -0,0 +1,73 @@
++package upstream
++
++import (
++	"net"
++	"net/netip"
++	"sync"
++	"sync/atomic"
++
++	"github.com/vishvananda/netlink"
++)
++
++// Linux keeps an established TCP socket after deleting its source IP.
++// Retire those sockets on DHCP and PPP handovers, without restarting the
++// resolver, flushing answers or disturbing a different uplink.
++type directDoHConn struct{ net.Conn }
++
++var (
++	directDoH    sync.Map // *directDoHConn -> netip.Addr
++	observingIPs atomic.Bool
++)
++
++func (c *directDoHConn) Close() error {
++	if _, live := directDoH.LoadAndDelete(c); !live {
++		return net.ErrClosed
++	}
++	return c.Conn.Close()
++}
++
++func retireSource(ip netip.Addr) {
++	directDoH.Range(func(key, local any) bool {
++		if local == ip {
++			key.(*directDoHConn).Close()
++		}
++		return true
++	})
++}
++
++// Share a single route notification socket. If the kernel closes it,
++// the next dial subscribes again. DNS also works without netlink.
++func observeIPs() {
++	if !observingIPs.CompareAndSwap(false, true) {
++		return
++	}
++	updates := make(chan netlink.AddrUpdate, 16)
++	done := make(chan struct{})
++	if netlink.AddrSubscribe(updates, done) != nil {
++		observingIPs.Store(false)
++		return
++	}
++	go func() {
++		defer observingIPs.Store(false)
++		defer close(done)
++		for event := range updates {
++			if event.NewAddr {
++				continue
++			}
++			if ip, ok := netip.AddrFromSlice(event.LinkAddress.IP); ok {
++				retireSource(ip.Unmap())
++			}
++		}
++	}()
++}
++
++func trackDoH(c net.Conn) net.Conn {
++	local, ok := c.LocalAddr().(*net.TCPAddr)
++	if !ok || local.IP.IsLoopback() {
++		return c
++	}
++	observeIPs()
++	tracked := &directDoHConn{c}
++	directDoH.Store(tracked, local.AddrPort().Addr().Unmap().WithZone(""))
++	return tracked
++}
+--- a/pkg/upstream/utils_others.go
++++ b/pkg/upstream/utils_others.go
+@@ -21,8 +21,13 @@
+ 
+ package upstream
+ 
+-import "syscall"
++import (
++	"net"
++	"syscall"
++)
+ 
+ func getSocketControlFunc(_ socketOpts) func(string, string, syscall.RawConn) error {
+ 	return nil
+ }
++
++func trackDoH(c net.Conn) net.Conn { return c }

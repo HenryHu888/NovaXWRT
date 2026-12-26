@@ -18,7 +18,7 @@
  PKG_UPSTREAM_VERSION:=2.93
  PKG_VERSION:=$(subst test,~~test,$(subst rc,~rc,$(PKG_UPSTREAM_VERSION)))
 -PKG_RELEASE:=4
-+PKG_RELEASE:=6
++PKG_RELEASE:=7
  
  PKG_SOURCE:=$(PKG_NAME)-$(PKG_UPSTREAM_VERSION).tar.xz
  PKG_SOURCE_URL:=https://thekelleys.org.uk/dnsmasq/
@@ -42,24 +42,31 @@
  	xappend "--server=$1"
  }
  
-@@ -532,7 +543,15 @@
+@@ -532,7 +543,22 @@
  	config_get networkid "$cfg" networkid
  	[ -n "$networkid" ] || networkid="$net"
  
 -	network_get_device ifname "$net" || return 0
 +	network_get_device ifname "$net" || {
-+		# DHCP keeps the same L2 device before and after acquiring a
-+		# lease. Keep the WAN exclusion stable while l3_device is absent.
-+		if [ "$net" = wan ] && network_get_protocol proto "$net" &&
-+		   [ "$proto" = dhcp ] && network_get_physdev ifname "$net"; then
-+			append_bool "$cfg" ignore "--no-dhcp-interface=$ifname"
++		# Keep an ignored WAN excluded while netifd has no l3_device.
++		# Otherwise procd restarts dnsmasq just after connectivity returns.
++		if [ "$net" = wan ] && network_get_protocol proto "$net"; then
++			case "$proto" in
++				dhcp) network_get_physdev ifname "$net" || return 0 ;;
++				pppoe)
++					ifname="$(uci_get network "$net" pppname || :)"
++					ifname="${ifname:-pppoe-wan}"
++					;;
++				*) return 0 ;;
++			esac
++			[ -z "$ifname" ] || append_bool "$cfg" ignore "--no-dhcp-interface=$ifname"
 +		fi
 +		return 0
 +	}
  
  	[ "$cachelocal" = "0" ] && network_get_dnsserver dnsserver "$net" && {
  		DNS_SERVERS="$DNS_SERVERS $dnsserver"
-@@ -1250,15 +1269,18 @@
+@@ -1250,15 +1276,18 @@
  	mv -f "$HOSTFILE_TMP" "$HOSTFILE"
  
  	[ "$localuse" -gt 0 ] && {
@@ -87,7 +94,7 @@
  	}
  
  	config_list_foreach "$cfg" addnmount append_extramount
-@@ -1267,6 +1289,7 @@
+@@ -1267,6 +1296,7 @@
  	procd_set_param command $PROG -C $CONFIGFILE -k -x /var/run/dnsmasq/dnsmasq."${cfg}".pid
  	procd_set_param file $CONFIGFILE
  	[ -n "$user_dhcpscript" ] && procd_set_param env USER_DHCPSCRIPT="$user_dhcpscript"
@@ -95,7 +102,7 @@
  	procd_set_param respawn
  
  	local instance_ifc instance_netdev
-@@ -1307,7 +1330,7 @@
+@@ -1307,7 +1337,7 @@
  
  	[ "$noresolv" = 0 ] && [ "$resolvfile" != "/tmp/resolv.conf.d/resolv.conf.auto" ] && localuse=0
  	config_get_bool localuse "$cfg" localuse "$localuse"
