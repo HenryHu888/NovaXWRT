@@ -108,6 +108,7 @@ function forwarding(v) {
 
 function activate(data, port) {
 	if (!clean(data) || system('PASSWALL_RESTART=1 ' + app + 'stop') ||
+	    !clean(data) || system('/usr/sbin/v6dns-policy-apply sync') ||
 	    !clean(data) || system(app + 'start')) return false;
 	for (let i = 0; i < 5; i++) {
 		if (!clean(data)) return false;

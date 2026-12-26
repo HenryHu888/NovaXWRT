@@ -108,7 +108,7 @@ def transaction():
     stage = worker.replace('system(', 'fake_command(').replace('popen(', 'fake_chain(').replace('sleep(1000)', 'continue')
     stage = stage.replace('// Called by subscribe.lua', r"""
 import { writefile } from 'fs';
-let scenario = ARGV[1], starts = 0, queries = 0;
+let scenario = ARGV[1], starts = 0, queries = 0, receipts = 0;
 function fake_chain(cmd) {
     return {read: () => readfile('chain'), close: () => 0};
 }
@@ -118,6 +118,7 @@ function fake_command(cmd) {
         unlink(path);
         if (scenario == 'stop_error') return 1;
     } else if (index(cmd, 'app.sh start') >= 0) {
+        if (starts == 0) assert(receipts > 0, 'install DNS policy before starting proxy');
         if (++starts > 1) {
             if (scenario == 'acl_error') return 1;
             writefile(path, readfile('acl'));
@@ -128,9 +129,11 @@ function fake_command(cmd) {
         if (scenario == 'pending') writefile('delta/passwall', "passwall.new_manual=acl_rule\n");
         if (scenario == 'start_error') return 1;
     } else if (index(cmd, 'v6dns-policy-apply') >= 0) {
+        if (scenario == 'preflight' && starts == 0 && !receipts++) return 1;
         if (scenario == 'dns_error' && access(path)) return 1;
         if (scenario == 'stale' && access(path)) return 0;
-        writefile('v6dns-policy.state', access(path) && starts == 1 ? 'ok (passwall_socks=1) fresh' : 'ok (passwall_socks=0)');
+        // The real applier includes a fresh pid in each successful receipt.
+        writefile('v6dns-policy.state', (access(path) && starts == 1 ? 'ok (passwall_socks=1)' : 'ok (passwall_socks=0)') + ' ' + (++receipts));
     } else if (index(cmd, 'dig +short') >= 0 && access(path)) {
         if (scenario == 'late_socket' && queries++ == 0) return 9;
         if (scenario == 'closed') return 9;
@@ -159,7 +162,7 @@ function fake_command(cmd) {
     for scenario, phase in [
             ('ok', 'enabled'), ('busy', 'concurrent'), ('dirty', 'concurrent'), ('cli', 'concurrent'),
             ('edit', 'concurrent'), ('pending', 'concurrent'), ('late', 'concurrent'),
-            ('failed', 'start_failed'), ('dns_error', 'start_failed'), ('no_global', 'start_failed'),
+            ('preflight', 'start_failed'), ('failed', 'start_failed'), ('dns_error', 'start_failed'), ('no_global', 'start_failed'),
             ('late_socket', 'enabled'), ('closed', 'start_failed'), ('stale', 'start_failed'),
             ('servfail', 'start_failed'), ('second', 'start_failed'),
             ('start_error', 'start_failed'), ('stop_error', 'restore_failed'),
@@ -189,7 +192,7 @@ function fake_command(cmd) {
             assert (temp / 'runtime').read_text() == (temp / 'acl').read_text()
         if scenario == 'ok':
             assert (temp / 'passwall').stat().st_mode & 0o777 == 0o600
-    print('PASS 19 publication, activation, concurrent edit, DNS, ACL-only recovery and failure cases')
+    print('PASS 20 publication, activation, concurrent edit, DNS, ACL-only recovery and failure cases')
 
 
 def scans():

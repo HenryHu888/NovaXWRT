@@ -1,11 +1,11 @@
 #!/usr/bin/ucode
 'use strict';
 
-import { readfile, writefile, mkdir, stat } from 'fs';
+import { writefile, mkdir } from 'fs';
 import { cursor } from 'uci';
 
 let stage_dir = ARGV[0] || '/tmp/v6dns-policy.stage';
-let passwall_active = (ARGV[1] === '1');
+let proxy_required = (ARGV[1] === '1');
 let passwall_port = ARGV[2] || '1070';
 
 function yaml_str(s) {
@@ -42,11 +42,6 @@ function rule_expr(match_type, domain) {
 	return `domain:${domain}`;
 }
 
-function ensure_file(path) {
-	if (!stat(path))
-		writefile(path, '');
-}
-
 let cur = cursor();
 cur.load('v6dns_policy');
 
@@ -65,11 +60,18 @@ if (lazy_ttl < 60)
 mkdir(stage_dir, 0755);
 mkdir(`${stage_dir}/rules`, 0755);
 
-// Ensure geosite/geoip text files exist so mosdns never fails on missing files.
-mkdir('/var/mosdns', 0755);
-ensure_file('/var/mosdns/geosite_cn.txt');
-ensure_file('/var/mosdns/geosite_geolocation-!cn.txt');
-ensure_file('/var/mosdns/geoip_cn.txt');
+// Only literal node hostnames can bootstrap the proxy. No suffix match,
+// subscription URL, SNI or transparent fallback for ordinary clients.
+let endpoints = [];
+if (proxy_required) {
+	cur.load('passwall');
+	cur.foreach('passwall', 'nodes', function(node) {
+		let host = clean_domain(node.address);
+		if (host && !is_ipv4(host) && length(host) <= 253 &&
+		    match(host, /^[a-z0-9_-]+([.][a-z0-9_-]+)+$/))
+			push(endpoints, 'full:' + host);
+	});
+}
 
 let overrides = [];
 let forwards = [];
@@ -179,14 +181,8 @@ writefile(`${stage_dir}/rules/ipv6_allowed_domains.txt`,
 	length(allow_aaaa_rules) ? join('\n', uniq(allow_aaaa_rules)) + '\n' : '');
 writefile(`${stage_dir}/rules/force_ipv6_domains.txt`,
 	length(force_ipv6_rules) ? join('\n', uniq(force_ipv6_rules)) + '\n' : '');
-writefile(`${stage_dir}/rules/ntp_domains.txt`,
-	join('\n', [
-		'domain:ntp.aliyun.com',
-		'domain:ntp.tencent.com',
-		'domain:time.pool.aliyun.com',
-		'domain:cn.pool.ntp.org',
-		'domain:ntp.ntsc.ac.cn'
-	]) + '\n');
+writefile(stage_dir + '/rules/proxy_endpoints.txt',
+	length(endpoints) ? join('\n', uniq(endpoints)) + '\n' : '');
 
 for (let ov in overrides) {
 	writefile(`${stage_dir}/rules/ov_${ov.idx}.txt`, `${ov.expr}\n`);
@@ -213,11 +209,11 @@ push(y, '');
 push(y, 'plugins:');
 
 // Domain / IP sets
-push(y, '  - tag: ntp_domains');
+push(y, '  - tag: proxy_endpoints');
 push(y, '    type: domain_set');
 push(y, '    args:');
 push(y, '      files:');
-push(y, `        - ${yaml_str(rules_runtime_dir + '/ntp_domains.txt')}`);
+push(y, `        - ${yaml_str(rules_runtime_dir + '/proxy_endpoints.txt')}`);
 push(y, '');
 
 push(y, '  - tag: ipv6_allowed_domains');
@@ -232,27 +228,6 @@ push(y, '    type: domain_set');
 push(y, '    args:');
 push(y, '      files:');
 push(y, `        - ${yaml_str(rules_runtime_dir + '/force_ipv6_domains.txt')}`);
-push(y, '');
-
-push(y, '  - tag: geosite_cn');
-push(y, '    type: domain_set');
-push(y, '    args:');
-push(y, '      files:');
-push(y, '        - "/var/mosdns/geosite_cn.txt"');
-push(y, '');
-
-push(y, '  - tag: geosite_no_cn');
-push(y, '    type: domain_set');
-push(y, '    args:');
-push(y, '      files:');
-push(y, '        - "/var/mosdns/geosite_geolocation-!cn.txt"');
-push(y, '');
-
-push(y, '  - tag: geoip_cn');
-push(y, '    type: ip_set');
-push(y, '    args:');
-push(y, '      files:');
-push(y, '        - "/var/mosdns/geoip_cn.txt"');
 push(y, '');
 
 for (let ov in overrides) {
@@ -295,25 +270,6 @@ push(y, '      dump_file: "/tmp/mosdns_cache.dump"');
 push(y, '      dump_interval: 600');
 push(y, '');
 
-// Cold-boot safe domestic UDP (for NTP domains before clock sync)
-push(y, '  - tag: upstream_domestic_udp');
-push(y, '    type: forward');
-push(y, '    args:');
-push(y, '      concurrent: 2');
-push(y, '      upstreams:');
-// Prefer provider resolvers once available. Never forward back to loopback.
-let resolvers = [];
-for (let line in split(readfile('/tmp/resolv.conf.d/resolv.conf.auto') || '', '\n')) {
-	let m = match(line, /^nameserver\s+([0-9.]+)\s*$/);
-	if (m && is_ipv4(m[1]) && !match(m[1], /^(127\.|0\.)/) && index(resolvers, m[1]) < 0)
-		push(resolvers, m[1]);
-}
-if (!length(resolvers))
-	resolvers = [ '223.5.5.5', '119.29.29.29' ];
-for (let addr in slice(resolvers, 0, 3))
-	push(y, '        - addr: "udp://' + addr + ':53"');
-push(y, '');
-
 // Domestic encrypted DoH with explicit dial_addr IPs (zero bootstrap deadlock)
 push(y, '  - tag: upstream_domestic_doh');
 push(y, '    type: forward');
@@ -329,7 +285,7 @@ push(y, '          idle_timeout: 30');
 push(y, '');
 
 // Overseas encrypted DoH strictly via PassWall SOCKS5 when active
-if (passwall_active) {
+if (proxy_required) {
 	push(y, '  - tag: upstream_overseas_proxy');
 	push(y, '    type: forward');
 	push(y, '    args:');
@@ -344,17 +300,6 @@ if (passwall_active) {
 	push(y, '          idle_timeout: 30');
 	push(y, '');
 }
-
-// Reusable overseas query sequence (use the direct resolver until SOCKS is ready)
-push(y, '  - tag: query_overseas');
-push(y, '    type: sequence');
-push(y, '    args:');
-if (passwall_active) {
-	push(y, '      - exec: $upstream_overseas_proxy');
-} else {
-	push(y, '      - exec: $upstream_domestic_udp');
-}
-push(y, '');
 
 // Reusable nftset /128 writer for approved AAAA responses
 push(y, '  - tag: record_ipv6_allow_dyn');
@@ -392,9 +337,9 @@ for (let ov in overrides) {
 	}
 }
 
-// Step 2: Block HTTPS/SVCB (qtype 65) for non-whitelisted domains to prevent ipv6hint bypass
+// Step 2: Block SVCB and HTTPS (qtypes 64 and 65) for non-whitelisted domains to prevent ipv6hint bypass
 push(y, '      - matches:');
-push(y, '          - qtype 65');
+push(y, '          - qtype 64 65');
 push(y, '          - "!qname $ipv6_allowed_domains"');
 push(y, '        exec: reject 0');
 
@@ -410,25 +355,13 @@ push(y, '          - qtype 1');
 push(y, '          - qname $force_ipv6_domains');
 push(y, '        exec: reject 0');
 
-// Step 5: Cold-boot safe NTP direct resolution
-push(y, '      - matches: qname $ntp_domains');
-push(y, '        exec: $upstream_domestic_udp');
-push(y, '      - matches:');
-push(y, '          - qname $ntp_domains');
-push(y, '          - has_resp');
-push(y, '        exec: $record_ipv6_allow_dyn');
-push(y, '      - matches:');
-push(y, '          - qname $ntp_domains');
-push(y, '          - has_resp');
-push(y, '        exec: accept');
-
-// Step 6: Custom DNS forward rules (Tab 3)
+// Step 5: Explicit DNS forwarding rules precede the default route.
 for (let fw in forwards) {
-	let target_exec = passwall_active ? '$upstream_domestic_doh' : '$upstream_domestic_udp';
+	let target_exec = '$upstream_domestic_doh';
 	if (fw.target_type === 'custom')
 		target_exec = `$fwd_up_${fw.idx}`;
 	else if (fw.target_type === 'passwall_proxy')
-		target_exec = '$query_overseas';
+		target_exec = proxy_required ? '$upstream_overseas_proxy' : 'reject 2';
 
 	push(y, '      - matches:');
 	push(y, `          - qname $fwd_dom_${fw.idx}`);
@@ -443,56 +376,30 @@ for (let fw in forwards) {
 	push(y, '        exec: accept');
 }
 
-// Step 7: Optimistic cache + ALWAYS sync cached AAAA into @ipv6_allow_dyn (/128)
+// Step 6: Optimistic cache + ALWAYS sync cached AAAA into @ipv6_allow_dyn (/128)
 push(y, '      - exec: $lazy_cache');
 push(y, '      - matches: has_resp');
 push(y, '        exec: $record_ipv6_allow_dyn');
 push(y, '      - matches: has_resp');
 push(y, '        exec: accept');
 
-// Without a live proxy, all ordinary queries use the same direct resolver.
-// Keep the policy checks, local overrides and per-domain forwards above.
-if (!passwall_active) {
-	push(y, '      - exec: $upstream_domestic_udp');
-	push(y, '      - exec: $record_ipv6_allow_dyn');
+// A missing listener must fail closed even during restarts. Endpoint
+// bootstrap is limited to exact A/AAAA lookups and never falls through.
+if (proxy_required) {
+	push(y, '      - matches:');
+	push(y, '          - qname $proxy_endpoints');
+	push(y, '          - qtype 1 28');
+	push(y, '        exec: $upstream_domestic_doh');
+	push(y, '      - matches: has_resp');
+	push(y, '        exec: $record_ipv6_allow_dyn');
+	push(y, '      - matches: has_resp');
+	push(y, '        exec: accept');
+	push(y, '      - exec: $upstream_overseas_proxy');
 } else {
-push(y, '      - matches: qname $geosite_cn');
-push(y, '        exec: $upstream_domestic_doh');
-push(y, '      - matches:');
-push(y, '          - qname $geosite_cn');
-push(y, '          - has_resp');
-push(y, '        exec: $record_ipv6_allow_dyn');
-push(y, '      - matches:');
-push(y, '          - qname $geosite_cn');
-push(y, '          - has_resp');
-push(y, '        exec: accept');
-
-push(y, '      - matches: qname $geosite_no_cn');
-push(y, '        exec: $query_overseas');
-push(y, '      - matches:');
-push(y, '          - qname $geosite_no_cn');
-push(y, '          - has_resp');
-push(y, '        exec: $record_ipv6_allow_dyn');
-push(y, '      - matches:');
-push(y, '          - qname $geosite_no_cn');
-push(y, '          - has_resp');
-push(y, '        exec: accept');
-
-// Fallback for unclassified domains: domestic only if resp_ip is CN, else overseas
-push(y, '      - exec: $upstream_domestic_doh');
-push(y, '      - matches:');
-push(y, '          - has_resp');
-push(y, '          - resp_ip $geoip_cn');
-push(y, '        exec: $record_ipv6_allow_dyn');
-push(y, '      - matches:');
-push(y, '          - has_resp');
-push(y, '          - resp_ip $geoip_cn');
-push(y, '        exec: accept');
-push(y, '      - exec: $query_overseas');
+	push(y, '      - exec: $upstream_domestic_doh');
+}
 push(y, '      - exec: $record_ipv6_allow_dyn');
 push(y, '');
-
-}
 
 // Local UDP + TCP listeners on 127.0.0.1:5335
 push(y, '  - tag: udp_server');

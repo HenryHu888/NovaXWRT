@@ -140,13 +140,44 @@ assert(!get('firewall','uplink','fullcone') && get('firewall','uplink','masq') =
 assert(length(filter(launched, s => s != 'apply' && s != 'wifi')) == 0, 'no downloads');
 print('PASS native UCI offline, DHCP, PPPoE, static, bypass, WISP, split, MLO, IoT, import gate\n');
 """)
-    (temp / "dns").write_text("nameserver 127.0.0.1\nnameserver 192.0.2.53\n")
-    dns = dns.replace("/var/mosdns", str(temp / "geo")).replace("/tmp/resolv.conf.d/resolv.conf.auto", str(temp / "dns"))
+    (temp / "passwall").write_text("""config nodes 'pool'
+ option protocol '_urltest'
+config nodes 'host'
+ option address 'Edge.EXAMPLE.org.'
+config nodes 'ip'
+ option address '192.0.2.9'
+config nodes 'ip6'
+ option address '3fff::1'
+config subscribe_list
+ option url 'https://ignored.example.org/path'
+""")
+    with (temp / "v6dns_policy").open("a") as f:
+        f.write("""config forward
+ option domain 'explicit.example.org'
+ option target_type 'passwall_proxy'
+config whitelist_domain
+ option domain 'dual.example.org'
+ option enabled '1'
+config whitelist_domain
+ option domain 'disabled.example.org'
+ option enabled '0'
+""")
     for active in (False, True):
         stage = temp / ("proxy" if active else "direct")
         run(dns, str(stage), str(int(active)), "1070")
         yaml = (stage / "mosdns-v6dns.yaml").read_text()
-        assert "reject 2" not in yaml and "udp://192.0.2.53:53" in yaml and "udp://127." not in yaml
+        assert 'udp://' not in yaml and 'geosite_' not in yaml and 'insecure' not in yaml
         assert ("socks5:" in yaml) == active
-        assert "ipv6_allow_dyn" in yaml and "qtype 28" in yaml
-    print("PASS direct and SOCKS DNS, IPv6 policy")
+        assert ("exec: reject 2" in yaml) != active
+        assert (stage/'rules/ipv6_allowed_domains.txt').read_text() == 'domain:dual.example.org\n'
+        assert (stage/'rules/proxy_endpoints.txt').read_text() == ('full:edge.example.org\n' if active else '')
+        policy = yaml.split('tag: main_sequence')[1]
+        assert policy.index('qtype 28') < policy.index('exec: $lazy_cache')
+        miss = policy.split('exec: $lazy_cache')[1]
+        assert 'ipv6_allow_dyn' in yaml and 'qtype 64 65' in policy
+        assert miss.count('exec: $upstream_domestic_doh') == 1
+        if active:
+            assert 'socks5: "127.0.0.1:1070"' in yaml
+            assert miss.index('qname $proxy_endpoints') < miss.index('exec: $upstream_domestic_doh')
+            assert 'exec: $upstream_overseas_proxy' in miss
+    print("PASS encrypted direct DNS, strict proxy, endpoint scope, explicit forwarding, IPv6 policy")

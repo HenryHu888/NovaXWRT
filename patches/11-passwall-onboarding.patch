@@ -155,26 +155,29 @@
 @@ -2,4 +2,9 @@
  
  START=99
-+# Only rebuild the DNS chain when its actual SOCKS availability changes.
++# Install proxy-only routing before enabling forwarding, then refresh readiness.
 +sync_novax_dns() {
 +	[ -x /usr/sbin/v6dns-policy-apply ] || return 0
-+	/usr/sbin/v6dns-policy-apply sync >/dev/null 2>&1 || true
++	/usr/sbin/v6dns-policy-apply sync 9>&- >/dev/null 2>&1
 +}
  STOP=15
  
-@@ -45,4 +50,5 @@
+@@ -45,4 +50,6 @@
++	sync_novax_dns || { unset_lock; return 1; }
  	"$APP_FILE" start "$2" 9>&-
  	unset_lock
 +	sync_novax_dns
  }
  
-@@ -51,4 +57,5 @@
+@@ -51,4 +58,5 @@
  	"$APP_FILE" stop "$2" 9>&-
  	unset_lock
 +	sync_novax_dns
  }
  
-@@ -78,4 +85,5 @@
+@@ -77,5 +85,7 @@
++	sync_novax_dns || { unset_lock; return 1; }
+ 	PASSWALL_RESTART=1 "$APP_FILE" stop "$action" 9>&-
  	"$APP_FILE" start "$action" 9>&-
  	unset_lock
 +	sync_novax_dns

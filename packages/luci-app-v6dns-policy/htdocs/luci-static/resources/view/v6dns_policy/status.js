@@ -30,7 +30,7 @@ return view.extend({
 		function draw(st) {
 			status.replaceChildren(nx.facts([
 				['MosDNS', st.mosdns_running && st.mosdns_listening ? t('运行中', 'Active') + ' · ' + st.mosdns_port : t('未就绪', 'Not ready')],
-				['PassWall', st.passwall_socks_active ? 'SOCKS5 · ' + st.passwall_socks_port : t('直连', 'Direct')],
+				['PassWall', st.passwall_socks_active ? 'SOCKS5 · ' + st.passwall_socks_port : (st.passwall_required ? t('等待代理，暂停外部解析', 'Waiting for proxy') : t('直连 DoH', 'Direct DoH'))],
 				[t('上次应用', 'Last apply'), st.last_apply || '—']
 			]));
 			function list(name, values) {

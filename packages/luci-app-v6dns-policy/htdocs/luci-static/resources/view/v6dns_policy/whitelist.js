@@ -5,7 +5,9 @@
 
 return view.extend({
 	render: function() {
-		const m = new form.Map('v6dns_policy', _('IPv6 Access & Resolution Whitelist'));
+		const m = new form.Map('v6dns_policy', _('IPv6 Access & Resolution Whitelist'),
+			nx.t('启用域名并保存应用后允许查询 AAAA。强制 IPv6 会额外屏蔽 A 记录。',
+				'Enable a domain and Save & Apply to allow AAAA. Force IPv6 also suppresses A records.'));
 
 		const s1 = m.section(form.GridSection, 'whitelist_domain', _('Table A — Whitelisted IPv6 Domains'));
 		s1.addremove = true;

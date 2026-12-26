@@ -16,6 +16,8 @@ uci -q batch <<-EOF
 	set passwall.@global[0].node_socks_bind_local='1'
 	set passwall.@global[0].dns_redirect='0'
 	set passwall.@global[0].localhost_proxy='0'
+	set passwall.@global[0].direct_dns_mode='udp'
+	set passwall.@global[0].direct_dns='127.0.0.1:5335'
 	set passwall.@global[0].remote_dns='127.0.0.1:5335'
 	set passwall.@global[0].filter_proxy_ipv6='0'
 	set passwall.@global[0].proxy_mode_preset='chn_whitelist'

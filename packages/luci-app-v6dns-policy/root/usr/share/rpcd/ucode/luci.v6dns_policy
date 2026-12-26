@@ -113,6 +113,7 @@ const methods = {
 				mosdns_port: mosdns_port,
 				mosdns_listening: mosdns_listening,
 				passwall_socks_port: pw_port,
+				passwall_required: cur.get('passwall', '@global[0]', 'enabled') === '1',
 				passwall_socks_active: passwall_socks_active,
 				static_set: static_set,
 				dyn_set: dyn_set,
