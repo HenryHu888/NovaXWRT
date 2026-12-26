@@ -43,6 +43,10 @@ import { inspect, stage, section } from 'novax.policy';
 let c = cursor('etc/config', 'delta', 'override');
 let m = '02:00:00:00:10:10', key = section(m);
 function read() { return inspect(c, true, {}); }
+assert(c.get('passwall', 'novax_auto', 'protocol') == '_urltest', 'managed URLTest');
+assert(c.get('passwall', 'novax_auto', 'urltest_tolerance') == '15', 'selection tolerance');
+assert(c.get('passwall', 'novax_auto', 'urltest_interrupt_exist_connections') == '0', 'retain established flows');
+assert(c.get('passwall', 'novax_auto', 'novax_fastpath') == '1', 'managed group');
 if (ARGV[0] == 'seed') {
     c.set('passwall', 'original', 'nodes');
     c.set('passwall', 'original', 'address', '192.0.2.2');

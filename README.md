@@ -24,6 +24,16 @@
 
 图中数据均为离线模拟值。CPU 使用率按相邻采样计算，频率、平均负载和硬件绑定数分列显示。终端页根据邻居表、租约和无线关联汇总设备，保留地址与链路来源。逐台分流适用于身份已确认的主 LAN 设备的 IPv4 新连接。IPv6 名单和系统 DNS 保持独立。
 
+## 代理与解析
+
+此源码树固定 PassWall 26.12.26 和 sing-box 1.14.11，沿用 ImmortalWrt 25.12 的工具链与联发科 Wi-Fi 7 SDK。构建脚本会在索引 feeds 前装入两份上游软件包。版本与仓库见 [sources.lock](scripts/sources.lock)。
+
+首次设置无需订阅。导入订阅后，默认自动组定期测量节点的 HTTPS 响应时间，切换容差 15 毫秒，已建立的连接保持原路径。自动组无需根据应用数据再次分流。手动分流规则仍保留协议识别。需要恢复默认组的协议识别时，可把 `passwall.novax_auto.novax_fastpath` 设为 `0` 后应用。
+
+受管 DNS 默认使用加密上游。开启代理后，常规查询经本机 SOCKS 到加密上游。上游不可用时没有明文回退。节点域名的精确引导和用户指定的转发例外仍按各自路径处理。浏览器内置的独立加密 DNS 和终端 VPN 需要分别管理。向导导入订阅时请保持本地 DNS 管理开启。
+
+[隔离测试](tests/bench-flow.py) 复用测试专用的 [模拟服务](tests/isolated-isp.go)。对照时必须给两份原盘使用同一个测试程序和模拟服务。结果为虚拟机内的端到端耗时，不能用于推算路由器的实际带宽。
+
 ## 构建
 
 以 [ImmortalWrt MT798x rebase](https://github.com/chasey-dev/immortalwrt-mt798x-rebase) 为基础，版本见 [sources.lock](scripts/sources.lock)。[远端构建脚本](scripts/build-remote.sh) 使用 Git HEAD 归档。请在 Git 仓库中执行，并为专用构建机配置已校验主机密钥的 SSH 别名。远端需要 Podman 和预先准备的 `localhost/openwrt-builder:ubuntu2404` 构建镜像，以及对应的工具链依赖。

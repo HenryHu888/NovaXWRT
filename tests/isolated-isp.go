@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -84,7 +85,11 @@ func doh(w http.ResponseWriter, r *http.Request) {
 		}
 		d = append(d, 0xc0, 0x0c, 0, 1, 0, 1)
 		d = binary.BigEndian.AppendUint32(d, ttl)
-		d = append(d, 0, 4, 11, 0, 0, last)
+		if strings.HasSuffix(host, "-flow.audit.example.org") {
+			d = append(d, 0, 4, 11, 0, 9, 9)
+		} else {
+			d = append(d, 0, 4, 11, 0, 0, last)
+		}
 	case 28:
 		// 3fff::/20 is reserved for examples. The locked dnsmasq
 		// intentionally rejects the older 2001:db8::/32 at its rebind gate.
@@ -149,7 +154,116 @@ func bench(gw, mode string) {
 	}
 }
 
+// In the isolated client namespace, measure the complete path including
+// routing, NAT, origin TLS validation, and an actual response body.
+func flow(gw, mode string) {
+	ip := net.ParseIP(gw)
+	if ip == nil || !ip.IsPrivate() || (mode != "direct" && mode != "proxy") {
+		log.Fatal("invalid lab client")
+	}
+	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 4 * time.Second}).DialContext(ctx, network, net.JoinHostPort(gw, "53"))
+	}}
+	d := &net.Dialer{Resolver: r, Timeout: 5 * time.Second}
+	tr := &http.Transport{DisableCompression: true, DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return d.DialContext(ctx, "tcp4", addr)
+	}}
+	client := &http.Client{Timeout: 15 * time.Second, Transport: tr}
+	defer tr.CloseIdleConnections()
+	for _, kind := range []string{"greeting", "https", "reuse", "download", "upload"} {
+		var samples []int64
+		count := 20
+		if kind == "download" || kind == "upload" {
+			count = 8
+		}
+		for i := 0; i <= count; i++ {
+			// "https" always has a new name, TCP and TLS connection.
+			url := "https://" + mode + "-flow.audit.example.org/"
+			if kind == "https" {
+				url = fmt.Sprintf("https://%s-%d-flow.audit.example.org/", mode, i)
+			}
+			start := time.Now()
+			switch kind {
+			case "greeting":
+				c, err := d.Dial("tcp4", "11.0.9.9:32161")
+				if err != nil {
+					log.Fatal(err)
+				}
+				c.SetDeadline(time.Now().Add(4 * time.Second))
+				var b [3]byte
+				if _, err := io.ReadFull(c, b[:]); err != nil || string(b[:]) != "OK\n" {
+					log.Fatal("missing greeting")
+				}
+				c.Close()
+			default:
+				var res *http.Response
+				var err error
+				if kind == "upload" {
+					res, err = client.Post(url+"flow", "application/octet-stream", bytes.NewReader(flowBlock))
+				} else if kind == "download" {
+					res, err = client.Get(url + "flow")
+				} else {
+					res, err = client.Get(url + "generate_204")
+				}
+				if err != nil {
+					log.Fatal(err)
+				}
+				n, err := io.Copy(io.Discard, res.Body)
+				res.Body.Close()
+				if err != nil || (kind == "download" && (n != int64(len(flowBlock)) || res.StatusCode != 200)) ||
+					(kind != "download" && res.StatusCode != 204) {
+					log.Fatal("bad transfer")
+				}
+			}
+			if i > 0 {
+				samples = append(samples, time.Since(start).Microseconds())
+			}
+		}
+		sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+		fmt.Printf("flow-%s-%s-n%d-us-p50-%d-p95-%d\n", mode, kind, count, samples[(count-1)/2], samples[(count*95+99)/100-1])
+	}
+}
+
+var flowBlock = make([]byte, 256*1024)
+
+func origin() {
+	l, err := net.Listen("tcp4", "11.0.9.9:32161")
+	if err != nil {
+		log.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			c.SetWriteDeadline(time.Now().Add(3 * time.Second))
+			io.WriteString(c, "OK\n")
+			c.Close()
+		}
+	}()
+	http.HandleFunc("/flow", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			n, err := io.Copy(io.Discard, io.LimitReader(r.Body, int64(len(flowBlock)+1)))
+			if err != nil || n != int64(len(flowBlock)) {
+				http.Error(w, "bad size", 400)
+				return
+			}
+			w.WriteHeader(204)
+			return
+		}
+		w.Write(flowBlock)
+	})
+}
+
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "flow" {
+		flow(os.Args[2], os.Args[3])
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "flow-origin" {
+		origin()
+	}
 	if len(os.Args) == 4 && os.Args[1] == "bench" {
 		bench(os.Args[2], os.Args[3])
 		return
