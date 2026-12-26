@@ -49,9 +49,7 @@ cd "$work/src"
 cp "$project/configs/$target.config" .config
 printf '%s\n' "$rev" > files/etc/xwrt_version
 make defconfig
-grep -Fxq 'CONFIG_VERSION_DIST="XWRT"' .config
-grep -Fxq "$(grep '^CONFIG_TARGET_OPTIMIZATION=' "$project/configs/$target.config")" .config
-if grep -Eq '^CONFIG_PACKAGE_.*fullcone.*=y' .config; then exit 1; fi
+"$project/scripts/check-config.sh" "$project/configs/$target.config" .config
 make "${flags[@]}" -j"$jobs" download
 make "${flags[@]}" buildinfo
 make "${flags[@]}" -j"$jobs"

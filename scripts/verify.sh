@@ -15,11 +15,15 @@ targets=(bin/targets/*/*)
 cp .config "$out/build.config"
 printf '%s\n' "$rev" > "$out/revision"
 cp "${targets[0]}"/{config,feeds,version}.buildinfo "$out/"
+awk -v vantage="$(cat "$project/upstream/vantage.rev")" '
+	$1 ~ /^(base|mosdns|passwall|passwall-packages)$/ { next }
+	{ print "src-git", $1, $2 "^" ($1=="vantage" ? vantage : $3) }
+' "$project/scripts/sources.lock" | diff -u - "$out/feeds.buildinfo"
 roots=("$PWD"/build_dir/target-*/root-*)
 [[ ${#roots[@]} == 1 && -d "${roots[0]}" ]]
 root=${roots[0]}
 cmp "$out/revision" "$root/etc/xwrt_version"
-grep -Fxq "$(grep '^CONFIG_TARGET_OPTIMIZATION=' "$project/configs/$target.config")" "$out/build.config"
+"$project/scripts/check-config.sh" "$project/configs/$target.config" "$out/build.config"
 grep -Fxq 'HOME_URL="https://github.com/HenryHu888/XWRT"' "$root/etc/os-release"
 repo=$(sed -n 's/^CONFIG_VERSION_REPO="\(.*\)"$/\1/p' "$project/configs/$target.config")
 arch=$(sed -n 's/^OPENWRT_ARCH="\(.*\)"$/\1/p' "$root/etc/os-release")
@@ -31,16 +35,25 @@ board=$(sed -n 's/^OPENWRT_BOARD="\(.*\)"$/\1/p' "$root/etc/os-release")
 		printf '%s/packages/%s/%s/packages.adb\n' "$repo" "$arch" "$feed"
 	done
 } | diff -u - "$root/etc/apk/repositories.d/distfeeds.list"
-test -x "$root/usr/share/passwall/xwrt-ifup"
-cmp files/usr/share/passwall/xwrt-ifup "$root/usr/share/passwall/xwrt-ifup"
+shopt -s globstar
+for dir in "$project"/files-{common,"$target"} "$project"/packages/*/root; do
+	if [[ "$target" == x86_64 && "$dir" == */luci-app-novax-fanctrl/root ]]; then continue; fi
+	for file in "$dir"/**/*; do
+		[[ -f "$file" ]] || continue
+		dest="$root/${file#"$dir/"}"
+		cmp "$file" "$dest"
+		[[ ! -x "$file" || -x "$dest" ]]
+	done
+done
+cmp package/base-files/files/etc/init.d/boot "$root/etc/init.d/boot"
 cmp package/network/services/dnsmasq/files/dnsmasq.init "$root/etc/init.d/dnsmasq"
-cmp package/luci-app-v6dns-policy/root/usr/sbin/v6dns-policy-apply "$root/usr/sbin/v6dns-policy-apply"
+for file in package/luci-app-mosdns/root/etc/{init.d/mosdns,hotplug.d/iface/99-mosdns} \
+	feeds/luci/applications/luci-app-passwall/root/etc/{init.d/passwall,hotplug.d/iface/98-passwall} \
+	feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/{app.sh,utils.sh,nftables.sh,helper_{chinadns_add,dnsmasq}.lua}; do
+	cmp "$file" "$root/${file#*/root/}"
+done
 for asset in "$project"/luci/brand/*; do
 	cmp "$asset" "$root/www/luci-static/vantage/${asset##*/}"
-done
-for file in "$project"/packages/*/root/usr/share/{rpcd/ucode/luci.*,ucode/novax/*.uc,v6dns-policy/gen-config.uc,onboarding/import.uc,novax-devices/apply.uc}; do
-	if [[ "$target" == x86_64 && "$file" == */luci-app-novax-fanctrl/* ]]; then continue; fi
-	cmp "$file" "$root/${file##*/root/}"
 done
 grep -q '^DISTRIB_ID=.XWRT.' "$root/etc/openwrt_release"
 cmp "$out/config.buildinfo" <(sed '1,/^$/d' "$root/etc/build.config")
@@ -48,7 +61,6 @@ cmp "$out/feeds.buildinfo" "$root/etc/build.feeds"
 cmp "$out/version.buildinfo" "$root/etc/build.version"
 test -x "$root/usr/bin/geoview"
 test ! -e "$root/usr/bin/xray"
-cmp files/usr/lib/lua/luci/passwall/maintenance.lua "$root/usr/lib/lua/luci/passwall/maintenance.lua"
 for dat in geoip geosite; do
 	hash=$(awk -v key="Download/$dat" '
 		$1 == "define" { selected = ($2 == key) }
@@ -61,6 +73,10 @@ for list in chnlist chnroute chnroute6 gfwlist; do
 	test -s "$root/usr/share/passwall/rules/$list"
 	cmp ../ext/passwall/luci-app-passwall/root/usr/share/passwall/rules/"$list" "$root/usr/share/passwall/rules/$list"
 done
+for list in chnlist gfwlist; do
+	file="$root/usr/share/passwall/rules/$list"
+	sha256sum "$file" | cut -d' ' -f1 | cmp - "$file.sha256"
+done
 src=$PWD
 cd "${targets[0]}"
 shopt -s nullglob
@@ -68,7 +84,8 @@ require_one() { [[ $# == 1 && -s "$1" ]]; }
 require_one *.manifest
 cp *.manifest "$out/"
 for pkg in luci-app-novax-devices luci-app-vantage luci-theme-vantage luci-app-onboarding \
-	luci-app-v6dns-policy luci-app-passwall ip-bridge mosdns sing-box geoview v2ray-geoip v2ray-geosite firewall4; do
+	luci-app-v6dns-policy luci-app-passwall ip-bridge dnsmasq-full chinadns-ng mosdns ca-bundle sing-box \
+	geoview v2ray-geoip v2ray-geosite firewall4; do
 	grep -q "^$pkg - " *.manifest
 done
 if [[ "$target" == x86_64 ]]; then
@@ -83,7 +100,6 @@ if [[ "$target" == x86_64 ]]; then
 	cp *-efi.img.gz *-efi.qcow2 "$out/"
 else
 	test -x "$root/usr/sbin/fanctrl-daemon"
-	cmp "$project/packages/luci-app-novax-fanctrl/root/usr/sbin/fanctrl-daemon" "$root/usr/sbin/fanctrl-daemon"
 	require_one *gl-mt3600be-initramfs-kernel.bin
 	require_one *gl-mt3600be-squashfs-sysupgrade.bin
 	grep -q '^kmod-mt_wifi7 - ' *.manifest
