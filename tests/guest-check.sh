@@ -199,7 +199,12 @@ ttlopt=
 if [ "$(cat /tmp/scenario)" = hot ]; then
 	ttlopt='--local-ttl=300 --address=/connect.rom.miui.com/cp.cloudflare.com/11.0.0.2'
 fi
-ip netns exec isp dnsmasq -k -C /dev/null --interface=eth3 --no-resolv \
+isp_config=/dev/null
+if [ "$profile" = wan-pppoe ]; then
+	isp_config=/tmp/peer-dhcp6.conf
+	printf '%s\n' 'interface=ppp*' 'dhcp-range=::210,::240,constructor:ppp*,64,1h' >"$isp_config"
+fi
+ip netns exec isp dnsmasq -k -C "$isp_config" --interface=eth3 --no-resolv \
 	$ttlopt \
 	--dhcp-range=198.51.100.10,198.51.100.50,255.255.255.0,1h --dhcp-option=6,198.51.100.1 \
 	--address=/#/11.0.0.1 --address=/#/3fff:0:1::1 --enable-ra --dhcp-range=::100,::200,constructor:eth3,64,1h \
@@ -248,23 +253,26 @@ isp_ready() {
 		! busybox pgrep -f '[v]6dns-policy-apply (sync|apply)' >/dev/null &&
 		agent dns
 }
-# The WAN trigger can start between two observations. Require two
-# successful observations within the same bounded wait.
 if [ "$profile" = wan-resume ]; then
 	. /tmp/profile.sh
 	exit 0
 fi
-stable=0
-for i in $(seq 1 90); do
-	if isp_ready; then
-		stable=$((stable+1))
-		[ "$stable" -lt 2 ] || break
-	else
-		stable=0
-	fi
-	sleep 1
-done
-test "$stable" = 2
+# A WAN trigger can start between two observations.
+wait_stable() {
+	local tries=90 stable=0
+	while [ "$tries" -gt 0 ]; do
+		if "$@"; then
+			[ "$stable" = 0 ] || return 0
+			stable=1
+		else
+			stable=0
+		fi
+		tries=$((tries-1))
+		sleep 1
+	done
+	return 1
+}
+wait_stable isp_ready
 passed isp
 if [ "$1" = reboot ]; then
 	# Observe the actual hotplug worker without taking its lock.
@@ -346,6 +354,11 @@ for addr in 198.51.100.1 3fff:0:1::1 8.8.8.8; do
 done
 no_plaintext
 passed dns-redirect
+
+if [ "$profile" = wan-pppoe ]; then
+	. /tmp/profile.sh
+	exit 0
+fi
 
 if [ "$1" = first ]; then
 	step direct-encrypted

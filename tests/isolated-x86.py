@@ -31,11 +31,15 @@ profiles = {
     "devices": "novax-devices-guest.sh",
     "wan-proxy": "wan-proxy-guest.sh",
     "wan-resume": "wan-resume-guest.sh",
+    "wan-pppoe": "wan-pppoe-guest.sh",
     "bench-lan": "bench-lan-guest.sh",
     "bench-flow": "bench-flow-guest.sh",
 }
 parser.add_argument("--profile", choices=profiles, default="base")
+parser.add_argument("--pppoe-server", type=Path, help="OpenWrt x86_64 rp-pppoe-server binary for the ISP namespace")
 args = parser.parse_args()
+if (args.profile == "wan-pppoe") != bool(args.pppoe_server):
+    parser.error("Use --profile wan-pppoe and --pppoe-server together")
 one_boot = args.profile not in ("base", "devices")
 if one_boot and args.scenario != "fresh":
     parser.error("WAN and benchmark profiles require --scenario fresh")
@@ -74,11 +78,16 @@ def check_guest(proc, stages):
                     raise RuntimeError("guest console closed")
                 # Only classify known boot events, never export the raw console.
                 for needle, event in [(b"Restarting system", "kernel-restart"),
+                                      (b"BdsDxe", "firmware-boot-select"),
+                                      (b"UEFI Interactive Shell", "firmware-shell"),
+                                      (b"GRUB", "grub"),
+                                      (b"EFI v", "efi-version"),
+                                      (b"Kernel command line:", "linux-cmdline"),
                                       (b"Power down", "powerdown"),
                                       (b"Linux version", "kernel"),
                                       (b"procd: - init -", "init"),
                                       (b"Kernel panic", "kernel-panic")]:
-                    if needle in data:
+                    if needle in buf[1 - len(needle):] + data:
                         print(f"EVENT {stage}/{event}", flush=True)
                         if last.startswith("boot-"):
                             last = "boot-" + event
@@ -122,6 +131,9 @@ with tempfile.TemporaryDirectory(prefix="xwrt-qemu-", dir=".") as scratch:
     shutil.copyfile(tests / "guest-check.sh", data / "guest-check.sh")
     if profiles[args.profile]:
         shutil.copyfile(tests / profiles[args.profile], data / "profile.sh")
+    if args.pppoe_server:
+        shutil.copyfile(args.pppoe_server, data / "pppoe-server")
+        (data / "pppoe-server").chmod(0o700)
     (data / "profile").write_text(args.profile)
     shutil.copy(args.fixture, data / "mock-isp")
     (data / "novax-lab").write_text(secrets.token_hex(18))
@@ -173,4 +185,4 @@ exit 0
                     except subprocess.TimeoutExpired:
                         vm.kill()
                         vm.wait()
-        verify_wan(capture)
+        verify_wan(capture, pppoe=args.profile == "wan-pppoe")

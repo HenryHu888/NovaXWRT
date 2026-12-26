@@ -12,6 +12,7 @@ tests/run.sh sdk MT_SRC X86_SRC
 tests/run.sh feeds MT_SRC X86_SRC
 tests/run.sh mt MT_OUTPUT
 tests/run.sh x86 X86_OUTPUT OVMF [kvm|tcg]
+tests/run.sh pppoe X86_OUTPUT OVMF X86_PPPOE_SERVER [kvm|tcg]
 tests/run.sh ui NEW_DIRECTORY [MT_WWW]
 EOF
 }
@@ -20,6 +21,7 @@ trap 'rm -rf -- "$work"' EXIT
 case "${1:-help}" in
 	source)
 		python3 "$here/check-source.py"
+		python3 "$here/check-wan.py"
 		;;
 	native)
 		src=$(realpath "${2:?patched ImmortalWrt tree}")
@@ -100,7 +102,7 @@ case "${1:-help}" in
 		ucode -L "${UCODE_LIB:-$NATIVE/lib/ucode}/*.so" -L "$work/*.so" -L "$work/*.uc" "$here/check-mtwifi.uc"
 		MTWIFI_SHARE="$share" python3 "$here/check-novax-devices.py"
 		;;
-	mt|x86)
+	mt|x86|pppoe)
 		out=$(realpath "${2:?verified output directory}")
 		(cd "$out" && sha256sum -c SHA256SUMS)
 		rev=$(cat "$out/revision")
@@ -136,7 +138,13 @@ case "${1:-help}" in
 			img=("$out"/*-efi.qcow2)
 			[[ ${#img[@]} == 1 && -f "${img[0]}" ]]
 			GOARCH=amd64 go build -trimpath -o "$work/isp" "$here/isolated-isp.go"
-			opts=("${img[0]}" "$work/isp" "$rev" --ovmf "${3:?OVMF directory}" --accel "${4:-tcg}")
+			opts=("${img[0]}" "$work/isp" "$rev" --ovmf "${3:?OVMF directory}")
+			if [[ $1 == pppoe ]]; then
+				python3 "$here/isolated-x86.py" "${opts[@]}" --profile wan-pppoe --scenario fresh \
+					--pppoe-server "${4:?OpenWrt x86_64 pppoe-server}" --accel "${5:-tcg}"
+				exit 0
+			fi
+			opts+=(--accel "${4:-tcg}")
 			for scenario in full fresh hot; do
 				python3 "$here/isolated-x86.py" "${opts[@]}" --scenario "$scenario"
 			done

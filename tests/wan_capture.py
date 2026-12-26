@@ -5,6 +5,16 @@ from struct import unpack_from
 
 def transport(frame):
     protocol = unpack_from('!H', frame, 12)[0]
+    if protocol == 0x8864:
+        if len(frame) < 21 or frame[14:16] != b'\x11\x00':
+            raise ValueError('Invalid PPPoE session header')
+        # The PPP protocol field can be compressed to one octet.
+        size = 1 if frame[20] & 1 else 2
+        if len(frame) < 20 + size:
+            raise ValueError('Incomplete PPP protocol field')
+        ppp = int.from_bytes(frame[20:20 + size], 'big')
+        protocol = {0x21: 0x0800, 0x57: 0x86dd}.get(ppp)
+        frame = frame[:14] + frame[20 + size:]
     if protocol == 0x0800:
         if unpack_from('!H', frame, 20)[0] & 0x1fff:
             return
@@ -27,7 +37,7 @@ def transport(frame):
         return version, dest, unpack_from('!H', frame, offset + 2)[0]
 
 
-def verify_wan(path):
+def verify_wan(path, *, pppoe=False):
     counts = Counter()
     with path.open('rb') as stream:
         header = stream.read(24)
@@ -49,6 +59,9 @@ def verify_wan(path):
                 continue
             version, dest, port = fields
             counts[version] += 1
+            session = frame[12:14] == b'\x88\x64'
+            if session:
+                counts['ppp', version] += 1
             if port in (53, 853):
                 counts['dns'] += 1
             if port == 443:
@@ -56,8 +69,15 @@ def verify_wan(path):
                     counts['bypass'] += 1
                 elif dest in (bytes([223, 5, 5, 5]), bytes([1, 12, 12, 12])):
                     counts['doh'] += 1
+                    if session:
+                        counts['ppp', 'doh'] += 1
     result = (f"wan IPv4={counts[4]} IPv6={counts[6]} direct-DoH={counts['doh']} "
               f"port-53-or-853={counts['dns']} proxy-bypass={counts['bypass']}")
     if not counts[4] or not counts[6] or not counts['doh'] or counts['dns'] or counts['bypass']:
         raise RuntimeError(result)
+    if pppoe:
+        v4, v6, doh = (counts['ppp', field] for field in (4, 6, 'doh'))
+        if not v4 or not v6 or not doh:
+            raise RuntimeError("Incomplete PPPoE traffic")
+        print(f'PASS pppoe IPv4={v4} IPv6={v6} direct-DoH={doh}', flush=True)
     print('PASS', result, flush=True)
