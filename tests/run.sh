@@ -46,6 +46,7 @@ case "${1:-help}" in
 		for test in "$here"/mosdns/*_test.go; do
 			case "$(sed -n 's/^package //p' "$test")" in
 				cache) dest=plugin/executable/cache ;;
+				concurrent_map) dest=pkg/concurrent_map ;;
 				fastforward) dest=plugin/executable/forward ;;
 				upstream) dest=pkg/upstream ;;
 				doh) dest=pkg/upstream/doh ;;
@@ -55,7 +56,7 @@ case "${1:-help}" in
 		done
 		export GOWORK=off CGO_ENABLED=1
 		go test -mod=readonly -race -count=8 -run '^Test(Nova|XWRT)' \
-			./pkg/upstream ./pkg/upstream/doh ./plugin/executable/cache ./plugin/executable/forward
+			./pkg/concurrent_map ./pkg/upstream ./pkg/upstream/doh ./plugin/executable/cache ./plugin/executable/forward
 		go test -mod=readonly -run '^$' -bench XWRT -benchmem ./plugin/executable/cache
 		;;
 	feeds)

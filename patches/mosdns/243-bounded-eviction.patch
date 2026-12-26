@@ -1,0 +1,226 @@
+--- a/pkg/concurrent_map/map.go
++++ b/pkg/concurrent_map/map.go
+@@ -21,6 +21,7 @@
+ 
+ import (
+ 	"sync"
++	"sync/atomic"
+ )
+ 
+ const (
+@@ -35,32 +36,35 @@
+ type TestAndSetFunc[K comparable, V any] func(key K, v V, ok bool) (newV V, setV, deleteV bool)
+ 
+ type Map[K Hashable, V any] struct {
+-	shards [MapShardSize]shard[K, V]
++	shards []shard[K, V]
+ }
+ 
+ func NewMap[K Hashable, V any]() *Map[K, V] {
+-	m := new(Map[K, V])
+-	for i := range m.shards {
+-		m.shards[i] = newShard[K, V](0)
+-	}
+-	return m
++	return NewMapCache[K, V](0)
+ }
+ 
+-// NewMapCache returns a cache with a maximum size.
+-// Note that, because this it has multiple (MapShardSize) shards,
+-// the actual maximum size is MapShardSize*(size / MapShardSize).
+-// If size <=0, it's equal to NewMap().
++// NewMapCache splits a positive capacity across at most 64 shards.
++// A non-positive capacity creates an unbounded map.
+ func NewMapCache[K Hashable, V any](size int) *Map[K, V] {
+-	sizePreShard := size / MapShardSize
+-	m := new(Map[K, V])
++	size = max(size, 0)
++	n := MapShardSize
++	if size > 0 {
++		n = min(size, n)
++	}
++	m := &Map[K, V]{shards: make([]shard[K, V], n)}
+ 	for i := range m.shards {
+-		m.shards[i] = newShard[K, V](sizePreShard)
++		s := &m.shards[i]
++		s.max = size / n
++		if i < size%n {
++			s.max++
++		}
++		s.m = make(map[K]*entry[V])
+ 	}
+ 	return m
+ }
+ 
+ func (m *Map[K, V]) getShard(key K) *shard[K, V] {
+-	return &m.shards[key.Sum()%MapShardSize]
++	return &m.shards[key.Sum()%uint64(len(m.shards))]
+ }
+ 
+ func (m *Map[K, V]) Get(key K) (V, bool) {
+@@ -102,38 +106,101 @@
+ 	}
+ }
+ 
+-type shard[K comparable, V any] struct {
+-	l   sync.RWMutex
+-	max int // Negative or zero max means no limit.
+-	m   map[K]V
++// Readers share a write generation. Once marked, repeat hits only read it.
++const reused uint64 = 1 << 63
++
++type entry[V any] struct {
++	value V
++	rank  atomic.Uint64
+ }
+ 
+-func newShard[K comparable, V any](max int) shard[K, V] {
+-	return shard[K, V]{
+-		max: max,
+-		m:   make(map[K]V),
+-	}
++type shard[K Hashable, V any] struct {
++	l          sync.RWMutex
++	max        int
++	m          map[K]*entry[V]
++	clock      uint64
++	evicted    []uint64
++	adaptUntil uint64
+ }
+ 
+-func (m *shard[K, V]) get(key K) (V, bool) {
++func (m *shard[K, V]) get(key K) (v V, ok bool) {
+ 	m.l.RLock()
+ 	defer m.l.RUnlock()
+-	v, ok := m.m[key]
+-	return v, ok
++	e := m.m[key]
++	if e == nil {
++		return
++	}
++	if m.max > 0 && e.rank.Load() != m.clock|reused {
++		e.rank.Store(m.clock | reused)
++	}
++	return e.value, true
+ }
+ 
+ func (m *shard[K, V]) set(key K, v V) {
+ 	m.l.Lock()
+ 	defer m.l.Unlock()
+-	if m.max > 0 && len(m.m)+1 > m.max {
+-		for k := range m.m {
+-			delete(m.m, k)
+-			if len(m.m)+1 <= m.max {
+-				break
+-			}
++	m.put(key, v)
++}
++
++// put runs under the write lock. Updating a value never displaces a neighbor.
++func (m *shard[K, V]) put(key K, v V) {
++	if e := m.m[key]; e != nil {
++		e.value = v
++		return
++	}
++	m.clock++
++	var e *entry[V]
++	if m.max > 0 && len(m.m) >= m.max {
++		victim := m.victim(key)
++		e = m.m[victim]
++		delete(m.m, victim)
++	} else {
++		e = new(entry[V])
++	}
++	e.rank.Store(m.clock)
++	e.value = v
++	m.m[key] = e
++}
++
++// Only eviction hints use hashes. A collision cannot supply a cached answer.
++func (m *shard[K, V]) victim(key K) K {
++	if m.evicted == nil {
++		m.evicted = make([]uint64, max(1, m.max/4))
++	}
++	slots := uint64(len(m.evicted))
++	h := key.Sum()/MapShardSize + 1
++	capacity := uint64(m.max)
++	if m.evicted[h%slots] == h {
++		m.adaptUntil = m.clock + capacity
++	}
++
++	// Keep reused records through one-off scans. If evicted names return,
++	// favor recency for one shard turnover so a new working set can take over.
++	adapt := m.clock <= m.adaptUntil
++	cutoff := m.clock - capacity/4
++	if adapt {
++		cutoff = m.clock - capacity*7/8
++	}
++	var victim K
++	var oldest uint64
++	sampled := 0
++	for k, e := range m.m {
++		r := e.rank.Load()
++		if adapt && r&reused != 0 {
++			r = (r &^ reused) + capacity/8
++		}
++		if sampled == 0 || r < oldest {
++			oldest, victim = r, k
++		}
++		sampled++
++		if r <= cutoff || sampled == 48 {
++			break
+ 		}
+ 	}
+-	m.m[key] = v
++
++	h = victim.Sum()/MapShardSize + 1
++	m.evicted[h%slots] = h
++	return victim
+ }
+ 
+ func (m *shard[K, V]) del(key K) {
+@@ -145,11 +212,15 @@
+ func (m *shard[K, V]) testAndSet(key K, f func(v V, ok bool) (newV V, setV, delV bool)) {
+ 	m.l.Lock()
+ 	defer m.l.Unlock()
+-	v, ok := m.m[key]
++	e, ok := m.m[key]
++	var v V
++	if ok {
++		v = e.value
++	}
+ 	newV, setV, deleteV := f(v, ok)
+ 	switch {
+ 	case setV:
+-		m.m[key] = newV
++		m.put(key, newV)
+ 	case deleteV && ok:
+ 		delete(m.m, key)
+ 	}
+@@ -164,20 +235,23 @@
+ func (m *shard[K, V]) flush() {
+ 	m.l.Lock()
+ 	defer m.l.Unlock()
+-	m.m = make(map[K]V)
++	m.m = make(map[K]*entry[V])
++	m.evicted = nil
++	m.clock = 0
++	m.adaptUntil = 0
+ }
+ 
+ func (m *shard[K, V]) rangeDo(f func(k K, v V) (newV V, setV, delV bool, err error)) error {
+ 	m.l.Lock()
+ 	defer m.l.Unlock()
+ 	for k, v := range m.m {
+-		newV, setV, deleteV, err := f(k, v)
++		newV, setV, deleteV, err := f(k, v.value)
+ 		if err != nil {
+ 			return err
+ 		}
+ 		switch {
+ 		case setV:
+-			m.m[k] = newV
++			v.value = newV
+ 		case deleteV:
+ 			delete(m.m, k)
+ 		}

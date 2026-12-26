@@ -1,6 +1,24 @@
 --- a/pkg/cache/cache.go
 +++ b/pkg/cache/cache.go
-@@ -90,7 +90,9 @@
+@@ -42,8 +42,6 @@
+ // Cache is a simple map cache that stores values in memory.
+ // It is safe for concurrent use.
+ type Cache[K Key, V Value] struct {
+-	opts Opts
+-
+ 	closed      atomic.Bool
+ 	closeNotify chan struct{}
+ 	m           *concurrent_map.Map[K, *elem[V]]
+@@ -65,7 +63,7 @@
+ }
+ 
+ // New initializes a Cache.
+-// The minimum size is 1024.
++// A zero size defaults to 1024. A negative size removes the limit.
+ // cleanerInterval specifies the interval that Cache scans
+ // and discards expired values. If cleanerInterval <= 0, a default
+ // interval will be used.
+@@ -90,7 +88,9 @@
  func (c *Cache[K, V]) Get(key K) (v V, expirationTime time.Time, ok bool) {
  	if e, hasEntry := c.m.Get(key); hasEntry {
  		if e.expirationTime.Before(time.Now()) {
@@ -11,11 +29,19 @@
  			return
  		}
  		return e.v, e.expirationTime, true
-@@ -120,6 +122,22 @@
+@@ -108,7 +108,7 @@
+ }
+ 
+ // Store stores this kv in cache. If expirationTime is before time.Now(),
+-// Store is an noop.
++// Store is a no-op.
+ func (c *Cache[K, V]) Store(key K, v V, expirationTime time.Time) {
+ 	now := time.Now()
+ 	if now.After(expirationTime) {
+@@ -120,6 +120,21 @@
  		expirationTime: expirationTime,
  	}
  	c.m.Set(key, e)
-+	return
 +}
 +
 +// Refresh only the entry that started this background lookup. An
@@ -405,6 +431,15 @@
  	closeOnce    sync.Once
  	closeNotify  chan struct{}
  	updatedKey   atomic.Uint64
+@@ -122,7 +125,7 @@
+ }
+ 
+ // QuickSetup format: [size]
+-// default is 1024. If size is < 1024, 1024 will be used.
++// A missing or non-positive size defaults to 1024.
+ func quickSetupCache(bq sequence.BQ, s string) (any, error) {
+ 	size := 0
+ 	if len(s) > 0 {
 @@ -152,10 +155,11 @@
  	backend := cache.New[key, *item](cache.Opts{Size: args.Size})
  	lb := map[string]string{"tag": opts.MetricsTag}

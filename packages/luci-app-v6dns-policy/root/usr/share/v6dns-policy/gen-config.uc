@@ -269,8 +269,7 @@ function cache(name, size, ttl) {
 	push(y, '      prefetch_on_hit: true');
 }
 
-// Reserve at most one eighth for explicit destinations. MosDNS has 64
-// shards. Sizes below 64 would accidentally create unbounded caches.
+// Reserve at most one eighth for explicit destinations in 64-entry blocks.
 let custom_size = length(custom) ? 64 * int(cache_size / (512 * length(custom))) : 0;
 if (custom_size > 2048)
 	custom_size = 2048;
