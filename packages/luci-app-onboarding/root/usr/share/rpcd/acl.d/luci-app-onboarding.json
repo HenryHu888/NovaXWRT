@@ -1,6 +1,6 @@
 {
 	"luci-app-onboarding": {
-		"description": "Grant access to NovaXWRT Quick Setup Wizard",
+		"description": "Grant access to XWRT Quick Setup Wizard",
 		"read": {
 			"ubus": {
 				"luci.onboarding": [

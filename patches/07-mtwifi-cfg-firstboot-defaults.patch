@@ -16,13 +16,13 @@
  function get_band_defaults(band) {
      if (band == "2g") {
 -        return { htmode: "EHT40", htbsscoex: 1, ssid: "ImmortalWrt-2.4G" };
-+        return { htmode: "EHT20", noscan: 0, ssid: "NovaXWRT-2.4G" };
++        return { htmode: "EHT20", noscan: 0, ssid: "XWRT-2.4G" };
      } else if (band == "5g") {
 -        return { htmode: "EHT160", htbsscoex: 0, ssid: "ImmortalWrt-5G" };
-+        return { htmode: "EHT80", noscan: 0, ssid: "NovaXWRT-5G" };
++        return { htmode: "EHT80", noscan: 0, ssid: "XWRT-5G" };
      } else {
 -        return { htmode: "EHT160", htbsscoex: 0, ssid: "ImmortalWrt-6G" };
-+        return { htmode: "EHT80", noscan: 0, ssid: "NovaXWRT-6G" };
++        return { htmode: "EHT80", noscan: 0, ssid: "XWRT-6G" };
      }
  }
  

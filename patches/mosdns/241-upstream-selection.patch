@@ -1,0 +1,290 @@
+--- a/plugin/executable/forward/forward.go
++++ b/plugin/executable/forward/forward.go
+@@ -26,6 +26,7 @@
+ 	"fmt"
+ 	"math/rand/v2"
+ 	"strings"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/IrineSistiana/mosdns/v5/coremain"
+@@ -54,6 +55,7 @@
+ type Args struct {
+ 	Upstreams  []UpstreamConfig `yaml:"upstreams"`
+ 	Concurrent int              `yaml:"concurrent"`
++	HedgeMS    int              `yaml:"hedge_ms"`
+ 
+ 	// Global options.
+ 	Socks5       string `yaml:"socks5"`
+@@ -68,6 +70,7 @@
+ 	Addr        string `yaml:"addr"` // Required.
+ 	DialAddr    string `yaml:"dial_addr"`
+ 	IdleTimeout int    `yaml:"idle_timeout"`
++	ShareDoH    bool   `yaml:"share_doh"`
+ 
+ 	// Deprecated: This option has no affect.
+ 	// TODO: (v6) Remove this option.
+@@ -99,7 +102,9 @@
+ var _ sequence.QuickConfigurableExec = (*Forward)(nil)
+ 
+ type Forward struct {
+-	args *Args
++	preferred atomic.Uint32
++	samples   atomic.Uint32
++	args      *Args
+ 
+ 	logger       *zap.Logger
+ 	us           []*upstreamWrapper
+@@ -137,6 +142,10 @@
+ 		utils.SetDefaultUnsignNum(&c.BootstrapVer, args.BootstrapVer)
+ 	}
+ 
++	if args.HedgeMS < 0 || args.HedgeMS > 1000 ||
++		(args.HedgeMS > 0 && (len(args.Upstreams) != 2 || args.Concurrent != 2)) {
++		return nil, errors.New("hedge_ms requires two concurrent upstreams and 1..1000 ms")
++	}
+ 	for i, c := range args.Upstreams {
+ 		if len(c.Addr) == 0 {
+ 			return nil, fmt.Errorf("#%d upstream invalid args, addr is required", i)
+@@ -150,6 +159,7 @@
+ 			SoMark:         c.SoMark,
+ 			BindToDevice:   c.BindToDevice,
+ 			IdleTimeout:    time.Duration(c.IdleTimeout) * time.Second,
++			ShareDoH:       c.ShareDoH,
+ 			EnablePipeline: c.EnablePipeline,
+ 			EnableHTTP3:    c.EnableHTTP3,
+ 			Bootstrap:      c.Bootstrap,
+@@ -243,98 +253,114 @@
+ 		return nil, errors.New("no upstream to exchange")
+ 	}
+ 
+-	queryPayload, err := pool.PackBuffer(qCtx.Q())
++	if err := context.Cause(ctx); err != nil {
++		return nil, err
++	}
++	// All attempts may read this immutable wire image. A late reader must
++	// never see a recycled pool buffer after the winner has returned.
++	wire, err := qCtx.Q().Pack()
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	defer pool.ReleaseBuf(queryPayload)
+-
+-	concurrent := f.args.Concurrent
+-	if concurrent <= 0 {
+-		concurrent = 1
+-	}
+-	if concurrent > maxConcurrentQueries {
+-		concurrent = maxConcurrentQueries
+-	}
+-
+-	type res struct {
+-		r   *dns.Msg
+-		err error
+-		u   *upstreamWrapper
+-	}
+-
+-	resChan := make(chan res)
+-	done := make(chan struct{})
+-	defer close(done)
+-
+-	var lastAttempted *upstreamWrapper
+-	r := rand.IntN(len(us))
+-	for i := 0; i < concurrent; i++ {
+-		u := us[(r+i)%len(us)]
+-		lastAttempted = u
+-		qc := copyPayload(queryPayload)
+-		go func(uqid uint32, question dns.Question, chosenUpstream *upstreamWrapper) {
+-			defer pool.ReleaseBuf(qc)
+-			// Give each upstream a fixed timeout to finish the query.
+-			upstreamCtx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+-			defer cancel()
+-
+-			var r *dns.Msg
+-			respPayload, err := chosenUpstream.ExchangeContext(upstreamCtx, *qc)
+-			if err != nil {
+-				f.logger.Warn(
+-					"upstream error",
+-					zap.Uint32("uqid", uqid),
+-					zap.String("qname", question.Name),
+-					zap.Uint16("qclass", question.Qclass),
+-					zap.Uint16("qtype", question.Qtype),
+-					zap.String("upstream", chosenUpstream.name()),
+-					zap.Error(err),
+-				)
++	question, id := qCtx.QQuestion(), qCtx.Q().Id
++	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
++	defer cancel()
++	request := func(u *upstreamWrapper) (*dns.Msg, error) {
++		payload, err := u.ExchangeContext(ctx, wire)
++		if err != nil {
++			return nil, err
++		}
++		defer pool.ReleaseBuf(payload)
++		r := new(dns.Msg)
++		if err := r.Unpack(*payload); err != nil {
++			return nil, err
++		}
++		if !r.Response || r.Id != id || r.Opcode != dns.OpcodeQuery || len(r.Question) != 1 ||
++			r.Question[0].Qtype != question.Qtype || r.Question[0].Qclass != question.Qclass ||
++			!strings.EqualFold(r.Question[0].Name, question.Name) {
++			return nil, errors.New("upstream reply does not match question")
++		}
++		r.Question[0] = question
++		return r, nil
++	}
++
++	count := min(max(f.args.Concurrent, 1), maxConcurrentQueries)
++	start := rand.IntN(len(us))
++	if count == 1 {
++		f.setUpstream(qCtx, us[start])
++		return request(us[start])
++	}
++
++	type result struct {
++		r     *dns.Msg
++		index int
++		err   error
++	}
++	results := make(chan result, count)
++	sent := 0
++	launch := func() {
++		index := (start + sent) % len(us)
++		sent++
++		go func() {
++			r, err := request(us[index])
++			results <- result{r, index, err}
++		}()
++	}
++
++	// Only race members of this route. Sample both on cold start and
++	// periodically to detect path changes without duplicating every hit.
++	paired := f.args.HedgeMS > 0 && count == 2 && len(us) == 2 && us[0] == f.us[0] && us[1] == f.us[1]
++	var hedge <-chan time.Time
++	if paired && f.samples.Add(1)%64 != 1 {
++		start = int(f.preferred.Load())
++		timer := time.NewTimer(time.Duration(f.args.HedgeMS) * time.Millisecond)
++		defer timer.Stop()
++		hedge = timer.C
++		launch()
++	} else {
++		for sent < count {
++			launch()
++		}
++	}
++
++	var fallback *dns.Msg
++	var lastErr error
++	for received := 0; received < count; {
++		select {
++		case <-ctx.Done():
++			return nil, context.Cause(ctx)
++		case <-hedge:
++			hedge = nil
++			launch()
++		case res := <-results:
++			received++
++			if err := context.Cause(ctx); err != nil {
++				return nil, err
++			}
++			if res.err == nil {
++				if !res.r.Truncated && (res.r.Rcode == dns.RcodeSuccess || res.r.Rcode == dns.RcodeNameError) {
++					if paired {
++						f.preferred.Store(uint32(res.index))
++					}
++					f.setUpstream(qCtx, us[res.index])
++					return res.r, nil
++				}
++				fallback = res.r
++				f.setUpstream(qCtx, us[res.index])
+ 			} else {
+-				r = new(dns.Msg)
+-				err = r.Unpack(*respPayload)
+-				pool.ReleaseBuf(respPayload)
+-				if err != nil {
+-					r = nil
+-				}
+-			}
+-			select {
+-			case resChan <- res{r: r, err: err, u: chosenUpstream}:
+-			case <-done:
+-			}
+-		}(qCtx.Id(), qCtx.QQuestion(), u)
+-	}
+-
+-	for i := 0; i < concurrent; i++ {
+-		select {
+-		case res := <-resChan:
+-			r, err, chosenUpstream := res.r, res.err, res.u
+-			if err != nil {
+-				continue
+-			}
+-
+-			// Retry until the last
+-			if i < concurrent-1 && r.Rcode != dns.RcodeSuccess && r.Rcode != dns.RcodeNameError {
+-				continue
+-			}
+-
+-			if chosenUpstream != nil {
+-				f.setUpstream(qCtx, chosenUpstream)
+-			}
+-
+-			return r, nil
+-		case <-ctx.Done():
+-			if qCtx.UpstreamSelected == nil && lastAttempted != nil {
+-				f.setUpstream(qCtx, lastAttempted)
+-			}
+-			return nil, context.Cause(ctx)
+-		}
+-	}
+-	if qCtx.UpstreamSelected == nil && lastAttempted != nil {
+-		f.setUpstream(qCtx, lastAttempted)
+-	}
+-	return nil, errors.New("all upstream servers failed")
++				lastErr = res.err
++			}
++			if sent < count {
++				hedge = nil
++				launch()
++			}
++		}
++	}
++	if fallback != nil {
++		return fallback, nil
++	}
++	f.setUpstream(qCtx, us[start])
++	return nil, fmt.Errorf("all upstreams failed: %w", lastErr)
+ }
+ 
+ func (f *Forward) setUpstream(qCtx *query_context.Context, u *upstreamWrapper) {
+--- a/plugin/executable/forward/utils.go
++++ b/plugin/executable/forward/utils.go
+@@ -23,7 +23,6 @@
+ 	"context"
+ 	"time"
+ 
+-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
+ 	"github.com/IrineSistiana/mosdns/v5/pkg/upstream"
+ 	"github.com/miekg/dns"
+ 	"github.com/prometheus/client_golang/prometheus"
+@@ -127,7 +126,9 @@
+ 	uw.thread.Dec()
+ 
+ 	if err != nil {
+-		uw.errTotal.Inc()
++		if ctx.Err() != context.Canceled {
++			uw.errTotal.Inc()
++		}
+ 	} else {
+ 		uw.responseLatency.Observe(float64(time.Since(start).Milliseconds()))
+ 	}
+@@ -151,9 +152,3 @@
+ 	}
+ 	return nil
+ }
+-
+-func copyPayload(b *[]byte) *[]byte {
+-	bc := pool.GetBuf(len(*b))
+-	copy(*bc, *b)
+-	return bc
+-}

@@ -19,6 +19,8 @@ uci -q batch <<-EOF
 	delete network.lan.ip6class
 	add_list network.lan.ip6class='local'
 	set network.wan6.sourcefilter='0'
+	set network.wan.peerdns='0'
+	set network.wan6.peerdns='0'
 
 	set network.wg0=interface
 	set network.wg0.proto='wireguard'

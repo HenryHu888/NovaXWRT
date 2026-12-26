@@ -24,3 +24,10 @@ tmp/
 
 # Standalone Vantage Git checkout. Reproducible commits live under upstream/.
 /upstream/vantage/
+
+__pycache__/
+*.py[cod]
+.venv/
+
+/evidence/
+/build/

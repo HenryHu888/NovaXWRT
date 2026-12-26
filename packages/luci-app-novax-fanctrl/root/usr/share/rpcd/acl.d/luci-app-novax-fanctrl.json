@@ -1,6 +1,6 @@
 {
 	"luci-app-novax-fanctrl": {
-		"description": "Grant access to NovaXWRT Fan Control",
+		"description": "Grant access to XWRT Fan Control",
 		"read": {
 			"ubus": {
 				"luci.novax_fanctrl": [ "status" ]

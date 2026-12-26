@@ -9,7 +9,7 @@ receiver=$5
 scope=$6
 case "$mode" in direct|box|socks) ;; *) exit 2 ;; esac
 case "$receiver" in micro|nagle|nodelay|upstream|downstream) ;; *) exit 2 ;; esac
-case "$scope" in full|china|diag|brief|split|baseline) ;; *) exit 2 ;; esac
+case "$scope" in full|china|diag|brief|split|baseline|allowlist|hardware) ;; *) exit 2 ;; esac
 if [[ "$mode" == direct && ( "$scope" == china || "$scope" == diag ) ]]; then exit 2; fi
 if [[ "$scope" == split || "$scope" == baseline ]]; then
 	[[ "$mode" == box && "$receiver" == nodelay ]] || exit 2
@@ -25,12 +25,18 @@ with tarfile.open(sys.argv[1]) as tar:
  pathlib.Path(sys.argv[2],"fs").write_bytes(tar.extractfile(ent).read())
 PY
 unsquashfs -excludes -processors 1 -no-progress -no-xattrs -d "$d/root" "$d/fs" dev >/dev/null
-test "$(cat "$d/root/etc/novaxwrt_version")" = "$r"
+version="$d/root/etc/xwrt_version"
+if [[ ! -f "$version" ]]; then version="$d/root/etc/novaxwrt_version"; fi
+test "$(cat "$version")" = "$r"
 cp "$helper" "$d/root/tmp/mock-isp"
 printf '%s\n' "$mode" >"$d/root/tmp/mode"
 printf '%s\n' "$receiver" >"$d/root/tmp/receiver"
 printf '%s\n' "$scope" >"$d/root/tmp/scope"
-cp "$(dirname "$0")"/mt-tail-inside.sh "$d/root/tmp/test.sh"
+case "$scope" in
+	allowlist|hardware) guest="mt-$scope.sh" ;;
+	*) guest=mt-tail-inside.sh ;;
+esac
+cp "$(dirname "$0")/$guest" "$d/root/tmp/test.sh"
 cp "$(dirname "$0")"/mt-split.sh "$d/root/tmp/mt-split.sh"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=fixture.example.org' -keyout "$d/root/tmp/key.pem" -out "$d/root/tmp/test.crt" -addext 'subjectAltName=DNS:cp.cloudflare.com,DNS:*.audit.example.org,DNS:*.aliyun.com,IP:223.5.5.5,IP:1.12.12.12,IP:1.1.1.1,IP:8.8.8.8' >/dev/null 2>&1
 echo 'PASS MT firmware SquashFS and embedded revision'

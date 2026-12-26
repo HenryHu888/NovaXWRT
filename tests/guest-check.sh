@@ -3,6 +3,7 @@
 set -eu
 [ -f /tmp/novax-lab ] && [ -b /dev/vdb ] || exit 1
 admin=$(cat /tmp/novax-lab)
+profile=$(cat /tmp/profile)
 # Both the path and query use lowercase s. The ISP accepts this exact query only.
 subscription='subscribe/%E6%B5%8B%E8%AF%95?source=tests&format=clash&name=a%2Bb%2Fc%3D%26demo&flag=1'
 method() { ubus call luci.onboarding "$@"; }
@@ -55,8 +56,19 @@ for i in $(seq 1 50); do
 done
 test -d /sys/firmware/efi
 test "$(uci -q get passwall.novax_auto.protocol)" = _urltest
-test "$(cat /etc/novaxwrt_version)" = "$(cat /tmp/revision)"
+test "$(cat /etc/xwrt_version)" = "$(cat /tmp/revision)"
 test "$(uci get network.wan.device)" = eth1
+step boot-dns
+local_resolver() {
+	test ! -L /tmp/resolv.conf &&
+		awk '$1=="nameserver" {
+			if ($2=="127.0.0.1") loop=1
+			else if ($2!="::1") wrong=1
+		} END { exit !(loop && !wrong) }' /etc/resolv.conf
+}
+local_resolver
+test "$(uci get network.wan.peerdns)" = 0
+test "$(uci get network.wan6.peerdns)" = 0
 step ntp
 test "$(uci -q get system.ntp.server)" = '203.107.6.88 162.159.200.1 162.159.200.123'
 passed boot
@@ -94,7 +106,7 @@ fi
 step luci
 base=http://127.0.0.1/cgi-bin/luci
 test "$(curl -sc /tmp/cookies -o /tmp/login -w '%{http_code}' -d "luci_username=root&luci_password=$admin" "$base/")" = 302
-for entry in status/overview:status/index 'status/overview?details=1:status/details' system/onboarding:onboarding/index network/v6dns_policy/status:v6dns_policy/status network/network:network/interfaces; do
+for entry in status/overview:status/index 'status/overview?details=1:status/details' system/onboarding:onboarding/index network/v6dns_policy/status:v6dns_policy/status network/network:network/interfaces network/novax-devices:novax_devices/index; do
 	curl -fsS -b /tmp/cookies -o /tmp/html "$base/admin/${entry%:*}"
 	grep -Fq '/luci-static/vantage/vantage.css' /tmp/html
 	if grep -Fq 'novax.css' /tmp/html; then exit 1; fi
@@ -140,8 +152,19 @@ ip netns exec isp nft 'add rule inet audit input iifname eth3 ip daddr { 1.1.1.1
 no_plaintext() {
 	test "$(ip netns exec isp nft list chain inet audit input | grep -c 'counter packets 0 bytes 0')" = 2
 }
-ip netns exec isp /tmp/mock-isp >/tmp/lab-https 2>&1 </dev/null &
-ip netns exec isp microsocks -i 198.51.100.1 -p 1080 >/tmp/lab-socks 2>&1 </dev/null &
+if [ "$profile" = bench-flow ]; then
+	ip -n isp addr add 11.0.9.9/32 dev lo
+	ip netns exec isp /tmp/mock-isp flow-origin >/tmp/lab-https 2>&1 </dev/null &
+else
+	ip netns exec isp /tmp/mock-isp >/tmp/lab-https 2>&1 </dev/null &
+fi
+if [ "$profile" = wan-proxy ]; then
+	cp /usr/bin/sing-box /tmp/ispbox
+	echo '{"inbounds":[{"type":"socks","listen":"198.51.100.1","listen_port":1080}],"outbounds":[{"type":"direct"}]}' >/tmp/ispbox.json
+	ip netns exec isp /tmp/ispbox run -c /tmp/ispbox.json >/tmp/lab-socks 2>&1 </dev/null &
+else
+	ip netns exec isp microsocks -i 198.51.100.1 -p 1080 >/tmp/lab-socks 2>&1 </dev/null &
+fi
 sleep 1
 ifup wan
 ifup wan6
@@ -167,6 +190,10 @@ isp_ready() {
 }
 # The WAN trigger can start between two observations. Require two
 # successful observations within the same bounded wait.
+if [ "$profile" = wan-resume ]; then
+	. /tmp/profile.sh
+	exit 0
+fi
 stable=0
 for i in $(seq 1 90); do
 	if isp_ready; then
@@ -180,9 +207,7 @@ done
 test "$stable" = 2
 passed isp
 if [ "$1" = reboot ]; then
-	# The real 98-passwall hook restarts the running service on WAN ifup,
-	# after the route is already visible. Observe its worker without taking
-	# the hook's nonblocking lock and without restarting anything ourselves.
+	# Observe the actual hotplug worker without taking its lock.
 	step wan-reload
 	wan_ready() {
 		test -f /var/lock/passwall_ifup.lock || return 1
@@ -208,13 +233,33 @@ test -z "$(ip netns exec client dig +short +tries=1 +time=2 @"$gw" example.org A
 step dhcp-https
 test "$(ip netns exec client curl -4 -s -m6 -o /dev/null -w '%{http_code}' --resolve connect.rom.miui.com:443:11.0.0.1 https://connect.rom.miui.com/generate_204)" = 204
 passed dhcp
+case "$profile" in
+	bench-*) . /tmp/profile.sh; measure direct ;;
+esac
 step local-dns
 test "$(uci get dhcp.@dnsmasq[0].noresolv)" = 1
-grep -qx 'nameserver 127.0.0.1' /etc/resolv.conf
+local_resolver
 local_answer() {
 	ip netns exec client dig +short +tries=1 +time=3 @"$gw" "$(uci get system.@system[0].hostname).lan" A | grep -Fxq "$gw"
 }
 local_answer
+if [ "$profile" = base ] && [ "$(cat /tmp/scenario)" = fresh ] && [ "$1" = first ]; then
+	step resolver-stop
+	auto=/tmp/resolv.conf.d/resolv.conf.auto
+	cp "$auto" /tmp/previous-resolvers
+	echo 'nameserver 198.51.100.1' >"$auto"
+	/etc/init.d/dnsmasq stop
+	local_resolver
+	if dig +tries=1 +time=1 stopped.example.org A >/dev/null; then exit 1; fi
+	no_plaintext
+	/etc/init.d/dnsmasq start
+	mv /tmp/previous-resolvers "$auto"
+	for i in $(seq 1 10); do local_answer && break; sleep 1; done
+	local_answer
+	local_resolver
+	no_plaintext
+	passed resolver-stop
+fi
 dot_guard() {
 	for addr in 198.51.100.1 3fff:0:1::1; do
 		for mode in +tcp +notcp; do
@@ -244,6 +289,10 @@ if [ "$1" = first ]; then
 	if grep -qx audit-proxy /tmp/lab-https; then exit 1; fi
 	no_plaintext
 	passed direct-encrypted
+	if [ "$profile" = wan-proxy ]; then
+		ip netns exec client dig +short +tries=1 +time=6 @"$gw" policy.probe.audit.example.org A | grep -qx '11.0.0.2'
+		passed policy-direct
+	fi
 	step firewall
 	test "$(uci get dhcp.@dnsmasq[0].rebind_protection)" = 1
 	ip -n client -6 route |grep -q ^default
@@ -370,6 +419,9 @@ resolve cp.cloudflare.com
 step proxy-doh
 grep -q '^doh' /tmp/lab-https
 passed proxy
+case "$profile" in
+	bench-*) measure proxy; no_plaintext; exit 0 ;;
+esac
 step proxy-frontend
 test "$(geoview -version)" = "Geoview 0.2.9"
 test -s /usr/share/v2ray/geoip.dat
@@ -405,6 +457,7 @@ passed proxy-routing
 if [ "$(uci -q get passwall.@global[0].remote_dns)" = 127.0.0.1:5337 ]; then
 	step encrypted-split
 	file=/tmp/etc/passwall/acl/default/chinadns_ng.conf
+	grep -qx 'bind-addr 127.0.0.1' "$file"
 	grep -qx 'china-dns 127.0.0.1#5336' "$file"
 	grep -qx 'trust-dns tcp://127.0.0.1#5337' "$file"
 	grep -qx 'default-tag novax' "$file"
@@ -424,7 +477,13 @@ if [ "$(uci -q get passwall.@global[0].remote_dns)" = 127.0.0.1:5337 ]; then
 	dot_guard
 	nft list chain inet fw4 output_wan | grep 'Reject-Router-WAN-DoT-853' | grep -Eq 'packets [1-9]'
 	nft list chain inet fw4 forward_lan | grep 'Block-LAN-WAN-DoT-853' | grep -Eq 'packets [1-9]'
+	nft list chain inet fw4 forward_lan | grep -q 'Reject-LAN-WAN-DNS-53'
+	local_resolver
 	passed dns-ports
+fi
+if [ "$profile" = wan-proxy ]; then
+	. /tmp/profile.sh
+	exit 0
 fi
 if [ "$1" = first ] && [ "$(cat /tmp/scenario)" = fresh ]; then
 	step socks-unavailable
@@ -479,4 +538,5 @@ if [ "$1" = reboot ] && [ "$(cat /tmp/scenario)" = fresh ]; then
 	no_plaintext
 	passed lan-policy-off
 fi
+if [ "$profile" = devices ]; then . /tmp/profile.sh; fi
 sync

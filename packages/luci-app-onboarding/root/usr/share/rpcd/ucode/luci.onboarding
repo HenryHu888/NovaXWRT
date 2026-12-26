@@ -62,7 +62,7 @@ function ap_slot(sec, radios) {
 	let factory = !iot && !mlo && sec.disabled == '1' && !sec.novax_owner;
 	let expected = {
 		device: mlo ? devices : (iot ? two : dev.name), mode: 'ap', network: 'lan',
-		ssid: factory ? (dev.band == '2g' ? 'NovaXWRT-2.4G' : 'NovaXWRT-5G') : sec.ssid,
+		ssid: factory ? (dev.band == '2g' ? 'XWRT-2.4G' : 'XWRT-5G') : sec.ssid,
 		encryption: mlo ? 'sae' : (iot ? 'psk2' : 'sae-mixed'), ieee80211w: mlo ? '2' : '1'
 	};
 	if (!iot) expected.sae_pwe = '2';
@@ -445,7 +445,7 @@ function network_setup(cur, a) {
 	if (bypass) {
 		if (cur.get('onboarding', 'config', 'mode') != 'bypass')
 			cur.set('onboarding', 'config', 'lan_ip', cur.get('network', 'lan', 'ipaddr'));
-		set_options(cur, 'network', 'lan', { ipaddr: a.bypass_ip, gateway: a.bypass_gateway, dns: [ a.bypass_gateway ] });
+		set_options(cur, 'network', 'lan', { ipaddr: a.bypass_ip, gateway: a.bypass_gateway, dns: null, peerdns: '0' });
 		set_options(cur, 'dhcp', 'lan', { ignore: '1', ra: 'disabled', dhcpv6: 'disabled' });
 	} else {
 		if (cur.get('onboarding', 'config', 'mode') == 'bypass')
@@ -454,13 +454,13 @@ function network_setup(cur, a) {
 	}
 	for (let name in [ 'wan', 'wan6' ]) {
 		if (!cur.get('network', name)) cur.set('network', name, 'interface');
-		set_options(cur, 'network', name, { disabled: bypass || wisp ? '1' : null });
+		set_options(cur, 'network', name, { disabled: bypass || wisp ? '1' : null, peerdns: '0' });
 	}
 	if (wisp) {
 		cur.set('network', 'wwan', 'interface');
 		cur.set('network', 'wwan6', 'interface');
-		set_options(cur, 'network', 'wwan', { proto: 'dhcp', metric: '10' });
-		set_options(cur, 'network', 'wwan6', { proto: 'dhcpv6', device: '@wwan', reqaddress: 'try', reqprefix: 'auto', sourcefilter: '0' });
+		set_options(cur, 'network', 'wwan', { proto: 'dhcp', metric: '10', peerdns: '0' });
+		set_options(cur, 'network', 'wwan6', { proto: 'dhcpv6', device: '@wwan', peerdns: '0', reqaddress: 'try', reqprefix: 'auto', sourcefilter: '0' });
 		cur.set('wireless', 'onboarding_wisp', 'wifi-iface');
 		set_options(cur, 'wireless', 'onboarding_wisp', {
 			mode: 'sta', device: a.wisp_radio, network: 'wwan', ssid: a.wisp_ssid, key: a.wisp_key,
@@ -476,7 +476,7 @@ function network_setup(cur, a) {
 			gateway: fixed ? a.static_gateway : null
 		});
 		if (!fixed || !a.keep_static_dns)
-			set_options(cur, 'network', 'wan', { dns: fixed ? [ a.static_dns || a.static_gateway ] : null });
+			set_options(cur, 'network', 'wan', { dns: fixed && a.static_dns ? [ a.static_dns ] : null });
 		set_options(cur, 'network', 'wan6', { proto: 'dhcpv6', device: '@wan', sourcefilter: '0' });
 	}
 	cur.set('onboarding', 'config', 'mode', mode);
@@ -615,7 +615,7 @@ const methods = {
 			cur.load('wireless');
 
 			let ub = connect();
-			let model = read_trim('/tmp/sysinfo/model') || 'NovaXWRT';
+			let model = read_trim('/tmp/sysinfo/model') || 'XWRT';
 			let board_name = read_trim('/tmp/sysinfo/board_name') || '';
 			let radios = list_radios(cur);
 			let has_wifi = length(filter(radios, r => r.type == 'mtwifi' && r.band in [ '2g', '5g' ])) > 0;
@@ -640,7 +640,7 @@ const methods = {
 
 			let aps = find_ap_ifaces(cur, radios);
 			let mlo_enabled = !!aps.mlo_ap;
-			let mlo_ssid = aps.mlo_ap ? aps.mlo_ap.ssid : (aps.ap_5g ? aps.ap_5g.ssid : 'NovaXWRT');
+			let mlo_ssid = aps.mlo_ap ? aps.mlo_ap.ssid : (aps.ap_5g ? aps.ap_5g.ssid : 'XWRT');
 			let has_wifi_key = !!(
 				(aps.mlo_ap && aps.mlo_ap.has_key) ||
 				(aps.ap_5g && aps.ap_5g.has_key) ||
@@ -681,9 +681,9 @@ const methods = {
 					ssid: mlo_ssid,
 					has_key: has_wifi_key,
 					countries: country_list, width,
-					ssid_2g: aps.ap_2g?.ssid || 'NovaXWRT-2.4G',
+					ssid_2g: aps.ap_2g?.ssid || 'XWRT-2.4G',
 					iot_enabled: !!aps.iot_ap,
-					iot_ssid: aps.iot_ap ? aps.iot_ap.ssid : 'NovaXWRT-IoT',
+					iot_ssid: aps.iot_ap ? aps.iot_ap.ssid : 'XWRT-IoT',
 					wisp_radio: wisp_sec ? (wisp_sec.device || '') : '',
 					wisp_ssid: wisp_sec ? (wisp_sec.ssid || '') : '',
 					wisp_encryption: wisp_sec?.encryption || '',
@@ -785,7 +785,8 @@ const methods = {
 				wan: !!wan.up && length(wan['ipv4-address']) > 0, protocol: wan.proto || '',
 				ipv6: !!v6.up && (length(v6['ipv6-address']) > 0 || length(v6['ipv6-prefix']) > 0),
 				wifi: access('/usr/share/schema/mtwifi/dat-defs.json'),
-				dns: index(policy, 'ok ') == 0, proxy: index(policy, 'passwall_socks=1') >= 0
+				dns: index(policy, 'ok ') == 0, proxy: index(policy, 'passwall_socks=1') >= 0,
+				proxy_required: cur.get('passwall', '@global[0]', 'enabled') == '1'
 			};
 		}
 	},

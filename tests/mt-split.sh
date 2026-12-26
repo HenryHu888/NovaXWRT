@@ -24,6 +24,7 @@ done
 nft 'add set inet passwall psw_chn6_static { type ipv6_addr; flags interval; }'
 nft 'add rule inet lab input ip daddr { 1.1.1.1, 8.8.8.8 } ip saddr != 127.0.0.2 tcp dport 443 counter comment "wrong-doh"'
 nft 'add rule inet lab input ip daddr != 127.0.0.0/8 meta l4proto { tcp, udp } th dport { 53, 853 } counter comment "external"'
+sh /etc/uci-defaults/92-firewall-v6policy
 sh /etc/uci-defaults/93-dnsmasq-mosdns
 uci -q batch <<'EOT'
 set passwall.edge=nodes
@@ -152,6 +153,12 @@ if [ "$scope" = split ]; then
 	expect child.node.probe.audit.example.org "$via"
 	expect download.probe.audit.example.org "$via"
 	expect manual.probe.audit.example.org "$cn"
+	if [ -e /etc/xwrt_version ]; then
+		before=$(grep -c '^answer manual.probe.audit.example.org ' /tmp/origin.log)
+		expect manual.probe.audit.example.org "$cn"
+		test "$(grep -c '^answer manual.probe.audit.example.org ' /tmp/origin.log)" = "$before"
+		echo 'PASS custom resolver cache'
+	fi
 	expect child.manual.probe.audit.example.org "$via"
 	expect manual.aliyun.com "$via"
 	expect dual.audit.example.org 3fff:0:1::1 53 +tcp AAAA
@@ -201,6 +208,34 @@ if [ "$scope" = split ]; then
 	expect certificate.aliyun.com "$cn"
 	expect certificate.audit.example.org "$via"
 	echo 'PASS TLS validation failure on both routes and recovery'
+	if [ -f /var/etc/v6dns-policy/static_ip6.nft ]; then
+		step=static-update
+		old=$(cat /tmp/mos.pid)
+		expect warm.audit.example.org "$via"
+		uci set v6dns_policy.labprefix=whitelist_ip6
+		uci set v6dns_policy.labprefix.cidr=3fff:abcd::/64
+		uci commit v6dns_policy
+		/usr/sbin/v6dns-policy-apply apply
+		nft get element inet fw4 ipv6_allow_static '{ 3fff:abcd::2 }' >/dev/null
+		uci delete v6dns_policy.labprefix
+		uci commit v6dns_policy
+		/usr/sbin/v6dns-policy-apply apply
+		if nft get element inet fw4 ipv6_allow_static '{ 3fff:abcd::2 }' >/dev/null 2>&1; then exit 1; fi
+		test "$old" = "$(cat /tmp/mos.pid)"
+		before=$(grep -c '^answer warm.audit.example.org ' /tmp/origin.log)
+		expect warm.audit.example.org "$via"
+		test "$before" = "$(grep -c '^answer warm.audit.example.org ' /tmp/origin.log)"
+		uci set v6dns_policy.labprefix=whitelist_ip6
+		uci set v6dns_policy.labprefix.cidr='not-a-prefix'
+		uci commit v6dns_policy
+		if /usr/sbin/v6dns-policy-apply apply; then exit 1; fi
+		test "$old" = "$(cat /tmp/mos.pid)"
+		expect warm.audit.example.org "$via"
+		uci delete v6dns_policy.labprefix
+		uci commit v6dns_policy
+		/usr/sbin/v6dns-policy-apply apply
+		echo 'PASS static prefix add/remove preserves cache and invalid input preserves service'
+	fi
 	step=rule-update
 	rules=/usr/share/passwall/rules
 	n=changed.probe.audit.example.org

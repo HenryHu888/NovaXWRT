@@ -60,6 +60,8 @@ assert(!apply({ wan_mode: 'pppoe', pppoe_user: 'test' }).ok, 'missing password')
 assert(!length(launched), 'no reload on validation error');
 assert(apply({ wan_mode: 'pppoe', pppoe_user: 'lab', pppoe_pass: 'offline-demo' }).ok, 'pppoe');
 assert(get('network','wan','ipv6') == '1' && get('network','wan6','device') == '@wan', 'single dhcpv6');
+assert(get('network','wan','peerdns') == '0', 'ignore wan peer DNS');
+assert(get('network','wan6','peerdns') == '0', 'ignore wan6 peer DNS');
 assert(get('onboarding','config','completed') == '1' && launched[0] == 'apply', 'offline persistence');
 assert(!methods.subscribe_passwall.call({ args: {} }).ok, 'import needs fresh check');
 assert(apply({ wan_mode: 'static', static_ip: '198.51.100.3', static_netmask: '255.255.255.0', static_gateway: '198.51.100.1' }).ok, 'static');
@@ -72,9 +74,11 @@ extra.commit('network');
 let dns = methods.get_state.call({ args:{} }).wan.static_dns;
 assert(length(dns) == 2 && apply({ ...fixed, static_dns:join(' ',dns), keep_static_dns:true }).ok, 'read and resave DNS');
 assert(join(' ',get('network','wan','dns')) == '192.0.2.53 192.0.2.54', 'keep full list');
-assert(apply({ ...fixed, static_dns:'' }).ok && get('network','wan','dns')[0] == fixed.static_gateway, 'explicit gateway');
+assert(apply({ ...fixed, static_dns:'' }).ok && !get('network','wan','dns'), 'no implicit gateway DNS');
 assert(apply({ wan_mode: 'bypass', bypass_ip: '192.0.2.2', bypass_gateway: '192.0.2.254' }).ok, 'side router');
 assert(get('dhcp','lan','ignore') == '1' && get('network','wan6','disabled') == '1', 'side services');
+assert(get('network','lan','peerdns') == '0', 'ignore lan peer DNS');
+assert(!get('network','lan','dns'), 'no implicit side router DNS');
 assert(apply({ wan_mode: 'dhcp' }).ok && !get('dhcp','lan','ignore') && !get('network','wan','ipaddr'), 'restore DHCP');
 assert(get('network','lan','ipaddr') == '192.0.2.1' && !get('network','wan6','disabled'), 'restore LAN/wan6');
 writefile('wireless', "config wifi-device 'radio0'\n option type 'mtwifi'\n option band '2g'\n option disabled '1'\nconfig wifi-device 'radio1'\n option type 'mtwifi'\n option band '5g'\n option disabled '1'\n");
@@ -86,7 +90,7 @@ let init = cursor();
 for (let id in ['radio0','radio1']) {
   init.set('wireless','default_'+id,'wifi-iface');
   set_options(init, 'wireless','default_'+id,{mode:'ap',device:id,network:'lan',disabled:'1',encryption:'sae-mixed',
-    ssid:id=='radio0'?'NovaXWRT-2.4G':'NovaXWRT-5G',ieee80211w:'1',sae_pwe:'2'});
+    ssid:id=='radio0'?'XWRT-2.4G':'XWRT-5G',ieee80211w:'1',sae_pwe:'2'});
 }
 init.commit('wireless');
 assert(apply(a).ok, 'split');
@@ -120,6 +124,8 @@ untouched({ ...relay, wifi_profile:'keep', wifi_width:'auto', wisp_radio:'radio0
 untouched({ ...relay, wifi_width:'keep' }, 'relay');
 assert(apply({ ...a, wan_mode: 'wisp', wifi_width: 'auto', wisp_radio: 'radio1', wisp_ssid: 'Lab', wisp_key: 'offline-demo', wisp_encryption: 'psk2' }).ok, 'wisp');
 assert(get('network','wan','disabled') == '1' && get('network','wwan6','device') == '@wwan', 'wisp uplink');
+assert(get('network','wwan','peerdns') == '0', 'ignore wwan peer DNS');
+assert(get('network','wwan6','peerdns') == '0', 'ignore wwan6 peer DNS');
 assert(get('wireless','radio1','htmode') == 'EHT80', 'relay width');
 assert(apply({ ...relay, wifi_profile:'keep',wifi_width:'keep',wisp_key:'' }).ok &&
   get('wireless','onboarding_wisp','key') == 'offline-demo', 'WISP resave');
@@ -182,7 +188,10 @@ config whitelist_domain
         policy = plugin("policy")
         assert "qtype 28" in policy and "qtype 64 65" in policy and "qtype 1 64 65" in policy
         assert "ipv6_allow_dyn" in yaml and "dump_file" not in yaml
-        assert yaml.count("coalesce_misses: true") == (2 if active else 1)
+        for flag in ("coalesce_misses: true", "prefetch_on_hit: true", "hedge_ms:"):
+            assert yaml.count(flag) == (2 if active else 1)
+        assert "insecure_skip_verify" not in yaml
+        assert "udp://" not in yaml
         assert yaml.count('listen: "127.0.0.1:5335"') == 2
         assert plugin("main_sequence").index("jump policy") < plugin("main_sequence").index("goto ")
         for route, upstream in [("domestic", "domestic_doh"), ("proxy", "overseas_proxy")]:
@@ -194,7 +203,7 @@ config whitelist_domain
         if active:
             assert 'socks5: "127.0.0.1:1070"' in plugin("upstream_overseas_proxy")
             assert "socks5:" not in plugin("upstream_domestic_doh")
-            assert policy.index("qname $fwd_dom_1") < policy.index("qname $proxy_endpoints") < policy.index("qtype 1 28") < policy.index("goto domestic_route")
+            assert policy.index("qname domain:explicit.example.org") < policy.index("qname $proxy_endpoints") < policy.index("qtype 1 28") < policy.index("goto domestic_route")
             assert "qname $chnlist" in plugin("main_sequence") and plugin("main_sequence").endswith("goto proxy_route\n")
             for entry, port, route in [("china", 5336, "domestic"), ("trust", 5337, "proxy")]:
                 assert yaml.count(f'listen: "127.0.0.1:{port}"') == 2
@@ -202,3 +211,55 @@ config whitelist_domain
         else:
             assert "5336" not in yaml and "5337" not in yaml and "proxy_route" not in yaml
     print("PASS encrypted split, cache isolation, exact bootstrap, forwarding and IPv6 policy")
+
+    config = temp / "v6dns_policy"
+    good = config.read_text()
+    def generate(extra, name="custom", active="1", port="1070"):
+        config.write_text(good + extra)
+        path = temp / name
+        run(dns, str(path), active, port)
+        return (path / "mosdns-v6dns.yaml").read_text()
+
+    custom = """config forward
+ option domain 'manual.example.org'
+ option target_type 'custom'
+ option upstream 'https://dns.example.org:444/dns-query'
+"""
+    for ip, dial in (("192.0.2.53", "192.0.2.53:444"), ("2001:db8::53", "[2001:db8::53]:444")):
+        yaml = generate(custom + f" option dial_ip '{ip}'\n")
+        assert f'dial_addr: "{dial}"' in yaml
+        assert 'addr: "https://dns.example.org:444/dns-query"' in yaml
+        assert 'exec: goto custom_2' in yaml
+    pinned = custom + " option dial_ip '192.0.2.1'\n"
+    yaml = generate(pinned + pinned.replace('manual.example.org', 'two.example.org'))
+    assert yaml.count('goto custom_2_route') == 2 and yaml.count('192.0.2.1:444') == 1
+    assert 'tag: custom_2_cache' in yaml
+    yaml = generate(pinned + pinned.replace('manual.example.org', 'two.example.org').replace('192.0.2.1', '192.0.2.2'))
+    assert 'tag: custom_2_cache' in yaml and 'tag: custom_3_cache' in yaml
+    sizes = [int(line.split(':')[1]) for line in yaml.splitlines() if line.strip().startswith('size:')]
+    assert min(sizes) >= 64 and sum(sizes) <= 16384
+    yaml = generate(custom.replace('dns.example.org', 'DoH.Example.Org') + " option dial_ip '192.0.2.55'\n")
+    assert 'dial_addr: "192.0.2.55:444"' in yaml
+    yaml = generate(custom.replace('dns.example.org', '[2001:db8::1]'))
+    assert 'dial_addr: "[2001:db8::1]:444"' in yaml
+
+    for rule in [custom, *(custom.replace('https://dns.example.org:444/dns-query', u) for u in (
+        'https://192.0.2.53/dns-%xx', '192.0.2.53', 'udp://192.0.2.53', 'tcp://192.0.2.53', 'https://host.invalid:65536/dns-query',
+        'https://127.0.0.1:0/dns-query', 'https://1.2.3.456/dns-query')),
+        custom.replace('dns.example.org', '-host.example.org') + " option dial_ip '192.0.2.55'\n",
+        "config forward\n option domain 'test.org'\n option target_type 'typo'\n",
+        "config whitelist_ip6\n option cidr 'bad::beef::bad'\n",
+        "config whitelist_ip6\n option cidr '2001:db8::1/129'\n",
+        "config override\n option domain 'test.org'\n option target_ip '::text'\n",
+        "config override\n option domain 'test.org'\n option record_type 'A'\n option target_ip '10.0.0.256'\n"]:
+        config.write_text(good + rule)
+        result = subprocess.run([*ucode, str(temp/"test.uc"), str(temp/"bad"), "1", "1070"],
+                                capture_output=True, cwd=temp)
+        assert result.returncode != 0 and not (temp/"bad/mosdns-v6dns.yaml").exists(), rule
+    for key, value in [('mosdns_port', n) for n in [53, 1070, 5336, 5337, 9091, 15353, 65536]] + [
+            ('cache_size', 9999999), ('lazy_cache_ttl', -1), ('cache_size', 'NaN')]:
+        config.write_text(good.replace("option enabled '1'", f"option enabled '1'\n option {key} '{value}'", 1))
+        result = subprocess.run([*ucode, str(temp/"test.uc"), str(temp/"bad"), "1", "1070"],
+                                capture_output=True, cwd=temp)
+        assert result.returncode != 0 and not (temp/"bad/mosdns-v6dns.yaml").exists(), (key, value)
+    print('PASS numeric DoH dial addresses, plaintext rejection, ports, bounds and IPv6 validation')

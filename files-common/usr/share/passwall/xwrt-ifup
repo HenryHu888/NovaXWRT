@@ -1,0 +1,51 @@
+#!/bin/sh
+# A lease renewal on the same uplink does not change a healthy URLTest group.
+# Other configurations, routes and incomplete starts use PassWall's restart.
+set -e
+. /usr/share/passwall/utils.sh
+state="$TMP_PATH/xwrt-uplink"
+fingerprint() {
+	[ "$(get_cache_var ACL_GLOBAL_node)" = novax_auto ] || return 1
+	[ "$(get_cache_var ENABLED_ACLS)" = 0 ] || return 1
+	[ "$(get_cache_var USE_TABLES)" = nftables ] || return 1
+	[ "$(uci -q get passwall.@global[0].enabled)" = 1 ] || return 1
+	[ "$(uci -q get passwall.novax_auto.protocol)" = _urltest ] || return 1
+	[ "$(uci -q get passwall.@global[0].node_socks_bind_local)" = 1 ] || return 1
+	[ "$(uci -q get passwall.@global[0].socks_enabled)" != 1 ] || return 1
+	[ "$(uci -q get passwall.@global_forwarding[0].ipv6_tproxy)" = 0 ] || return 1
+	[ ! -d "$TMP_ROUTE_PATH" ] || [ -z "$(ls -A "$TMP_ROUTE_PATH")" ] || return 1
+	[ ! -d "$TMP_IFACE_PATH" ] || [ -z "$(ls -A "$TMP_IFACE_PATH")" ] || return 1
+	local dev addr route
+	route="$(ip -4 route show default)" || return 1
+	dev="$(echo "$route" | awk '{for(i=1;i<NF;i++) if ($i=="dev") print $(i+1)}')"
+	case "$dev" in ''|*[!a-zA-Z0-9_.-]*) return 1 ;; esac
+	addr="$(ip -o -4 addr show dev "$dev" scope global | awk '{print $4}')"
+	[ -n "$addr" ] || return 1
+	printf '%s\n%s\n' "$route" "$addr"
+	sha256sum /etc/config/passwall /etc/config/network /etc/config/v6dns_policy
+}
+
+case "$1" in
+	record)
+		rm -f "$state"
+		if fp="$(fingerprint)"; then
+			printf '%s\n' "$fp" > "$state"
+		fi
+		;;
+	resume)
+		[ -s "$state" ] || exit 1
+		fp="$(fingerprint)" && [ "$fp" = "$(cat "$state")" ] || exit 1
+		grep -qx 'bind-addr 127.0.0.1' "$TMP_ACL_PATH/default/chinadns_ng.conf"
+		for proc in sing-box chinadns-ng mosdns dnsmasq; do pidof "$proc" >/dev/null; done
+		ip -4 rule show | grep -q 'fwmark 0x50005731 lookup 999'
+		ip -4 route show table 999 | grep -q '^local default dev lo'
+		nft list chain inet passwall PSW_MANGLE | grep -q tproxy
+		nft list chain inet passwall mangle_prerouting | grep -q PSW_DIVERT
+		/usr/sbin/v6dns-policy-apply sync
+		grep -q '^ok passwall_socks=1 ' /var/run/v6dns-policy.state
+		wan="$(get_wan_ips ip4)"
+		[ -n "$wan" ] || exit 1
+		for addr in $wan; do nft get element inet passwall psw_wan "{ $addr }" >/dev/null; done
+		;;
+	*) exit 2 ;;
+esac

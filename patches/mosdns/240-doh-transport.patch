@@ -1,0 +1,276 @@
+--- /dev/null
++++ b/pkg/upstream/doh_acquisition.go
+@@ -0,0 +1,113 @@
++package upstream
++
++import (
++	"context"
++	"crypto/tls"
++	"crypto/x509"
++	"net"
++	"net/http"
++	"net/http/httptrace"
++	"sync"
++	"time"
++
++	"golang.org/x/net/http2"
++)
++
++// The trust store is loaded by the normal verifier, once and without I/O to
++// the network. Avoid making a burst of first LAN requests wait for disk.
++var primeSystemRoots sync.Once
++
++// Limit simultaneous connection acquisition, never the number of active
++// requests. Two attempts may race if one of the first dials stalls.
++type dohAcquisition struct {
++	rt       http.RoundTripper
++	warm     *http2.Transport
++	pending  chan struct{}
++	reserve  chan struct{}
++	http1    chan struct{}
++	fallback sync.Once
++}
++
++// This transport only consults the pool attached by ConfigureTransports.
++// Never let an independent HTTP/2 dial bypass the managed TCP/SOCKS path.
++func reuseH2(t *http.Transport, h2 *http2.Transport) http.RoundTripper {
++	h2.DialTLSContext = func(context.Context, string, string, *tls.Config) (net.Conn, error) {
++		return nil, http2.ErrNoCachedConn
++	}
++	return shareDoH(t, h2)
++}
++
++func shareDoH(t http.RoundTripper, warm *http2.Transport) http.RoundTripper {
++	primeSystemRoots.Do(func() { go func() { _, _ = x509.SystemCertPool() }() })
++	return &dohAcquisition{rt: t, warm: warm, pending: make(chan struct{}, 2), reserve: make(chan struct{}, 1), http1: make(chan struct{})}
++}
++
++// Two dials cover an ordinary burst. When both stall, let one waiting
++// request use its own connection after a grace period. Only one waiter
++// owns the timer, even when many clients arrive simultaneously. This
++// does not duplicate a DNS request, extend its deadline or change routes.
++func (t *dohAcquisition) slot(done <-chan struct{}) chan struct{} {
++	select {
++	case <-t.http1:
++		return nil
++	default:
++	}
++	select {
++	case t.pending <- struct{}{}:
++		return t.pending
++	default:
++	}
++	select {
++	case <-done:
++		return nil
++	case <-t.http1:
++		return nil
++	case t.pending <- struct{}{}:
++		return t.pending
++	case t.reserve <- struct{}{}:
++	}
++	timer := time.NewTimer(250 * time.Millisecond)
++	defer timer.Stop()
++	select {
++	case <-done:
++	case <-t.http1:
++	case t.pending <- struct{}{}:
++		<-t.reserve
++		return t.pending
++	case <-timer.C:
++		return t.reserve
++	}
++	<-t.reserve
++	return nil
++}
++
++func (t *dohAcquisition) RoundTrip(req *http.Request) (*http.Response, error) {
++	// Established HTTP/2 streams need neither a dial slot nor a trace.
++	// Only a pool miss can fall through. Never replay a transmitted query.
++	if t.warm != nil && req.URL.Scheme == "https" && req.Body == nil {
++		if err := req.Context().Err(); err != nil {
++			return nil, err
++		}
++		resp, err := t.warm.RoundTripOpt(req, http2.RoundTripOpt{OnlyCachedConn: true})
++		if err != http2.ErrNoCachedConn {
++			return resp, err
++		}
++	}
++	slot := t.slot(req.Context().Done())
++	if slot == nil {
++		if err := req.Context().Err(); err != nil {
++			return nil, err
++		}
++		return t.rt.RoundTrip(req)
++	}
++	// A failed dial may never call GotConn; retries may call it more than once.
++	release := sync.OnceFunc(func() { <-slot })
++	defer release()
++	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
++		if c, ok := info.Conn.(*tls.Conn); !ok || c.ConnectionState().NegotiatedProtocol != "h2" {
++			t.fallback.Do(func() { close(t.http1) })
++		}
++		release()
++	}}
++	return t.rt.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
++}
+--- a/pkg/upstream/upstream.go
++++ b/pkg/upstream/upstream.go
+@@ -67,6 +67,8 @@
+ }
+ 
+ type Opt struct {
++	ShareDoH bool // Share initial HTTP/2 dials only for opted-in DoH resolvers.
++
+ 	// DialAddr specifies the address the upstream will
+ 	// actually dial to in the network layer by overwriting
+ 	// the address inferred from upstream url.
+@@ -447,6 +449,13 @@
+ 			}
+ 			t1 := &http.Transport{
+ 				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) { // overwrite server addr
++					// Transport dials can outlive their original requests. Bound
++					// the local SOCKS negotiation, including stalled replies.
++					if opt.ShareDoH && opt.Socks5 != "" {
++						var cancel context.CancelFunc
++						ctx, cancel = context.WithTimeout(ctx, tlsHandshakeTimeout)
++						defer cancel()
++					}
+ 					c, err := tcpDialer(ctx)
+ 					c = wrapConn(c, opt.EventObserver)
+ 					return c, err
+@@ -469,6 +478,11 @@
+ 			t2.ReadIdleTimeout = time.Second * 30
+ 			t2.PingTimeout = time.Second * 5
+ 			t = t1
++			if opt.ShareDoH {
++				// Reuse a modest number of idle HTTP/1.1 connections after a burst.
++				t1.MaxIdleConnsPerHost = 8
++				t = reuseH2(t1, t2)
++			}
+ 		}
+ 
+ 		u, err := doh.NewUpstream(addrURL.String(), t, opt.Logger)
+--- a/pkg/upstream/doh/upstream.go
++++ b/pkg/upstream/doh/upstream.go
+@@ -27,6 +27,7 @@
+ 	"io"
+ 	"net/http"
+ 	urlpkg "net/url"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/IrineSistiana/mosdns/v5/pkg/dnsutils"
+@@ -40,17 +41,14 @@
+ 	defaultDoHTimeout = time.Second * 6
+ )
+ 
+-var nopLogger = zap.NewNop()
+-
+ // Upstream is a DNS-over-HTTPS (RFC 8484) upstream.
+ type Upstream struct {
+ 	rt          http.RoundTripper
+-	logger      *zap.Logger // non-nil
+ 	urlTemplate *urlpkg.URL
+ 	reqTemplate *http.Request
+ }
+ 
+-func NewUpstream(endPoint string, rt http.RoundTripper, logger *zap.Logger) (*Upstream, error) {
++func NewUpstream(endPoint string, rt http.RoundTripper, _ *zap.Logger) (*Upstream, error) {
+ 	req, err := http.NewRequest(http.MethodGet, endPoint, nil)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to parse http request, %w", err)
+@@ -59,12 +57,8 @@
+ 	req.Header["Accept"] = []string{"application/dns-message"}
+ 	req.Header["User-Agent"] = nil // Don't let go http send a default user agent header.
+ 
+-	if logger == nil {
+-		logger = nopLogger
+-	}
+ 	return &Upstream{
+ 		rt:          rt,
+-		logger:      logger,
+ 		urlTemplate: req.URL,
+ 		reqTemplate: req,
+ 	}, nil
+@@ -98,37 +92,16 @@
+ 	// See: https://tools.ietf.org/html/rfc8484#section-6.
+ 	base64.RawURLEncoding.Encode(queryBuf[p:], wire)
+ 
+-	type res struct {
+-		r   *[]byte
+-		err error
++	// Keep the caller deadline. A canceled hedge must release its HTTP/2
++	// stream and must never leave an unclaimed response in a channel.
++	ctx, cancel := context.WithTimeout(ctx, defaultDoHTimeout)
++	defer cancel()
++	r, err := u.exchange(ctx, utils.BytesToStringUnsafe(queryBuf))
++	if err != nil {
++		return nil, err
+ 	}
+-
+-	resChan := make(chan res, 1)
+-	go func() {
+-		// We overwrite the ctx with a fixed timeout context here.
+-		// Because the http package may close the underlay connection
+-		// if the context is done before the query is completed. This
+-		// reduces the connection reuse efficiency.
+-		ctx, cancel := context.WithTimeout(context.Background(), defaultDoHTimeout)
+-		defer cancel()
+-		r, err := u.exchange(ctx, utils.BytesToStringUnsafe(queryBuf))
+-		if err != nil {
+-			u.logger.Check(zap.WarnLevel, "exchange failed").Write(zap.Error(err))
+-		}
+-		resChan <- res{r: r, err: err}
+-	}()
+-
+-	select {
+-	case <-ctx.Done():
+-		return nil, context.Cause(ctx)
+-	case res := <-resChan:
+-		r := res.r
+-		err := res.err
+-		if r != nil {
+-			binary.BigEndian.PutUint16(*r, binary.BigEndian.Uint16(q))
+-		}
+-		return r, err
+-	}
++	binary.BigEndian.PutUint16(*r, binary.BigEndian.Uint16(q))
++	return r, nil
+ }
+ 
+ func (u *Upstream) exchange(ctx context.Context, dnsQuery string) (*[]byte, error) {
+@@ -142,24 +115,25 @@
+ 	}
+ 	defer resp.Body.Close()
+ 
+-	// check status code
+ 	if resp.StatusCode != http.StatusOK {
+-		body1k, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+-		if body1k != nil {
+-			return nil, fmt.Errorf("bad http status codes %d with body [%s]", resp.StatusCode, body1k)
+-		}
+-		return nil, fmt.Errorf("bad http status codes %d", resp.StatusCode)
++		return nil, fmt.Errorf("unexpected DoH status %d", resp.StatusCode)
+ 	}
+-
++	media, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
++	if !strings.EqualFold(strings.TrimSpace(media), "application/dns-message") {
++		return nil, fmt.Errorf("unexpected DoH content type")
++	}
+ 	bb := bufPool4k.Get()
+ 	defer bufPool4k.Release(bb)
+-	_, err = bb.ReadFrom(io.LimitReader(resp.Body, dns.MaxMsgSize))
++	_, err = bb.ReadFrom(io.LimitReader(resp.Body, dns.MaxMsgSize+1))
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to read http body: %w", err)
+ 	}
+ 	if bb.Len() < dnsutils.DnsHeaderLen {
+ 		return nil, dnsutils.ErrPayloadTooSmall
+ 	}
++	if bb.Len() > dns.MaxMsgSize {
++		return nil, fmt.Errorf("oversized DoH reply")
++	}
+ 	payload := pool.GetBuf(bb.Len())
+ 	copy(*payload, bb.Bytes())
+ 	return payload, nil

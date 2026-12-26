@@ -87,4 +87,7 @@ def summarize(paths):
 
 
 if __name__ == "__main__":
-    print(json.dumps(summarize([Path(p) for p in sys.argv[1:]]), indent=2))
+    report = summarize([Path(p) for p in sys.argv[1:]])
+    print(json.dumps(report, indent=2))
+    if report["incomplete"] or any(row["failed"] for group in ("dns", "https") for row in report[group].values()):
+        raise SystemExit(1)

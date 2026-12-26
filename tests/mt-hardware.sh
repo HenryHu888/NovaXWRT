@@ -1,7 +1,7 @@
 #!/bin/sh
 # Only run as PID 1 in the disposable ARM sysupgrade chroot, with no sysfs.
 set -e
-[ "$$" = 1 ] && [ ! -e /sys/class/net ] && [ -f /etc/novaxwrt_version ] || exit 2
+[ "$$" = 1 ] && [ ! -e /sys/class/net ] && [ -f /etc/xwrt_version ] || exit 2
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mkdir -p /tmp/.uci /tmp/lock /tmp/run /tmp/hw/proc/irq /tmp/hw/proc/sys/net/bridge /tmp/hw/sys/devices/system/cpu/cpufreq/policy0
 cd /tmp/hw

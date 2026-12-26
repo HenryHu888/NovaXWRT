@@ -76,6 +76,16 @@ uci -q batch <<-EOF
 	set firewall.v6dns_hijack_53_v6.target='DNAT'
 	set firewall.v6dns_hijack_53_v6.enabled='1'
 
+	# Fail closed if a forwarded DNS packet missed the prerouting redirect.
+	set firewall.v6dns_forward_53=rule
+	set firewall.v6dns_forward_53.name='Reject-LAN-WAN-DNS-53'
+	set firewall.v6dns_forward_53.src='lan'
+	set firewall.v6dns_forward_53.dest='wan'
+	set firewall.v6dns_forward_53.proto='tcp udp'
+	set firewall.v6dns_forward_53.dest_port='53'
+	set firewall.v6dns_forward_53.target='REJECT'
+	set firewall.v6dns_forward_53.enabled='1'
+
 	# Output only: DNS from the router must not fall through to a WAN resolver.
 	set firewall.v6dns_output_53=rule
 	set firewall.v6dns_output_53.name='Reject-Router-WAN-DNS-53'

@@ -24,7 +24,19 @@ parser.add_argument("--scenario", choices=("full", "fresh", "doh", "hot", "proxy
                     help="Failures before the same successful import and reboot checks")
 parser.add_argument("--power-cycle", action="store_true",
                     help="Shut down cleanly and boot a second process on the same disk and EFI variables")
+profiles = {
+    "base": None,
+    "devices": "novax-devices-guest.sh",
+    "wan-proxy": "wan-proxy-guest.sh",
+    "wan-resume": "wan-resume-guest.sh",
+    "bench-lan": "bench-lan-guest.sh",
+    "bench-flow": "bench-flow-guest.sh",
+}
+parser.add_argument("--profile", choices=profiles, default="base")
 args = parser.parse_args()
+one_boot = args.profile not in ("base", "devices")
+if one_boot and args.scenario != "fresh":
+    parser.error("WAN and benchmark profiles require --scenario fresh")
 assert re.fullmatch("[0-9a-f]{40}", args.revision)
 
 
@@ -94,11 +106,11 @@ def check_guest(proc, stages):
                 print(f"STEP {stage}/{name}", flush=True)
             else:
                 print(f"PASS {stage}/{name}", flush=True)
-        send("sync; " + ("reboot" if stage == "first" and not args.power_cycle else "poweroff"))
+        send("sync; " + ("reboot" if stage == "first" and not (one_boot or args.power_cycle) else "poweroff"))
     assert proc.wait(timeout=45 * multiplier) == 0
 
 
-with tempfile.TemporaryDirectory(prefix="novax-qemu-", dir=".") as scratch:
+with tempfile.TemporaryDirectory(prefix="xwrt-qemu-", dir=".") as scratch:
     lab = Path(scratch)
     data = lab / "tmp"
     data.mkdir(mode=0o700)
@@ -106,6 +118,9 @@ with tempfile.TemporaryDirectory(prefix="novax-qemu-", dir=".") as scratch:
     code, template = find_ovmf(args.ovmf)
     shutil.copyfile(template, lab / "vars.fd")
     shutil.copyfile(tests / "guest-check.sh", data / "guest-check.sh")
+    if profiles[args.profile]:
+        shutil.copyfile(tests / profiles[args.profile], data / "profile.sh")
+    (data / "profile").write_text(args.profile)
     shutil.copy(args.fixture, data / "mock-isp")
     (data / "novax-lab").write_text(secrets.token_hex(18))
     (data / "revision").write_text(args.revision)
@@ -133,10 +148,12 @@ exit 0
            "-drive", "if=virtio,format=qcow2,file=router.qcow2",
            "-drive", "if=virtio,format=raw,readonly=on,file=data.tar"]
     # Pair LAN with client and WAN with ISP. No other NIC or network backend.
-    for i in range(4):
-        cmd.extend(["-netdev", f"hubport,id=n{i},hubid={i % 2}", "-device",
+    for i in range(7 if args.profile == "devices" else 4):
+        cmd.extend(["-netdev", f"hubport,id=n{i},hubid={i % 2 if i < 4 else 0}", "-device",
                     f"virtio-net-pci,netdev=n{i},mac=02:00:00:00:20:0{i}"])
     boots = (("first",), ("reboot",)) if args.power_cycle else (("first", "reboot"),)
+    if one_boot:
+        boots = (("first",),)
     for stages in boots:
         with subprocess.Popen(cmd, cwd=lab, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
             try:
@@ -148,3 +165,4 @@ exit 0
                         vm.wait(timeout=10)
                     except subprocess.TimeoutExpired:
                         vm.kill()
+                        vm.wait()

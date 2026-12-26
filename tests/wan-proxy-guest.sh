@@ -6,6 +6,8 @@ step native-queues
 test "$(uci get network.globals.packet_steering)" = 1
 test "$(uci get irqbalance.irqbalance.enabled)" = 1
 test -x /etc/rc.d/S90irqbalance
+test "$(cat /proc/sys/net/core/default_qdisc)" = fq
+test "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" = bbr
 test ! -e /etc/init.d/mtk_smp
 test ! -e /lib/novax-hnat.sh
 for nic in eth0 eth1; do
@@ -125,7 +127,12 @@ uci set v6dns_policy.manual.match_type=full
 uci set v6dns_policy.manual.target_type=custom
 uci set v6dns_policy.manual.upstream=https://223.5.5.5/dns-query
 uci commit v6dns_policy
+# A changed configuration must invalidate the saved uplink.
+if /usr/share/passwall/xwrt-ifup resume; then exit 1; fi
+/etc/init.d/passwall restart
 /usr/sbin/v6dns-policy-apply apply
+test -s /tmp/etc/passwall/xwrt-uplink
+passed changed-uplink
 for host in node manual; do
 	d=$(direct_count)
 	ip netns exec client dig +short +tries=1 +time=6 @"$gw" "$host.probe.audit.example.org" A |grep -qx '11.0.0.2'
@@ -159,6 +166,10 @@ fresh down-1
 fresh recovered
 guard recovery
 
+services() {
+	for proc in mosdns sing-box chinadns-ng; do pidof "$proc" || return 1; done
+}
+before=$(services)
 for cycle in 1 2; do
 	step "cycle-$cycle-down"
 	ifdown wan
@@ -182,6 +193,8 @@ for cycle in 1 2; do
 	started=$(uptime_cs)
 	ifup wan
 	for i in $(seq 1 15); do
+		if ip -4 route show default | grep -q '^default'; then route=up; else route=down; fi
+		step "route-$cycle-$i-$route"
 		probe "resume-$cycle-$i"
 		step "elapsed-$cycle-$i-cs-$(($(uptime_cs)-started))"
 		sleep 1
@@ -192,6 +205,10 @@ for cycle in 1 2; do
 	done
 	agent proxy
 	isp_ready
+	local_resolver
+	step "continuity-$cycle"
+	test "$(services)" = "$before"
+	passed "continuity-$cycle"
 	for i in 1 2 3 4 5; do fresh "post-$cycle-$i";done
 	v6 "post-$cycle"
 	guard "post-$cycle"

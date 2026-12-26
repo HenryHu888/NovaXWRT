@@ -18,6 +18,7 @@ sed -i 's/return poll.add(L.bind(this.poll_status, this, includes, containers))/
 cp "$project/luci/overview.js" "$view/index.js"
 test -f package/feeds/vantage/luci-theme-vantage/Makefile
 test -f package/feeds/vantage/luci-app-vantage/Makefile
+cp "$project"/luci/brand/* "feeds/vantage/luci-theme-vantage/htdocs/luci-static/vantage/"
 cp "$project/luci/novax-notices.ut" feeds/luci/modules/luci-base/ucode/template/
 
 # Pin the initial domain lists. Successful PassWall updates publish new digests.

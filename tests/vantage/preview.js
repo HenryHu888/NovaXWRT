@@ -9,6 +9,7 @@ const path = require('node:path');
 const project = path.resolve(__dirname, '../..');
 const src = path.resolve(process.argv[2]);
 const stock = process.argv.includes('--stock');
+const hostName = stock ? 'Lantern' : 'XWRT';
 const before = process.argv.includes('--before');
 const dev = process.argv.includes('--dev');
 const en = process.argv.includes('--en');
@@ -114,7 +115,7 @@ function clientReply(method, args) {
 	return {ok:false, error:'changed'};
 }
 const uci = {
-	system: { system: ['system', { hostname:'Lantern', timezone:'UTC', zonename:'UTC' }] },
+	system: { system: ['system', { hostname:hostName, timezone:'UTC', zonename:'UTC' }] },
 	network: { lan: ['interface', { proto:'static', device:'br-lan', ipaddr:'192.0.2.1', netmask:'255.255.255.0' }],
 		wan:['interface', { proto:'dhcp', device:'eth1' }], lanbridge:['device', { name:'br-lan', type:'bridge', ports:['lan1','lan2'] }] },
 	wireless: { radio0:['wifi-device',{ type:'mac80211', channel:'6', band:'2g', htmode:'HE20', country:'AU' }],
@@ -130,7 +131,7 @@ const uci = {
 	mosdns: { config:['mosdns',{ enabled:'1', listen_port:'5335', configfile:'/var/etc/mosdns.yaml' }] },
 	v6dns_policy: { global:['global',{ enabled:'1', hijack_dns53:'1', block_dot853:'0' }],
 		doc:['override',{ enabled:'1', match_type:'full', domain:'media.example.org', record_type:'AAAA', target_ip:'2001:db8:1234:2345:3456:4567:5678:6789' }],
-		foo:['forward',{ enabled:'1', match_type:'domain', domain:'example.net', target_type:'direct', allow_aaaa:'1', remark:'Lab' }],
+		foo:['forward',{ enabled:'1', match_type:'domain', domain:'example.net', target_type:'domestic_doh', allow_aaaa:'1', remark:'Lab' }],
 		bar:['whitelist_domain',{ enabled:'1', match_type:'domain', domain:'example.org', remark:'Lab' }],
 		baz:['whitelist_ip6',{ enabled:'1', cidr:'2001:db8:0:1:2345:6789:8765:4321/128', remark:'Lab' }] },
 	vantage_theme: { appearance: ['appearance', {}] }
@@ -152,7 +153,7 @@ function response(req) {
 			return reply({ model:wifi?'Example Board':'Generic x86_64', release:'25.12-SNAPSHOT',
 				kernel:'6.12.118', uptime:198000, memory:{total:536870912,available:316669952}, load:[16900,14500,13620],
 				busy:97000+39*samples,total:480000+400*samples,frequency:wifi?1300000:0,leases:12,connections:438,
-				wan:!scenario.has('offline'),ipv6:true,protocol:uiMode,wifi,dns:true,proxy:false,ppe:wifi?[41,23]:[] });
+				wan:!scenario.has('offline'),ipv6:true,protocol:uiMode,wifi,dns:true,proxy:false,proxy_required:scenario.has('waiting'),ppe:wifi?[41,23]:[] });
 		}
 		if (method === 'get_state' && busyReads > 0) {
 			busyReads--;
@@ -191,7 +192,7 @@ function response(req) {
 		if (method === 'dig_test') return reply({ok:true,port53:{A:['192.0.2.4'],AAAA:['2001:db8:2234:5487:1234:5472:3456:7788']},port5335:{A:['192.0.2.4']}});
 		return reply({ok:true});
 	}
-	if (obj === 'system' && method === 'board') return reply({ ...fx.board,hostname:'Lantern',model:'Example Board', release:{...fx.board.release, version:'25.12'} });
+	if (obj === 'system' && method === 'board') return reply({ ...fx.board,hostname:hostName,model:'Example Board', release:{...fx.board.release, version:'25.12'} });
 	if (obj === 'luci' && method === 'getFeatures') return reply({ipv6:true, dnsmasq:{dhcp:true,dhcpv6:true},hostapd:{sae:true},wpasupplicant:{sae:true},firewall4:true});
 	if (obj === 'luci' && method === 'getTimezones') return reply({UTC:{tzstring:'UTC'}});
 	if (obj === 'network' && method === 'get_proto_handlers') return reply({dhcp:{},static:{}});
@@ -240,9 +241,9 @@ function page(route,url) {
 		theme:'vantage', media:'/luci-static/vantage', resource:'/luci-static/resources', pkgs_update_time:1,
 		ctx:{authsession:login ? null : 'demo',authtoken:'demo',request_path:seg,path:seg,authacl:{},authuser:'demo'},
 		dispatcher:{ lang, build_url:(...parts) => [script,...parts].join('/'), rollback_pending:()=>null,lookup:p=>!!pages[p] },
-		version:{distname:stock?'OpenWrt':'NovaXWRT',distversion:'25.12',luciname:'LuCI',luciversion:'25.12'},
+		version:{distname:stock?'OpenWrt':'XWRT',distversion:'25.12',luciname:'LuCI',luciversion:'25.12'},
 		http:{ getenv:k=>({SCRIPT_NAME:script,PATH_INFO:'/'+route,DOCUMENT_ROOT:'/www'})[k], formvalue:k=>scenario.get(k), prepare_content(){} },
-		uci:{ get:()=>null, get_all:()=>null, foreach(){}, get_first:()=>'Lantern' },
+		uci:{ get:()=>null, get_all:()=>null, foreach(){}, get_first:()=>hostName },
 		ubus:{call:()=>({rootfs_type:scenario.has('recovery')?'initramfs':'squashfs'})},
 		config:{main:{},apply:{}}, dispatched, _:trans
 	};
@@ -298,5 +299,5 @@ const server = http.createServer(async (req,res)=>{
 });
 server.listen(port,'127.0.0.1',()=>{
 	origin = 'http://127.0.0.1:' + server.address().port;
-	console.log(origin, stock?'OpenWrt':'NovaXWRT',before?'baseline':'preview');
+	console.log(origin, stock?'OpenWrt':'XWRT',before?'baseline':'preview');
 });

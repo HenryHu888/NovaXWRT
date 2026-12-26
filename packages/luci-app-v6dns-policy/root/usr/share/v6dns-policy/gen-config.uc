@@ -8,30 +8,42 @@ let stage_dir = ARGV[0] || '/tmp/v6dns-policy.stage';
 let proxy_required = (ARGV[1] === '1');
 let passwall_port = ARGV[2] || '1070';
 
+function save(path, data) {
+	assert(writefile(`${stage_dir}/${path}`, data) === length(data), 'Cannot write DNS policy');
+}
+
 function yaml_str(s) {
-	let v = replace(`${s || ''}`, /\\/g, '\\\\');
-	v = replace(v, /"/g, '\\"');
-	return `"${v}"`;
+	return sprintf('%J', s);
 }
 
 function clean_domain(d) {
-	let v = lc(trim(`${d || ''}`));
-	v = replace(v, /^\.+|\.+$/g, '');
-	if (!length(v) || !match(v, /^[a-z0-9._-]+$/))
-		return null;
+	let v = replace(lc(trim(d || '')), /^\.+|\.+$/g, '');
+	if (!length(v) || length(v) > 253 || !match(v, /^[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})*$/))
+		die('Invalid domain rule');
 	return v;
 }
 
-function is_ipv4(ip) {
-	return !!match(`${ip || ''}`, /^([0-9]{1,3}\.){3}[0-9]{1,3}$/);
+function ip_size(ip) {
+	let bytes = iptoarr(ip);
+	return bytes ? length(bytes) : 0;
 }
 
-function is_ipv6(ip) {
-	return !!match(`${ip || ''}`, /^[0-9a-fA-F:]+$/) && index(`${ip || ''}`, ':') >= 0;
+function valid_port(v) {
+	return !!match(v, /^[1-9][0-9]{0,4}$/) && int(v) <= 65535;
 }
 
-function is_ipv6_cidr(cidr) {
-	return !!match(`${cidr || ''}`, /^[0-9a-fA-F:]+(\/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?$/) && index(`${cidr || ''}`, ':') >= 0;
+// Pin the socket to a literal address. The URL still supplies the TLS identity.
+function doh_target(url, dial) {
+	let parts = match(url, /^https:\/\/([a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(:([0-9]+))?(\/[a-zA-Z0-9_~.%\/+-]+)$/);
+	if (!parts || (parts[3] && !valid_port(parts[3])) ||
+	    index(replace(parts[4], /%[a-fA-F0-9]{2}/g, ''), '%') >= 0)
+		die('Expected an HTTPS DNS URL');
+	let host = lc(replace(parts[1], /^\[|\]$/g, ''));
+	let ip = ip_size(host) ? host : trim(dial || '');
+	if (!ip_size(ip) || (!ip_size(host) && (!match(host, /[a-z]/) || host != clean_domain(host) ||
+	    match(host, /(^|\.)-|-(\.|$)/))))
+		die('Expected a numeric DoH dial address');
+	return (ip_size(ip) == 16 ? '[' + ip + ']' : ip) + ':' + (parts[3] || '443');
 }
 
 function rule_expr(match_type, domain) {
@@ -43,24 +55,26 @@ function rule_expr(match_type, domain) {
 }
 
 let cur = cursor();
-cur.load('v6dns_policy');
+assert(cur.load('v6dns_policy'), 'Missing DNS policy');
 
 let mosdns_port = cur.get('v6dns_policy', 'global', 'mosdns_port') || '5335';
-// :5335 is the unclassified system entry. Only loopback ChinaDNS uses
-// the tagged entries. An invalid port must not alias those listeners.
-if (!match(mosdns_port, /^[1-9][0-9]{0,4}$/) || int(mosdns_port) > 65535 ||
-    int(mosdns_port) == 5336 || int(mosdns_port) == 5337)
+let reserved = [53, 5336, 5337, 9091, 15353];
+if (!valid_port(mosdns_port) || int(mosdns_port) in reserved)
 	die('Invalid managed DNS port');
-if (proxy_required && (!match(passwall_port, /^[1-9][0-9]{0,4}$/) || int(passwall_port) > 65535))
+if (proxy_required && (!valid_port(passwall_port) || int(passwall_port) in reserved || passwall_port == mosdns_port))
 	die('Invalid SOCKS port');
 
-let cache_size = int(cur.get('v6dns_policy', 'global', 'cache_size') || '16384');
-if (cache_size < 1024)
-	cache_size = 16384;
+function setting(name, fallback, low, high) {
+	let n = cur.get('v6dns_policy', 'global', name);
+	if (n == null)
+		return fallback;
+	if (!match(n, /^[0-9]{1,7}$/) || int(n) < low || int(n) > high)
+		die('Invalid ' + name);
+	return int(n);
+}
 
-let lazy_ttl = int(cur.get('v6dns_policy', 'global', 'lazy_cache_ttl') || '86400');
-if (lazy_ttl < 60)
-	lazy_ttl = 86400;
+let cache_size = setting('cache_size', 16384, 1024, 262144);
+let lazy_ttl = setting('lazy_cache_ttl', 86400, 0, 86400);
 
 mkdir(stage_dir, 0755);
 mkdir(`${stage_dir}/rules`, 0755);
@@ -70,19 +84,19 @@ mkdir(`${stage_dir}/rules`, 0755);
 let endpoints = [];
 let chn_direct = false, use_gfw = false;
 if (proxy_required) {
-	cur.load('passwall');
+	assert(cur.load('passwall'), 'Missing proxy configuration');
 	chn_direct = (cur.get('passwall', '@global[0]', 'chn_list') || 'direct') === 'direct';
 	use_gfw = cur.get('passwall', '@global[0]', 'use_gfw_list') !== '0';
 	cur.foreach('passwall', 'nodes', function(node) {
 		let host = replace(lc(trim(node.address || '')), /[.]$/, '');
-		if (host && !is_ipv4(host) && length(host) <= 253 &&
-		    match(host, /^[a-z0-9_-]+([.][a-z0-9_-]+)+$/))
+		if (host && !ip_size(host) && length(host) <= 253 &&
+		    match(host, /^[a-z0-9_-]{1,63}([.][a-z0-9_-]{1,63})+$/))
 			push(endpoints, 'full:' + host);
 	});
 }
 
 let overrides = [];
-let forwards = [];
+let forwards = [], custom = {};
 let allow_aaaa_rules = [];
 let force_ipv6_rules = [];
 let static_ip6_entries = [];
@@ -93,30 +107,20 @@ cur.foreach('v6dns_policy', 'override', function(s) {
 	if ((s.enabled ?? '1') !== '1')
 		return;
 	let dom = clean_domain(s.domain);
-	if (!dom)
-		return;
 	let rtype = uc(trim(s.record_type || 'AAAA'));
 	let ip = trim(s.target_ip || '');
-	if (rtype === 'AAAA' && !is_ipv6(ip))
-		return;
-	if (rtype === 'A' && !is_ipv4(ip))
-		return;
-	if (rtype !== 'A' && rtype !== 'AAAA')
-		return;
+	if (!((rtype === 'AAAA' && ip_size(ip) == 16) || (rtype === 'A' && ip_size(ip) == 4)))
+		die('Invalid override address');
 
 	let mtype = (s.match_type === 'domain') ? 'domain' : 'full';
 	let block_other = (s.block_other_family === '1');
 	let allow_fw = (s.allow_fw_ipv6 ?? (rtype === 'AAAA' ? '1' : '0')) === '1';
 
 	push(overrides, {
-		idx: length(overrides) + 1,
-		match_type: mtype,
-		domain: dom,
 		expr: rule_expr(mtype, dom),
 		record_type: rtype,
 		target_ip: ip,
-		block_other: block_other,
-		allow_fw: allow_fw
+		block_other: block_other
 	});
 
 	if (rtype === 'AAAA' && allow_fw)
@@ -128,29 +132,29 @@ cur.foreach('v6dns_policy', 'forward', function(s) {
 	if ((s.enabled ?? '1') !== '1')
 		return;
 	let dom = clean_domain(s.domain);
-	if (!dom)
-		return;
 	let mtype = s.match_type || 'domain';
-	if (mtype !== 'domain' && mtype !== 'full' && mtype !== 'keyword')
-		mtype = 'domain';
+	if (!(mtype in ['domain', 'full', 'keyword']))
+		die('Invalid forward match');
 	let ttype = s.target_type || 'domestic_doh';
+	if (!(ttype in ['domestic_doh', 'passwall_proxy', 'custom']))
+		die('Invalid forward target');
 	let upstream = trim(s.upstream || '');
-	if (ttype === 'custom' && !length(upstream))
-		return;
+	let dial = ttype === 'custom' ? doh_target(upstream, s.dial_ip) : null;
 
 	let allow_aaaa = (s.allow_aaaa === '1');
 	let allow_private = (s.allow_private === '1');
 
 	let expr = rule_expr(mtype, dom);
-	push(forwards, {
-		idx: length(forwards) + 1,
-		match_type: mtype,
-		domain: dom,
-		expr: expr,
-		target_type: ttype,
-		upstream: upstream,
-		allow_aaaa: allow_aaaa
-	});
+	let route = 'goto domestic_route';
+	if (ttype === 'custom') {
+		let key = upstream + ' ' + dial;
+		if (!custom[key])
+			custom[key] = { name: 'custom_' + (length(forwards) + 1), upstream, dial };
+		route = 'goto ' + custom[key].name + '_route';
+	}
+	else if (ttype === 'passwall_proxy')
+		route = proxy_required ? 'goto proxy_route' : 'reject 2';
+	push(forwards, { expr, route });
 
 	if (allow_aaaa)
 		push(allow_aaaa_rules, expr);
@@ -163,8 +167,6 @@ cur.foreach('v6dns_policy', 'whitelist_domain', function(s) {
 	if ((s.enabled ?? '1') !== '1')
 		return;
 	let dom = clean_domain(s.domain);
-	if (!dom)
-		return;
 	let mtype = (s.match_type === 'full') ? 'full' : 'domain';
 	let expr = rule_expr(mtype, dom);
 	push(allow_aaaa_rules, expr);
@@ -177,33 +179,29 @@ cur.foreach('v6dns_policy', 'whitelist_ip6', function(s) {
 	if ((s.enabled ?? '1') !== '1')
 		return;
 	let cidr = trim(s.cidr || '');
-	if (!is_ipv6_cidr(cidr))
-		return;
+	let parts = split(cidr, '/');
+	if (length(parts) > 2 || ip_size(parts[0]) != 16 ||
+	    (length(parts) == 2 && !match(parts[1], /^(0|[1-9][0-9]?|1[01][0-9]|12[0-8])$/)))
+		die('Invalid IPv6 prefix');
 	push(static_ip6_entries, cidr);
 });
 
 let rules_runtime_dir = '/var/etc/v6dns-policy/rules';
 
-// Write helper rule files
-writefile(`${stage_dir}/rules/ipv6_allowed_domains.txt`,
-	length(allow_aaaa_rules) ? join('\n', uniq(allow_aaaa_rules)) + '\n' : '');
-writefile(`${stage_dir}/rules/force_ipv6_domains.txt`,
-	length(force_ipv6_rules) ? join('\n', uniq(force_ipv6_rules)) + '\n' : '');
-writefile(stage_dir + '/rules/proxy_endpoints.txt',
-	length(endpoints) ? join('\n', uniq(endpoints)) + '\n' : '');
-
-for (let ov in overrides) {
-	writefile(`${stage_dir}/rules/ov_${ov.idx}.txt`, `${ov.expr}\n`);
-}
-for (let fw in forwards) {
-	writefile(`${stage_dir}/rules/fwd_${fw.idx}.txt`, `${fw.expr}\n`);
+function list(path, items) {
+	save(path, length(items) ? join('\n', uniq(items)) + '\n' : '');
 }
 
-// Write sidecar lists for shell applier (nftables + dnsmasq)
-writefile(`${stage_dir}/static_ip6.list`,
-	length(static_ip6_entries) ? join('\n', uniq(static_ip6_entries)) + '\n' : '');
-writefile(`${stage_dir}/rebind_domains.list`,
-	length(rebind_domains) ? join('\n', uniq(rebind_domains)) + '\n' : '');
+list('rules/ipv6_allowed_domains.txt', allow_aaaa_rules);
+list('rules/force_ipv6_domains.txt', force_ipv6_rules);
+list('rules/proxy_endpoints.txt', endpoints);
+list('rebind_domains.list', rebind_domains);
+
+// nft commits a complete batch or leaves the old set intact.
+let batch = 'flush set inet fw4 ipv6_allow_static\n';
+if (length(static_ip6_entries))
+	batch += 'add element inet fw4 ipv6_allow_static { ' + join(', ', uniq(static_ip6_entries)) + ' }\n';
+save('static_ip6.nft', batch);
 
 // Build MosDNS v5 YAML
 let y = [];
@@ -227,111 +225,68 @@ if (chn_direct) {
 	}
 }
 
-// Domain / IP sets
-push(y, '  - tag: proxy_endpoints');
-push(y, '    type: domain_set');
-push(y, '    args:');
-push(y, '      files:');
-push(y, `        - ${yaml_str(rules_runtime_dir + '/proxy_endpoints.txt')}`);
-push(y, '');
-
-push(y, '  - tag: ipv6_allowed_domains');
-push(y, '    type: domain_set');
-push(y, '    args:');
-push(y, '      files:');
-push(y, `        - ${yaml_str(rules_runtime_dir + '/ipv6_allowed_domains.txt')}`);
-push(y, '');
-
-push(y, '  - tag: force_ipv6_domains');
-push(y, '    type: domain_set');
-push(y, '    args:');
-push(y, '      files:');
-push(y, `        - ${yaml_str(rules_runtime_dir + '/force_ipv6_domains.txt')}`);
-push(y, '');
-
-for (let ov in overrides) {
-	push(y, `  - tag: ov_dom_${ov.idx}`);
+for (let name in ['proxy_endpoints', 'ipv6_allowed_domains', 'force_ipv6_domains']) {
+	push(y, `  - tag: ${name}`);
 	push(y, '    type: domain_set');
 	push(y, '    args:');
-	push(y, '      files:');
-	push(y, `        - ${yaml_str(rules_runtime_dir + '/ov_' + ov.idx + '.txt')}`);
-	push(y, '');
+	push(y, `      files: [${yaml_str(rules_runtime_dir + '/' + name + '.txt')}]`);
 }
 
-for (let fw in forwards) {
-	push(y, `  - tag: fwd_dom_${fw.idx}`);
-	push(y, '    type: domain_set');
+// Share a transport only when the HTTPS identity and pinned socket agree.
+function forward(name, servers, delay, proxy) {
+	push(y, `  - tag: ${name}`);
+	push(y, '    type: forward');
 	push(y, '    args:');
-	push(y, '      files:');
-	push(y, `        - ${yaml_str(rules_runtime_dir + '/fwd_' + fw.idx + '.txt')}`);
-	push(y, '');
-
-	if (fw.target_type === 'custom') {
-		let addr = fw.upstream;
-		if (!match(addr, /^(udp|tcp|tls|https|quic):\/\//))
-			addr = `udp://${addr}`;
-		push(y, `  - tag: fwd_up_${fw.idx}`);
-		push(y, '    type: forward');
-		push(y, '    args:');
-		push(y, '      upstreams:');
-		push(y, `        - addr: ${yaml_str(addr)}`);
-		push(y, '');
+	if (delay) {
+		push(y, '      concurrent: 2');
+		push(y, `      hedge_ms: ${delay}`);
+	}
+	if (proxy)
+		push(y, `      socks5: ${yaml_str('127.0.0.1:' + passwall_port)}`);
+	push(y, '      upstreams:');
+	for (let server in servers) {
+		push(y, `        - addr: ${yaml_str(server.upstream)}`);
+		push(y, `          dial_addr: ${yaml_str(server.dial)}`);
+		push(y, '          idle_timeout: 90');
+		push(y, '          share_doh: true');
 	}
 }
 
-// One cache instance per route. Each captures its own continuation for
-// single-flight misses, lazy updates and hot-name prefetch. No disk restore.
-function cache(name, size) {
-	push(y, `  - tag: ${name}`);
+function doh(ip) {
+	return { upstream: 'https://' + ip + '/dns-query', dial: ip + ':443' };
+}
+
+function cache(name, size, ttl) {
+	push(y, `  - tag: ${name}_cache`);
 	push(y, '    type: cache');
 	push(y, '    args:');
 	push(y, `      size: ${size}`);
-	push(y, `      lazy_cache_ttl: ${lazy_ttl}`);
+	push(y, `      lazy_cache_ttl: ${ttl}`);
 	push(y, '      coalesce_misses: true');
 	push(y, '      prefetch: true');
 	push(y, '      prefetch_min_hits: 8');
 	push(y, '      prefetch_before_expire: 10');
-	push(y, '      prefetch_scan_interval: 10');
-	push(y, '');
+	push(y, '      prefetch_on_hit: true');
 }
-let proxy_size = proxy_required ? int(cache_size / 2) : 0;
-cache('domestic_cache', cache_size - proxy_size);
-if (proxy_required)
-	cache('proxy_cache', proxy_size);
 
-// Domestic encrypted DoH with explicit dial_addr IPs (zero bootstrap deadlock)
-push(y, '  - tag: upstream_domestic_doh');
-push(y, '    type: forward');
-push(y, '    args:');
-push(y, '      concurrent: 2');
-push(y, '      upstreams:');
-push(y, '        - addr: "https://223.5.5.5/dns-query"');
-push(y, '          dial_addr: "223.5.5.5:443"');
-push(y, '          idle_timeout: 90');
-push(y, '          share_doh: true');
-push(y, '        - addr: "https://1.12.12.12/dns-query"');
-push(y, '          dial_addr: "1.12.12.12:443"');
-push(y, '          idle_timeout: 90');
-push(y, '          share_doh: true');
-push(y, '');
-
-// Overseas encrypted DoH strictly via PassWall SOCKS5 when active
+// Reserve at most one eighth for explicit destinations. MosDNS has 64
+// shards. Sizes below 64 would accidentally create unbounded caches.
+let custom_size = length(custom) ? 64 * int(cache_size / (512 * length(custom))) : 0;
+if (custom_size > 2048)
+	custom_size = 2048;
+for (let k in custom) {
+	let fw = custom[k];
+	forward(fw.name + '_doh', [fw], 0, false);
+	if (custom_size)
+		cache(fw.name, custom_size, 0);
+}
+let shared = cache_size - custom_size * length(custom);
+let proxy_size = proxy_required ? int(shared / 2) : 0;
+cache('domestic', shared - proxy_size, lazy_ttl);
+forward('upstream_domestic_doh', [doh('223.5.5.5'), doh('1.12.12.12')], 10, false);
 if (proxy_required) {
-	push(y, '  - tag: upstream_overseas_proxy');
-	push(y, '    type: forward');
-	push(y, '    args:');
-	push(y, '      concurrent: 2');
-	push(y, `      socks5: ${yaml_str('127.0.0.1:' + passwall_port)}`);
-	push(y, '      upstreams:');
-	push(y, '        - addr: "https://1.1.1.1/dns-query"');
-	push(y, '          dial_addr: "1.1.1.1:443"');
-	push(y, '          idle_timeout: 90');
-	push(y, '          share_doh: true');
-	push(y, '        - addr: "https://8.8.8.8/dns-query"');
-	push(y, '          dial_addr: "8.8.8.8:443"');
-	push(y, '          idle_timeout: 90');
-	push(y, '          share_doh: true');
-	push(y, '');
+	cache('proxy', proxy_size, lazy_ttl);
+	forward('upstream_overseas_proxy', [doh('1.1.1.1'), doh('8.8.8.8')], 20, true);
 }
 
 // Reusable nftset /128 writer for approved AAAA responses
@@ -352,17 +307,19 @@ function sequence(name) {
 
 // A terminal goto selects the entire continuation before any cache access.
 // Failure, NODATA and CNAME answers cannot fall through to the other route.
-function route(name, upstream) {
+function route(name, upstream, cached) {
 	sequence(name + '_route');
-	push(y, `      - exec: $${name}_cache`);
+	if (cached)
+		push(y, `      - exec: $${name}_cache`);
 	push(y, '      - matches: "!has_resp"');
 	push(y, `        exec: $${upstream}`);
 	push(y, '      - exec: $record_ipv6_allow_dyn');
-	push(y, '');
 }
-route('domestic', 'upstream_domestic_doh');
+route('domestic', 'upstream_domestic_doh', true);
 if (proxy_required)
-	route('proxy', 'upstream_overseas_proxy');
+	route('proxy', 'upstream_overseas_proxy', true);
+for (let k in custom)
+	route(custom[k].name, custom[k].name + '_doh', custom_size > 0);
 
 sequence('policy');
 
@@ -371,18 +328,18 @@ for (let ov in overrides) {
 	let target_qtype = (ov.record_type === 'AAAA') ? '28' : '1';
 	let other_qtype = (ov.record_type === 'AAAA') ? '1' : '28';
 	push(y, '      - matches:');
-	push(y, `          - qname $ov_dom_${ov.idx}`);
+	push(y, `          - qname ${ov.expr}`);
 	push(y, `          - qtype ${target_qtype}`);
 	push(y, `        exec: black_hole ${ov.target_ip}`);
 	push(y, '      - matches:');
-	push(y, `          - qname $ov_dom_${ov.idx}`);
+	push(y, `          - qname ${ov.expr}`);
 	push(y, `          - qtype ${target_qtype}`);
 	push(y, '          - has_resp');
 	push(y, '        exec: accept');
 	if (ov.block_other) {
 		push(y, '      - matches:');
-		push(y, `          - qname $ov_dom_${ov.idx}`);
-		push(y, `          - qtype ${other_qtype}`);
+		push(y, `          - qname ${ov.expr}`);
+		push(y, `          - qtype ${other_qtype} 64 65`);
 		push(y, '        exec: reject 0');
 	}
 }
@@ -405,24 +362,10 @@ push(y, '          - qtype 1 64 65');
 push(y, '          - qname $force_ipv6_domains');
 push(y, '        exec: reject 0');
 
-// Step 5: Explicit DNS forwarding rules precede the default route.
+// Explicit rules are terminal, including a failed proxy or custom upstream.
 for (let fw in forwards) {
-	let target_exec = '$upstream_domestic_doh';
-	if (fw.target_type === 'custom')
-		target_exec = `$fwd_up_${fw.idx}`;
-	else if (fw.target_type === 'passwall_proxy')
-		target_exec = proxy_required ? '$upstream_overseas_proxy' : 'reject 2';
-
-	push(y, '      - matches:');
-	push(y, `          - qname $fwd_dom_${fw.idx}`);
-	push(y, `        exec: ${target_exec}`);
-	push(y, '      - matches:');
-	push(y, `          - qname $fwd_dom_${fw.idx}`);
-	push(y, '          - has_resp');
-	push(y, '        exec: $record_ipv6_allow_dyn');
-	push(y, '      - matches:');
-	push(y, `          - qname $fwd_dom_${fw.idx}`);
-	push(y, '        exec: accept');
+	push(y, `      - matches: qname ${fw.expr}`);
+	push(y, `        exec: ${fw.route}`);
 }
 
 // Exact A/AAAA bootstrap only. Never inherit a suffix exception from a
@@ -462,5 +405,5 @@ if (proxy_required) {
 }
 
 let config = join('\n', y) + '\n';
-assert(writefile(`${stage_dir}/mosdns-v6dns.yaml`, config) == length(config));
+save('mosdns-v6dns.yaml', config);
 print('OK\n');

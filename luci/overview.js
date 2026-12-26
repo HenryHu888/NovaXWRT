@@ -57,7 +57,8 @@ return view.extend({
 			if (!s.wifi) shortcuts.pop();
 			const services = [
 				[ t('DNS 策略', 'DNS policy'), s.dns ? t('运行中', 'Active') : t('未就绪', 'Not ready') ],
-				[ t('解析路径', 'DNS path'), !s.dns ? '—' : s.proxy ? t('分流', 'Split DNS') : t('直连', 'Direct') ],
+				[ t('解析路径', 'DNS path'), !s.dns ? '—' : s.proxy ? t('分流', 'Split DNS') :
+					s.proxy_required ? t('等待代理', 'Waiting for proxy') : t('直连', 'Direct') ],
 				[ t('连接跟踪', 'Tracked flows'), String(s.connections ?? '—') ]
 			];
 			if (s.ppe?.length) services.push([t('硬件绑定数', 'Bound flows'), s.ppe.map((n, i) => 'PPE' + i + '  ' + n).join('   ·   ')]);
@@ -94,7 +95,7 @@ return view.extend({
 		const actions = draw(data);
 		poll.add(() => update(false), 15);
 		return nx.page('home', [
-			nx.title('NovaXWRT', [message, refresh, nx.link(t('快速设置', 'Quick setup'), 'admin/system/onboarding')]),
+			nx.title('XWRT', [message, refresh, nx.link(t('快速设置', 'Quick setup'), 'admin/system/onboarding')]),
 			E('nav', { 'class': 'nx-launch', 'aria-label': t('常用设置', 'Shortcuts') }, actions), area
 		]);
 	},

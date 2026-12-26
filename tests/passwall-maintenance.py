@@ -132,7 +132,7 @@ if __name__ == "__main__":
                 shutil.copyfileobj(tar.extractfile(part), file)
         sp.run(["unsquashfs", "-excludes", "-processors", "2", "-no-progress", "-no-xattrs",
                 "-d", root, root.parent / "fs", "dev"], stdout=sp.DEVNULL, check=True)
-        assert (root / "etc/novaxwrt_version").read_text().strip() == args.revision
+        assert (root / "etc/xwrt_version").read_text().strip() == args.revision
         shutil.copy(tests / "passwall-maintenance.sh", root / "tmp/maintenance.sh")
         shutil.copy(__file__, root.parent / "fixture.py")
         sp.run(["unshare", "-Urnmpf", "--mount-proc", "--propagation", "private",

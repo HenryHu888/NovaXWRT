@@ -31,8 +31,7 @@ const paths = {
 	fan: 'M11 9C7 8 7 3 12 2c5-1 7 4 3 8 4-2 9 1 7 6s-7 4-9-1c0 5-5 8-9 4s0-9 6-7z',
 	check: 'M2 13l3-3 5 5L20 4l3 3-13 13z',
 	expand: 'M8 4l8 8-8 8-2-2 6-6-6-6z',
-	down: 'M10 2h4v13h-4zm0 16h4v4h-4z',
-	brand: 'M1 21V7a4 4 0 0 1 7-2.6l9 10V3h6v14a4 4 0 0 1-7 2.6l-9-10V21z'
+	down: 'M10 2h4v13h-4zm0 16h4v4h-4z'
 };
 function icon(name) {
 	const ns = 'http://www.w3.org/2000/svg';
@@ -57,7 +56,7 @@ function link(text, path, symbol) {
 
 function title(text, actions) {
 	return E('div', { 'class': 'nx-title' }, [
-		E('h2', {}, [ icon('brand'), text ]), E('div', { 'class': 'nx-actions' }, actions || [])
+		E('h2', {}, [ text ]), E('div', { 'class': 'nx-actions' }, actions || [])
 	]);
 }
 

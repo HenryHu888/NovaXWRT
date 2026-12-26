@@ -1,6 +1,7 @@
 'use strict';
 'require view';
 'require form';
+'require validation';
 'require novax as nx';
 
 return view.extend({
@@ -31,7 +32,7 @@ return view.extend({
 		o.rmempty = false;
 		o.validate = function(section_id, value) {
 			const v = (value || '').trim();
-			if (!/^[A-Za-z0-9._-]+$/.test(v))
+			if (v.length > 253 || !/^[A-Za-z0-9_-]{1,63}(\.[A-Za-z0-9_-]{1,63})*\.?$/.test(v))
 				return _('Only letters, digits, dots, underscores, and hyphens are allowed');
 			return true;
 		};
@@ -40,19 +41,33 @@ return view.extend({
 		o.value('custom', _('Custom Upstream DNS'));
 		o.value('domestic_doh', _('Force Direct Domestic DoH'));
 		o.value('passwall_proxy', _('Force PassWall Proxy DNS'));
-		o.default = 'custom';
+		o.default = 'domestic_doh';
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'upstream', _('Custom Upstream Address'));
-		o.placeholder = '192.0.2.53:53';
+		o.placeholder = 'https://223.5.5.5/dns-query';
 		o.depends('target_type', 'custom');
 		o.rmempty = false;
-		o.validate = function(sid, v) {
-			if (!/^(?:(?:udp|tcp|tls|quic|https):\/\/)?(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d{1,5})?(?:\/[^\s"'\\]*)?$/i.test(v))
+		o.validate = function(sid, value) {
+			const parts = value.trim().match(/^https:\/\/([a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::([1-9][0-9]{0,4}))?\/[a-zA-Z0-9_~.%/+-]+$/);
+			if (!parts || (parts[2] && +parts[2] > 65535) || /%(?![0-9a-f]{2})/i.test(value))
 				return _('Invalid DNS upstream');
-			const port = v.match(/:(\d+)(?:\/|$)/);
-			return !port || (+port[1] > 0 && +port[1] < 65536) || _('Invalid port');
+			const host = parts[1].toLowerCase().replace(/^\[|\]$/g, '');
+			if (validation.parseIPv4(host) || validation.parseIPv6(host)) return true;
+			if (host.length > 253 || !/[a-z]/.test(host) || /(^|\.)-|-(\.|$)/.test(host) || !/^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})*$/.test(host))
+				return _('Invalid DNS upstream');
+			const dial = this.section.getUIElement(sid, 'dial_ip')?.getValue() || '';
+			return !!(validation.parseIPv4(dial) || validation.parseIPv6(dial)) ||
+				nx.t('域名上游需要指定连接 IP。', 'Supply a dial IP for a hostname.');
 		};
+
+		o = s.option(form.Value, 'dial_ip', nx.t('DoH 连接 IP', 'DoH dial IP'),
+			nx.t('仅域名型 HTTPS 上游需要。证书仍按域名验证。', 'Required for HTTPS hostnames. TLS verifies the URL host.'));
+		o.depends('target_type', 'custom');
+		o.datatype = 'ipaddr("nomask")';
+		o.placeholder = '192.0.2.53';
+		o.modalonly = true;
+		o.rmempty = true;
 
 		o = s.option(form.Flag, 'allow_aaaa', _('Allow IPv6 (AAAA)'));
 		o.default = '0';

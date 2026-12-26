@@ -1,0 +1,120 @@
+package fastforward
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
+	"github.com/IrineSistiana/mosdns/v5/pkg/query_context"
+	"github.com/miekg/dns"
+)
+
+type endpoint func(context.Context, []byte) (*[]byte, error)
+
+func (e endpoint) ExchangeContext(ctx context.Context, q []byte) (*[]byte, error) { return e(ctx, q) }
+func (e endpoint) Close() error                                                   { return nil }
+
+func pair(primary, backup endpoint) *Forward {
+	f := &Forward{args: &Args{Concurrent: 2, HedgeMS: 1000}}
+	for i, e := range []endpoint{primary, backup} {
+		w := newWrapper(i, UpstreamConfig{Addr: []string{"https://a.test", "https://b.test"}[i]}, "fixture")
+		w.u = e
+		f.us = append(f.us, w)
+	}
+	f.samples.Store(1) // Previous race selected primary.
+	return f
+}
+
+func question() *query_context.Context {
+	q := new(dns.Msg).SetQuestion("edge.example.", dns.TypeA)
+	q.Id = 91
+	return query_context.NewContext(q)
+}
+
+func answer(edit func(*dns.Msg)) endpoint {
+	return func(ctx context.Context, payload []byte) (*[]byte, error) {
+		q := new(dns.Msg)
+		if err := q.Unpack(payload); err != nil {
+			return nil, err
+		}
+		r := new(dns.Msg).SetReply(q)
+		if edit != nil {
+			edit(r)
+		}
+		return pool.PackBuffer(r)
+	}
+}
+
+func TestXWRTHedge(t *testing.T) {
+	var first, second atomic.Int32
+	block := make(chan struct{})
+	primary := func(ctx context.Context, q []byte) (*[]byte, error) {
+		if first.Add(1) == 1 {
+			return answer(nil)(ctx, q)
+		}
+		<-ctx.Done()
+		close(block)
+		return nil, context.Cause(ctx)
+	}
+	backup := func(ctx context.Context, q []byte) (*[]byte, error) {
+		second.Add(1)
+		return answer(nil)(ctx, q)
+	}
+	f := pair(primary, backup)
+	if err := f.Exec(t.Context(), question()); err != nil || first.Load() != 1 || second.Load() != 0 {
+		t.Fatal("duplicate upstream on a fast reply", err)
+	}
+	f.args.HedgeMS = 5
+	q := question()
+	if err := f.Exec(t.Context(), q); err != nil || q.R().Id != 91 || q.UpstreamSelected.Addr != "https://b.test" {
+		t.Fatal("stalled primary", err)
+	}
+	select {
+	case <-block:
+	case <-time.After(time.Second):
+		t.Fatal("loser never canceled")
+	}
+	f.args.HedgeMS = 1000
+	if err := f.Exec(t.Context(), question()); err != nil || first.Load() != 2 || second.Load() != 2 {
+		t.Fatal("winner not retained", err)
+	}
+}
+
+func TestXWRTFailover(t *testing.T) {
+	for name, bad := range map[string]endpoint{
+		"transport":      func(context.Context, []byte) (*[]byte, error) { return nil, errors.New("offline") },
+		"servfail":       answer(func(r *dns.Msg) { r.Rcode = dns.RcodeServerFailure }),
+		"truncated":      answer(func(r *dns.Msg) { r.Truncated = true }),
+		"wrong-question": answer(func(r *dns.Msg) { r.Question[0].Name = "other.example." }),
+		"wrong-type":     answer(func(r *dns.Msg) { r.Question[0].Qtype = dns.TypeMX }),
+		"wrong-id":       answer(func(r *dns.Msg) { r.Id++ }),
+		"not-response":   answer(func(r *dns.Msg) { r.Response = false }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := pair(bad, answer(func(r *dns.Msg) { r.Rcode = dns.RcodeNameError }))
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			q := question()
+			if err := f.Exec(ctx, q); err != nil || q.R().Rcode != dns.RcodeNameError || q.UpstreamSelected.Addr != "https://b.test" {
+				t.Fatal("bad reply won or failed to trigger immediate retry", err)
+			}
+		})
+	}
+}
+
+func TestXWRTDeadline(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var attempts atomic.Int32
+	exchange := func(ctx context.Context, q []byte) (*[]byte, error) {
+		attempts.Add(1)
+		cancel()
+		return nil, ctx.Err()
+	}
+	f := pair(exchange, exchange)
+	if err := f.Exec(ctx, question()); !errors.Is(err, context.Canceled) || attempts.Load() != 1 {
+		t.Fatal("cancellation triggered another request", err)
+	}
+}

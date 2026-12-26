@@ -69,9 +69,12 @@ def visit(site_name, slug, size, mode, motion='no-preference'):
             page.locator('#view .nx-app').wait_for()
         else:
             assert not any('novax.' in r for r in resources)
+        if site_name == 'project':
+            assert 'XWRT' in page.title()
+            assert page.locator('img[alt="XWRT"]').first.evaluate('(img) => img.complete && img.naturalWidth > 0')
         if site_name in ['stock', 'before']:
             assert not page.locator('.nx-app').count()
-            assert 'NovaXWRT' not in page.locator('body').inner_text()
+            assert 'XWRT' not in page.locator('body').inner_text()
         assert 'ReferenceError' not in page.locator('body').inner_text()
         yield page
     finally:
@@ -248,6 +251,9 @@ def matrix():
 
 
 def actions():
+    with visit('project', 'login', SCREENS[1], 'dark') as page:
+        expect(page.locator('.vt-login-mark')).to_be_visible()
+        capture(page, 'xwrt-login-phone-dark')
     desktop, phone = SCREENS
     with visit('stock', 'interfaces', ('desktop', 1920, 1080), 'dark') as page:
         capture(page, 'interfaces-wide-dark')
@@ -358,6 +364,29 @@ def actions():
     with visit('project', 'fan?safety', phone, 'light') as page:
         expect(page.locator('.nx-critical')).to_be_visible()
         capture(page, 'fan-safe-phone-light')
+    with visit('project', 'forwards', desktop, 'light') as page:
+        page.locator('#view .cbi-button-edit').first.click()
+        modal = page.locator('.modal')
+        modal.locator('select[id$=".target_type"]').select_option('custom')
+        url = modal.locator('input[id$=".upstream"]')
+        ip = modal.locator('input[id$=".dial_ip"]')
+        for upstream, address, valid in [
+                ('udp://192.0.2.1', '', False),
+                ('https://192.0.2.1:65536/dns-query', '', False),
+                ('https://192.0.2.1/xyz%a', '', False),
+                ('https://DoH.Example.net/dns-query', '', False),
+                ('https://DoH.Example.net/dns-query', '192.0.2.53', True),
+                ('https://[3fff::1]:443/dns-query', '', True)]:
+            ip.fill(address)
+            url.fill(upstream)
+            url.press('Tab')
+            expect(modal.locator('.cbi-input-invalid')).to_have_count(0 if valid else 1)
+        capture(page, 'forwards-https-desktop-light')
+        modal.locator('button.cbi-button-positive').click()
+        expect(modal).not_to_be_visible()
+    with visit('project', '?waiting', desktop, 'light') as page:
+        expect(page.locator('.nx-summary')).to_contain_text('等待代理')
+        expect(page.locator('.nx-title .nx-icon')).to_have_count(0)
     with visit('project', 'dns', desktop, 'light') as page:
         toggles = page.locator('.cbi-section-node input[type=checkbox]:visible')
         expect(toggles).to_have_count(3)

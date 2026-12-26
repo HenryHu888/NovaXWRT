@@ -38,12 +38,12 @@ resolver_ready() {
 }
 
 wait_resolver() {
-	local retry
-	for retry in 1 2 3 4 5 6; do
+	local ms
+	for ms in 50 100 200 400 800 1000 1000 1000 1000; do
 		resolver_ready "$1" && return 0
-		[ "$retry" != 6 ] || return 1
-		sleep 1
+		ucode -e "sleep($ms)" || return 1
 	done
+	resolver_ready "$1"
 }
 
 # Verify the packaged or updater-issued digest before either daemon loads
@@ -74,11 +74,11 @@ stop_resolver() {
 	local retry
 	if pidof mosdns >/dev/null 2>&1; then
 		/etc/init.d/mosdns stop >/dev/null 2>&1 || return 1
-		for retry in 1 2 3 4 5 6; do
+		for retry in 50 100 200 400 800 1000 1000 1000 1000; do
 			pidof mosdns >/dev/null 2>&1 || break
-			[ "$retry" != 6 ] || return 1
-			sleep 1
+			ucode -e "sleep($retry)" || return 1
 		done
+		pidof mosdns >/dev/null 2>&1 && return 1
 	fi
 	rm -f /tmp/mosdns_cache.dump
 }
@@ -95,51 +95,33 @@ publish_state() {
 }
 
 sync_nft_static_set() {
-	local list_file="$RUNTIME_DIR/static_ip6.list"
-	nft list set inet fw4 ipv6_allow_static >/dev/null 2>&1 || return 0
-	nft flush set inet fw4 ipv6_allow_static 2>/dev/null || true
-	[ -s "$list_file" ] || return 0
-
-	local line
-	while IFS= read -r line; do
-		[ -n "$line" ] || continue
-		nft add element inet fw4 ipv6_allow_static "{ $line }" 2>/dev/null || true
-	done < "$list_file"
+	local batch="$RUNTIME_DIR/static_ip6.nft"
+	[ -s "$batch" ] || return 1
+	nft -f "$batch"
 }
 
 sync_fw4_toggles() {
-	local enabled="$1" hijack53="$2" block853="$3"
-	local want_hijack="0" want_block="0" changed="0" cur
-
-	if [ "$enabled" = "1" ] && [ "$hijack53" = "1" ]; then
-		want_hijack="1"
-	fi
-	if [ "$enabled" = "1" ] && [ "$block853" = "1" ]; then
-		want_block="1"
-	fi
-
-	local rule
-	for rule in v6dns_hijack_53 v6dns_hijack_53_v6 v6dns_output_53; do
-		uci -q get "firewall.$rule" >/dev/null 2>&1 || continue
-		cur="$(uci -q get "firewall.$rule.enabled" || echo 1)"
-		if [ "$cur" != "$want_hijack" ]; then
-			uci -q set "firewall.$rule.enabled=$want_hijack"
-			changed="1"
+	local want53=0 want853=0 changed=0 rule want
+	if [ "$1" = 1 ]; then want53="$2"; want853="$3"; fi
+	case "$want53:$want853" in 0:0|1:0|0:1|1:1) ;; *) return 1 ;; esac
+	for rule in v6dns_hijack_53 v6dns_hijack_53_v6 v6dns_output_53 v6dns_forward_53 \
+				v6dns_block_853 v6dns_output_853; do
+		case "$rule" in *853) want=$want853 ;; *) want=$want53 ;; esac
+		if ! uci -q get "firewall.$rule" >/dev/null; then
+			[ "$want" = 0 ] && continue
+			log_msg "ERROR: missing firewall.$rule"
+			return 1
+		fi
+		if [ "$(uci -q get "firewall.$rule.enabled" || echo 1)" != "$want" ]; then
+			touch /var/run/v6dns-policy.fw-pending || return 1
+			uci -q set "firewall.$rule.enabled=$want" || return 1
+			changed=1
 		fi
 	done
-
-	for rule in v6dns_block_853 v6dns_output_853; do
-		uci -q get "firewall.$rule" >/dev/null 2>&1 || continue
-		cur="$(uci -q get "firewall.$rule.enabled" || echo 1)"
-		if [ "$cur" != "$want_block" ]; then
-			uci -q set "firewall.$rule.enabled=$want_block"
-			changed="1"
-		fi
-	done
-
-	if [ "$changed" = "1" ]; then
-		uci -q commit firewall
-		/etc/init.d/firewall reload >/dev/null 2>&1 || true
+	if [ "$changed" = 1 ] || [ -f /var/run/v6dns-policy.fw-pending ]; then
+		uci -q commit firewall || return 1
+		/etc/init.d/firewall reload >/dev/null 2>&1 || return 1
+		rm -f /var/run/v6dns-policy.fw-pending
 	fi
 }
 
@@ -148,36 +130,30 @@ sync_dnsmasq_rebind() {
 	local list_file="$RUNTIME_DIR/rebind_domains.list"
 	local changed="0"
 
-	if [ "$(uci -q get dhcp.@dnsmasq[0].dns_redirect || echo 0)" != "0" ]; then
-		uci -q set dhcp.@dnsmasq[0].dns_redirect='0'
-		changed="1"
-	fi
-	if [ "$(uci -q get dhcp.@dnsmasq[0].noresolv || echo 0)" != "1" ]; then
-		uci -q set dhcp.@dnsmasq[0].noresolv='1'
-		changed="1"
-	fi
-	if [ "$(uci -q get dhcp.@dnsmasq[0].cachesize || echo 0)" != "0" ]; then
-		uci -q set dhcp.@dnsmasq[0].cachesize='0'
-		changed="1"
-	fi
-	if [ "$(uci -q get dhcp.@dnsmasq[0].filter_aaaa || echo 0)" != "0" ]; then
-		uci -q set dhcp.@dnsmasq[0].filter_aaaa='0'
-		changed="1"
-	fi
-	if [ "$(uci -q get dhcp.@dnsmasq[0].rebind_protection || echo 1)" != "1" ]; then
-		uci -q set dhcp.@dnsmasq[0].rebind_protection='1'
-		changed="1"
-	fi
-
-	uci -q delete dhcp.@dnsmasq[0].min_cache_ttl 2>/dev/null || true
-	uci -q delete dhcp.@dnsmasq[0].use_stale_cache 2>/dev/null || true
+	local opt value
+	for opt in dns_redirect=0 noresolv=1 cachesize=0 filter_aaaa=0 rebind_protection=1 localuse=1 cachelocal=1; do
+		value=${opt#*=}
+		opt=${opt%=*}
+		if [ "$(uci -q get "dhcp.@dnsmasq[0].$opt")" != "$value" ]; then
+			touch /var/run/v6dns-policy.dhcp-pending || return 1
+			uci -q set "dhcp.@dnsmasq[0].$opt=$value" || return 1
+			changed=1
+		fi
+	done
+	for opt in min_cache_ttl use_stale_cache; do
+		if uci -q get "dhcp.@dnsmasq[0].$opt" >/dev/null; then
+			uci -q delete "dhcp.@dnsmasq[0].$opt" || return 1
+			changed=1
+		fi
+	done
 
 	local want_srv="127.0.0.1#${port}"
 	local cur_srv
 	cur_srv="$(uci -q get dhcp.@dnsmasq[0].server || true)"
 	if [ "$cur_srv" != "$want_srv" ]; then
-		uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
-		uci -q add_list dhcp.@dnsmasq[0].server="$want_srv"
+		touch /var/run/v6dns-policy.dhcp-pending || return 1
+		[ -z "$cur_srv" ] || uci -q delete dhcp.@dnsmasq[0].server || return 1
+		uci -q add_list dhcp.@dnsmasq[0].server="$want_srv" || return 1
 		changed="1"
 	fi
 
@@ -187,26 +163,53 @@ sync_dnsmasq_rebind() {
 		want_rebind="$(tr '\n' ' ' < "$list_file" | sed 's/[[:space:]]*$//')"
 	fi
 	if [ "$cur_rebind" != "$want_rebind" ]; then
-		uci -q delete dhcp.@dnsmasq[0].rebind_domain 2>/dev/null || true
+		touch /var/run/v6dns-policy.dhcp-pending || return 1
+		[ -z "$cur_rebind" ] || uci -q delete dhcp.@dnsmasq[0].rebind_domain || return 1
 		if [ -s "$list_file" ]; then
 			local d
 			while IFS= read -r d; do
 				[ -n "$d" ] || continue
-				uci -q add_list dhcp.@dnsmasq[0].rebind_domain="$d"
+				uci -q add_list dhcp.@dnsmasq[0].rebind_domain="$d" || return 1
 			done < "$list_file"
 		fi
 		changed="1"
 	fi
 
-	if [ "$changed" = "1" ]; then
-		uci -q commit dhcp
-		/etc/init.d/dnsmasq reload >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+	if [ "$changed" = "1" ] || [ -f /var/run/v6dns-policy.dhcp-pending ]; then
+		touch /var/run/v6dns-policy.dhcp-pending || return 1
+		uci -q commit dhcp || return 1
+		/etc/init.d/dnsmasq reload >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1 || return 1
+		rm -f /var/run/v6dns-policy.dhcp-pending
 	fi
 }
 
 do_reload_fw() {
-	sync_nft_static_set
+	# fw4 starts before the first policy generation.
+	[ -e "$RUNTIME_DIR/static_ip6.nft" ] || return 0
+	sync_nft_static_set || return 1
 	log_msg "Reloaded static IPv6 firewall allowlist"
+}
+
+managed_config() {
+	[ "$(uci -q get mosdns.config.configfile)" = "$CONF_TARGET" ] &&
+	[ "$(uci -q get mosdns.config.enabled)" = 1 ] &&
+	[ "$(uci -q get mosdns.config.redirect)" = 0 ] &&
+	[ "$(uci -q get mosdns.config.local_dns_redirect)" = 0 ]
+}
+
+same_resolver() {
+	local dir=$1 rule
+	managed_config && cmp -s "$dir/mosdns-v6dns.yaml" "$CONF_TARGET" || return 1
+	for rule in "$dir"/rules/*; do
+		cmp -s "$rule" "$RUNTIME_DIR/rules/${rule##*/}" || return 1
+	done
+}
+
+# Include the live inputs so that a later network event repairs drift, even
+# when the policy itself and the configured proxy have not changed.
+receipt() {
+	sha256sum /etc/config/dhcp /etc/config/firewall /etc/config/mosdns \
+		"$CONF_TARGET" "$RUNTIME_DIR"/rules/* "$RUNTIME_DIR/static_ip6.nft" "$RUNTIME_DIR/rebind_domains.list" || return 1
 }
 
 do_apply() {
@@ -218,7 +221,7 @@ do_apply() {
 	pw_port="$(uci -q get passwall.@global[0].node_socks_port || uci -q get v6dns_policy.global.passwall_socks_port || echo 1070)"
 
 	if [ "$enabled" != "1" ]; then
-		sync_fw4_toggles "0" "0" "0"
+		sync_fw4_toggles "0" "0" "0" || return 1
 		# Disabling LAN enforcement must not strand existing 5335 clients
 		# after /var is emptied on reboot. Respect an alternate backend.
 		if [ "$(uci -q get mosdns.config.configfile)" != "$CONF_TARGET" ] ||
@@ -239,32 +242,31 @@ do_apply() {
 		china="$(select_list chnlist)" && gfw="$(select_list gfwlist)" || return 1
 		# A fresh Sing-Box process may not have bound its sockets yet.
 		local retry
-		for retry in 1 2 3 4; do
+		for retry in 50 100 200 400 800 1000 0; do
 			if check_port_listening "$pw_port"; then pw_active="1"; break; fi
-			[ -s /tmp/etc/passwall/var ] && [ "$retry" != 4 ] || break
-			sleep 1
+			[ -s /tmp/etc/passwall/var ] && [ "$retry" != 0 ] || break
+			ucode -e "sleep($retry)" || return 1
 		done
 	fi
 
 	# Pin routing to configured intent, even if SOCKS is restarting. Keep
 	# the warm cache on link events and port readiness transitions.
-	local stamp policy prev inputs=/var/run/v6dns-policy.inputs
-	policy="$(sha256sum /etc/config/v6dns_policy)" || return 1
-	policy="$policy:$pw_required:$pw_port:${china%% *}:${gfw%% *}:$(uci -q get passwall.@global[0].node | sha256sum)"
-	stamp="$policy:$(sha256sum /etc/config/passwall 2>/dev/null)"
+	local stamp prev live inputs=/var/run/v6dns-policy.inputs
+	stamp="$(sha256sum /etc/config/v6dns_policy /etc/config/passwall)" || return 1
+	stamp="$stamp:$pw_required:$pw_port:${china%% *}:${gfw%% *}"
 	prev="$(cat "$inputs" 2>/dev/null)"
-	local preserve=0
-	if [ "$ACTION" = sync ] && grep -q "^$result " "$STATE_FILE" 2>/dev/null &&
-	   resolver_ready "$mosdns_port"; then
-		if [ "$prev" = "$stamp" ]; then
+	local running=0
+	if grep -q "^$result " "$STATE_FILE" 2>/dev/null && resolver_ready "$mosdns_port"; then
+		running=1
+		if [ "$ACTION" = sync ] && [ ! -e /var/run/v6dns-policy.fw-pending ] &&
+		   [ ! -e /var/run/v6dns-policy.dhcp-pending ] && live="$(receipt 2>/dev/null)" &&
+		   [ "$prev" = "$stamp:$live" ]; then
 			publish_state "$result passwall_socks=$pw_active"
 			return $?
 		fi
-		case "$prev" in "$policy:"*) preserve=1 ;; esac
 	fi
-	local stage_dir="/tmp/v6dns-policy.stage.$$"
-	rm -rf "$stage_dir"
-	mkdir -m 700 "$stage_dir" || return 1
+	local stage_dir
+	stage_dir="$(mktemp -d /tmp/v6dns-policy.XXXXXXXX)" || return 1
 
 	if [ "$pw_required" = 1 ]; then
 		if ! mkdir "$stage_dir/rules" ||
@@ -286,48 +288,52 @@ do_apply() {
 		return 1
 	fi
 
-	# A per-device ACL edit does not alter the resolver. Preserve its open
-	# TLS connections and cache only if all policy inputs still match.
-	if [ "$preserve" = 1 ] && cmp -s "$stage_dir/mosdns-v6dns.yaml" "$CONF_TARGET" &&
-	   cmp -s "$stage_dir/rules/proxy_endpoints.txt" "$RUNTIME_DIR/rules/proxy_endpoints.txt"; then
+	if ! nft -c -f "$stage_dir/static_ip6.nft"; then
 		rm -rf "$stage_dir"
-		printf '%s\n' "$stamp" > "$inputs" || return 1
-		publish_state "$result passwall_socks=$pw_active"
-		return $?
+		return 1
+	fi
+	if [ "$enabled" = 1 ]; then
+		sync_fw4_toggles 1 "$hijack53" "$block853" || { rm -rf "$stage_dir"; return 1; }
 	fi
 
-	# stage_dir and /var/etc are on the same tmpfs. Never mix a saved
-	# direct-only YAML with new proxy rules, even on a failed activation.
-	stop_resolver || return 1
-	local old="$RUNTIME_DIR.previous"
-	rm -rf "$old"
-	if [ -d "$RUNTIME_DIR" ]; then mv "$RUNTIME_DIR" "$old" || return 1; fi
-	mv "$stage_dir" "$RUNTIME_DIR" || return 1
-	mv -f "$RUNTIME_DIR/mosdns-v6dns.yaml" "$CONF_TARGET" || return 1
-	rm -rf "$old"
-
-	# Point mosdns UCI at our managed config without letting mosdns clobber dnsmasq/fw4
-	uci -q batch <<-EOF
-		set mosdns.config.enabled='1'
-		set mosdns.config.configfile='$CONF_TARGET'
-		set mosdns.config.redirect='0'
-		set mosdns.config.local_dns_redirect='0'
-		commit mosdns
-	EOF
-
-	if ! start_resolver "$mosdns_port"; then
-		log_msg "ERROR: managed DNS unavailable, refusing fallback"
-		return 1
+	# Static prefix and device edits do not invalidate DNS answers. Compare
+	# every input consumed by the resolver, including the verified lists.
+	if [ "$running" = 1 ] && same_resolver "$stage_dir"; then
+		mv -f "$stage_dir/static_ip6.nft" "$RUNTIME_DIR/" &&
+			mv -f "$stage_dir/rebind_domains.list" "$RUNTIME_DIR/" || { rm -rf "$stage_dir"; return 1; }
+		rm -rf "$stage_dir"
+		sync_nft_static_set || return 1
+	else
+		stop_resolver || { rm -rf "$stage_dir"; return 1; }
+		local old="$RUNTIME_DIR.previous"
+		rm -rf "$old"
+		if [ -d "$RUNTIME_DIR" ]; then mv "$RUNTIME_DIR" "$old" || return 1; fi
+		mv "$stage_dir" "$RUNTIME_DIR" || return 1
+		mv -f "$RUNTIME_DIR/mosdns-v6dns.yaml" "$CONF_TARGET" || return 1
+		rm -rf "$old"
+		# Drop revoked dynamic exceptions together with the prefix update.
+		{ echo 'flush set inet fw4 ipv6_allow_dyn'; cat "$RUNTIME_DIR/static_ip6.nft"; } | nft -f - || return 1
+		if ! managed_config; then
+			uci -q batch <<-EOF || return 1
+				set mosdns.config.enabled='1'
+				set mosdns.config.configfile='$CONF_TARGET'
+				set mosdns.config.redirect='0'
+				set mosdns.config.local_dns_redirect='0'
+				commit mosdns
+			EOF
+		fi
+		if ! start_resolver "$mosdns_port"; then
+			log_msg "ERROR: managed DNS unavailable, refusing fallback"
+			return 1
+		fi
 	fi
 
 	if [ "$enabled" = 1 ]; then
-		sync_dnsmasq_rebind "$mosdns_port"
-		sync_fw4_toggles "$enabled" "$hijack53" "$block853"
+		sync_dnsmasq_rebind "$mosdns_port" || return 1
 	fi
-	sync_nft_static_set
 	wait_resolver "$mosdns_port" || return 1
-
-	printf '%s\n' "$stamp" > "$inputs" || return 1
+	live="$(receipt)" || return 1
+	printf '%s\n' "$stamp:$live" > "$inputs" || return 1
 	publish_state "$result passwall_socks=$pw_active" || return 1
 	log_msg "Applied policy successfully (passwall_socks=${pw_active}, port=${pw_port})"
 	return 0
@@ -337,8 +343,8 @@ do_flush() {
 	local port
 	port="$(uci -q get v6dns_policy.global.mosdns_port || echo 5335)"
 	stop_resolver && start_resolver "$port" || return 1
-	nft flush set inet fw4 ipv6_allow_dyn 2>/dev/null || true
-	sync_nft_static_set
+	nft flush set inet fw4 ipv6_allow_dyn || return 1
+	sync_nft_static_set || return 1
 	log_msg "Flushed DNS cache and dynamic IPv6 allowlist"
 	return 0
 }
@@ -360,7 +366,7 @@ case "$ACTION" in
 		fi
 		;;
 	reload-fw)
-		do_reload_fw
+		do_reload_fw || exit 1
 		;;
 	flush)
 		exec 8>/var/run/v6dns-policy.lock

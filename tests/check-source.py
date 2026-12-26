@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Fast, offline checks. No cross compiler or installed OpenWrt required."""
+import ast
+import json
+from pathlib import Path
+import re
+import struct
+import subprocess
+from xml.etree import ElementTree
+
+root = Path(__file__).resolve().parents[1]
+sources = ("configs", "scripts", "packages", "files-common", "files-mt3600be",
+           "files-x86_64", "luci", "tests", "patches")
+js = []
+count = 0
+for folder in sources:
+    for path in sorted((root / folder).rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts or path.name.startswith("."):
+            continue
+        count += 1
+        if path.suffix == ".json":
+            json.loads(path.read_text())
+        elif path.suffix == ".py":
+            ast.parse(path.read_text(), str(path))
+        elif path.suffix in (".js", ".cjs"):
+            js.append(str(path))
+        elif path.suffix == ".patch":
+            subprocess.run(["git", "apply", "--numstat", str(path)], cwd=root,
+                           check=True, stdout=subprocess.DEVNULL)
+        elif path.suffix == ".sh" or path.read_bytes().startswith(b"#!/bin/sh"):
+            first = path.read_text().splitlines()[0]
+            subprocess.run(["bash" if "bash" in first else "sh", "-n", str(path)], check=True)
+        if any(part in ("uci-defaults", "init.d", "sbin", "rc.button") for part in path.parts):
+            assert path.stat().st_mode & 0o111, path
+
+subprocess.run(["node", "-e", """
+const fs = require('node:fs');
+for (const path of process.argv.slice(1)) {
+    try { new Function(fs.readFileSync(path, 'utf8').replace(/^#!.*/, '')); }
+    catch (e) { throw new Error(path + ': ' + e.message); }
+}
+""", *js], check=True)
+
+for target in ("mt3600be", "x86_64"):
+    text = (root / "configs" / f"{target}.config").read_text()
+    keys = re.findall(r"^(?:# )?(CONFIG_[A-Za-z0-9_.+-]+)(?:=| is not set)", text, re.M)
+    assert len(keys) == len(set(keys)), f"Duplicate configuration for {target}"
+    assert 'CONFIG_VERSION_DIST="XWRT"' in text
+    assert not re.search(r"^CONFIG_PACKAGE_.*fullcone.*=y", text, re.M)
+    board = "mediatek_filogic_DEVICE_glinet_gl-mt3600be" if target == "mt3600be" else "x86_64_DEVICE_generic"
+    assert f"CONFIG_TARGET_{board}=y" in text
+
+names = set()
+for line in (root / "scripts/sources.lock").read_text().splitlines():
+    name, url, rev = line.split()
+    assert name not in names and re.fullmatch(r"[a-z][a-z0-9-]*", name)
+    assert url.startswith("https://") and re.fullmatch("[0-9a-f]{40}", rev)
+    names.add(name)
+assert {"base", "luci", "vantage", "passwall", "passwall-packages", "mosdns"} <= names
+brand = root / "luci/brand"
+assert ElementTree.parse(brand / "logo.svg").getroot().tag.endswith("}svg")
+for name, size in (("apple-touch-icon", 180), ("icon-192", 192), ("icon-512", 512), ("icon-maskable-512", 512)):
+    png = (brand / f"{name}.png").read_bytes()
+    assert png.startswith(b"\x89PNG\r\n\x1a\n") and struct.unpack(">II", png[16:24]) == (size, size), name
+print(f"PASS {count} source files, {len(names)} pinned revisions, two targets and XWRT icons")

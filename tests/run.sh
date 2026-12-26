@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+usage() {
+	cat <<'EOF'
+tests/run.sh source
+tests/run.sh native PATCHED_SRC
+tests/run.sh mosdns MOSDNS_DIR
+tests/run.sh sdk MT_SRC X86_SRC
+tests/run.sh mt MT_OUTPUT
+tests/run.sh x86 X86_OUTPUT OVMF [kvm|tcg]
+tests/run.sh ui NEW_DIRECTORY
+EOF
+}
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+case "${1:-help}" in
+	source)
+		python3 "$here/check-source.py"
+		;;
+	native)
+		src=$(realpath "${2:?patched ImmortalWrt tree}")
+		pw="$src/feeds/luci/applications/luci-app-passwall/root"
+		python3 "$here/check-uci.py"
+		unshare -Urmn sh -ec 'mount -t tmpfs -o mode=755 tmpfs /run; exec python3 "$1"' sh "$here/check-onboarding.py"
+		python3 "$here/check-novax-devices.py"
+		python3 "$here/novax-package-defaults.py" "$pw"
+		python3 "$here/novax-passwall.py" "$pw/usr/share/passwall"
+		;;
+	mosdns)
+		src=$(realpath "${2:?patched MosDNS tree}")
+		cp -a "$src"/{go.mod,go.sum,coremain,mlog,pkg,plugin} "$work/"
+		cd "$work"
+		for test in "$here"/mosdns/*_test.go; do
+			case "$(sed -n 's/^package //p' "$test")" in
+				cache) dest=plugin/executable/cache ;;
+				fastforward) dest=plugin/executable/forward ;;
+				upstream) dest=pkg/upstream ;;
+				doh) dest=pkg/upstream/doh ;;
+				*) exit 1 ;;
+			esac
+			cp "$test" "$dest/"
+		done
+		export GOWORK=off CGO_ENABLED=1
+		go test -mod=readonly -race -count=8 -run '^Test(Nova|XWRT)' \
+			./pkg/upstream ./pkg/upstream/doh ./plugin/executable/cache ./plugin/executable/forward
+		go test -mod=readonly -run '^$' -bench XWRT -benchmem ./plugin/executable/cache
+		;;
+	sdk)
+		mt=$(realpath "${2:?MT source tree}")
+		x86=$(realpath "${3:?x86 source tree}")
+		for tree in "$mt" "$x86"; do
+			sh "$here/check-ppp.sh" "$tree"/build_dir/target-*/root-*/lib/netifd/proto/ppp.sh
+		done
+		roots=("$mt"/build_dir/target-*/root-mediatek)
+		dirs=("$mt"/build_dir/target-*/datconf/datconf)
+		[[ ${#roots[@]} == 1 && ${#dirs[@]} == 1 ]]
+		share="${roots[0]}/usr/share"
+		d=${dirs[0]}
+		k=$d/../kvcutil
+		mkdir "$work/mtwifi"
+		cp "$share/ucode/mtwifi/converter.uc" "$work/mtwifi/"
+		sed "s@/usr/share/schema/mtwifi@$share/schema/mtwifi@g" "$share/ucode/mtwifi/defaults.uc" >"$work/mtwifi/defaults.uc"
+		gcc '-DL1PROFILE_PATH="/etc/wireless/l1profile.dat"' -DMAX_VALUE_INDEX=64 -shared -fPIC \
+			-I"${NATIVE:?native ucode prefix}/include" -I"$d" -I"$k" "$d/ucode/datconf.c" \
+			"$d/libdatconf.c" "$k/libkvcutil.c" -L"$NATIVE/lib" -lucode -o "$work/datconf.so"
+		ucode -L "${UCODE_LIB:-$NATIVE/lib/ucode}/*.so" -L "$work/*.so" -L "$work/*.uc" "$here/check-mtwifi.uc"
+		MTWIFI_SHARE="$share" python3 "$here/check-novax-devices.py"
+		;;
+	mt|x86)
+		out=$(realpath "${2:?verified output directory}")
+		(cd "$out" && sha256sum -c SHA256SUMS)
+		rev=$(cat "$out/revision")
+		[[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+		export CGO_ENABLED=0 GO111MODULE=off GOPROXY=off
+		if [[ "$1" == mt ]]; then
+			[[ "$(uname -m)" == aarch64 ]]
+			img=("$out"/*-sysupgrade.bin)
+			[[ ${#img[@]} == 1 && -f "${img[0]}" ]]
+			GOARCH=arm64 go build -trimpath -o "$work/tail" "$here"/{isolated-isp,dns-tail}.go
+			for scope in hardware allowlist; do
+				"$here/mt-tail.sh" "${img[0]}" "$rev" "$work/tail" box nodelay "$scope"
+			done
+			"$here/mt-tail.sh" "${img[0]}" "$rev" "$work/tail" box nodelay split >"$work/split.log" || {
+				tail -n 25 "$work/split.log"; exit 1
+			}
+			python3 "$here/summarize-split.py" "$work/split.log"
+			python3 "$here/passwall-maintenance.py" "${img[0]}" "$rev"
+		else
+			img=("$out"/*-efi.qcow2)
+			[[ ${#img[@]} == 1 && -f "${img[0]}" ]]
+			GOARCH=amd64 go build -trimpath -o "$work/isp" "$here/isolated-isp.go"
+			opts=("${img[0]}" "$work/isp" "$rev" --ovmf "${3:?OVMF directory}" --accel "${4:-tcg}")
+			for scenario in full fresh hot; do
+				python3 "$here/isolated-x86.py" "${opts[@]}" --scenario "$scenario"
+			done
+			python3 "$here/isolated-x86.py" "${opts[@]}" --profile devices
+			for profile in wan-resume wan-proxy; do
+				python3 "$here/isolated-x86.py" "${opts[@]}" --profile "$profile" --scenario fresh
+			done
+		fi
+		;;
+	ui)
+		dest=${2:?new UI directory}
+		mkdir -p "$dest/source"
+		"$here/vantage/prepare.sh" "$dest/source"
+		for part in all onboarding; do
+			python3 "$here/vantage/check.py" "$dest/source" "$dest/$part" --part "$part"
+		done
+		;;
+	help|-h|--help) usage ;;
+	*) usage >&2; exit 2 ;;
+esac

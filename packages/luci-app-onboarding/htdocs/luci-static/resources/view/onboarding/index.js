@@ -148,8 +148,8 @@ return view.extend({
 			row(t('IPv4 地址', 'IPv4 address'), input('static_ip', wan.static_ip)),
 			row(t('子网掩码', 'Subnet mask'), input('static_netmask', wan.static_netmask || '255.255.255.0')),
 			row(t('网关', 'Gateway'), input('static_gateway', wan.static_gateway)),
-			row('DNS', input('static_dns', savedDns, 'text', wan.proto === 'static' ? t('保持现有设置', 'Keep current setting') : t('默认使用网关', 'Use gateway by default')),
-				savedDns ? t('原样保存会保留全部地址。可改为一个 IPv4 地址，或清空以使用网关。', 'Keep all addresses unchanged, enter one IPv4 address, or clear to use the gateway.') : '')
+			row(t('WAN DNS（可选）', 'WAN DNS (optional)'), input('static_dns', savedDns, 'text', wan.proto === 'static' ? t('保持现有设置', 'Keep current setting') : t('留空', 'Leave blank')),
+				t('受管 DNS 始终使用本机解析。留空可清除 WAN 上的备用地址。', 'Managed DNS always uses the local resolver. Leave blank to clear WAN DNS addresses.'))
 		]);
 		const side = E('div', {}, [
 			row(t('管理地址', 'Management address'), input('bypass_ip', wan.lan_ip)),
@@ -233,11 +233,11 @@ return view.extend({
 		widthFields.classList.add('nx-width');
 		width.parentNode.append(widthState, widthNote, E('div', { 'class': 'nx-actions', role: 'group',
 			'aria-label': t('带宽设置', 'Channel width settings') }, [tuneButton]));
-		const name = input('wifi_ssid', wifi.ssid || 'NovaXWRT-5G');
+		const name = input('wifi_ssid', wifi.ssid || 'XWRT-5G');
 		const nameRow = row('5 GHz', name);
-		const name2 = row('2.4 GHz', input('wifi_ssid_2g', wifi.ssid_2g || 'NovaXWRT-2.4G'));
+		const name2 = row('2.4 GHz', input('wifi_ssid_2g', wifi.ssid_2g || 'XWRT-2.4G'));
 		const iot = input('wifi_iot_enabled', wifi.iot_enabled, 'checkbox');
-		const iotName = row(t('设备网络名称', 'Device SSID'), input('wifi_iot_ssid', wifi.iot_ssid || 'NovaXWRT-IoT'));
+		const iotName = row(t('设备网络名称', 'Device SSID'), input('wifi_iot_ssid', wifi.iot_ssid || 'XWRT-IoT'));
 		const radioFields = E('div', {}, [
 			row(t('国家或地区', 'Region'), region), nameRow, name2,
 			row(t('无线密码', 'Wi-Fi password'), input('wifi_password', '', 'password', t('两频共用，8 至 63 字节', '8–63 bytes, shared by both bands'))),

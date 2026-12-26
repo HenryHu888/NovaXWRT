@@ -86,7 +86,6 @@
 }
 .nx-app .nx-heading h3 { font-size: var(--v-subtitle, 1.125rem); font-weight: var(--nx-strong); letter-spacing: normal; }
 .nx-app .nx-icon { flex: none; width: var(--v-icon, 1.25rem); height: var(--v-icon, 1.25rem); }
-.nx-app .nx-title .nx-icon { width: 1em; height: 1em; color: var(--nx-fill); }
 .nx-app .nx-section {
 	min-width: 0;
 	background: var(--nx-paper);

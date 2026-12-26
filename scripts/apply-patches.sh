@@ -47,11 +47,10 @@ driver=package/mtk/drivers/mt_wifi7/patches
 cp "$project"/patches/01-*.patch "$driver/028-set-bss-index-for-each-peer-mld-link.patch"
 for diff in "$project"/patches/*.patch; do
 	[[ ${diff##*/} == 01-* ]] && continue
-	if patch -p1 --dry-run --batch -N --fuzz=0 -s < "$diff" >/dev/null 2>&1; then
-		patch -p1 --batch -N --fuzz=0 --no-backup-if-mismatch < "$diff"
-	elif ! patch -p1 --dry-run --batch -R --fuzz=0 -s < "$diff" >/dev/null 2>&1; then
+	patch -p1 --batch --forward --fuzz=0 --no-backup-if-mismatch < "$diff" || {
 		echo "Patch conflict: ${diff##*/}" >&2
 		exit 1
-	fi
+	}
 done
+cp "$project"/patches/mosdns/*.patch package/mosdns/patches/
 "$project/scripts/install-luci.sh" "$PWD"

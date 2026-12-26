@@ -14,6 +14,7 @@ echo '11.0.0.1 cp.cloudflare.com' >> /etc/hosts
 echo 'nameserver 127.0.0.1' > /tmp/resolv.conf
 echo 'nameserver 198.51.100.1' >/tmp/resolv.conf.d/resolv.conf.auto
 nft add table inet fw4
+nft 'add set inet fw4 ipv6_allow_static { type ipv6_addr; flags interval; auto-merge; }'
 nft 'add set inet fw4 ipv6_allow_dyn { type ipv6_addr; flags timeout; timeout 7200s; }'
 nft add table inet passwall
 nft 'add set inet passwall psw_chn { type ipv4_addr; flags interval; }'

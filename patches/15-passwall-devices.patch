@@ -4,7 +4,7 @@
  		chinadns_port=11500
  		for sid in $items; do
  			[ "$(config_n_get $sid enabled)" = "1" ] || continue
-+			# NovaXWRT device ACLs never start a stand-alone proxy or override
++			# XWRT device ACLs never start a stand-alone proxy or override
 +			# the system DNS service. Fail back to inheritance on changed profiles.
 +			local nx_device=0
 +			case "$sid" in
