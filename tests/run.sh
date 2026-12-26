@@ -80,6 +80,7 @@ case "${1:-help}" in
 		x86=$(realpath "${3:?x86 source tree}")
 		for tree in "$mt" "$x86"; do
 			sh "$here/check-ppp.sh" "$tree"/build_dir/target-*/root-*/lib/netifd/proto/ppp.sh
+			sh "$here/check-dnsmasq.sh" "$tree"/build_dir/target-*/root-*/etc/init.d/dnsmasq
 		done
 		roots=("$mt"/build_dir/target-*/root-mediatek)
 		dirs=("$mt"/build_dir/target-*/datconf/datconf)

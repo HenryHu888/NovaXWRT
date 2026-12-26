@@ -21,6 +21,7 @@ for cycle in 1 2 3; do
 			sleep 1
 		done
 		agent wan
+		ip -4 route show default | grep -q '^default'
 	fi
 	for i in $(seq 1 90); do
 		isp_ready && break
@@ -34,7 +35,18 @@ for cycle in 1 2 3; do
 	done
 	isp_ready
 	no_plaintext
-	if [ "$before" = "$(pidof mosdns)" ];then step "cycle-$cycle-same-resolver";else failures=$((failures+1)); step "cycle-$cycle-reloaded";fi
+	if [ "$frontend" = "$(frontend_pid)" ]; then
+		step "cycle-$cycle-same-frontend"
+	else
+		failures=$((failures+1))
+		step "cycle-$cycle-frontend-reloaded"
+	fi
+	if [ "$before" = "$(pidof mosdns)" ]; then
+		step "cycle-$cycle-same-resolver"
+	else
+		failures=$((failures+1))
+		step "cycle-$cycle-reloaded"
+	fi
 	if [ "$initial" = "$failures" ]; then passed "cycle-$cycle"; fi
 done
 test "$failures" = 0

@@ -168,6 +168,7 @@ fresh recovered
 guard recovery
 
 services() {
+	frontend_pid || return 1
 	for proc in mosdns sing-box chinadns-ng; do pidof "$proc" || return 1; done
 }
 before=$(services)

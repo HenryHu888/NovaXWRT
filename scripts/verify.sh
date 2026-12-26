@@ -15,7 +15,7 @@ targets=(bin/targets/*/*)
 cp .config "$out/build.config"
 printf '%s\n' "$rev" > "$out/revision"
 cp "${targets[0]}"/{config,feeds,version}.buildinfo "$out/"
-roots=(build_dir/target-*/root-*)
+roots=("$PWD"/build_dir/target-*/root-*)
 [[ ${#roots[@]} == 1 && -d "${roots[0]}" ]]
 root=${roots[0]}
 cmp "$out/revision" "$root/etc/xwrt_version"
@@ -33,6 +33,7 @@ board=$(sed -n 's/^OPENWRT_BOARD="\(.*\)"$/\1/p' "$root/etc/os-release")
 } | diff -u - "$root/etc/apk/repositories.d/distfeeds.list"
 test -x "$root/usr/share/passwall/xwrt-ifup"
 cmp files/usr/share/passwall/xwrt-ifup "$root/usr/share/passwall/xwrt-ifup"
+cmp package/network/services/dnsmasq/files/dnsmasq.init "$root/etc/init.d/dnsmasq"
 cmp package/luci-app-v6dns-policy/root/usr/sbin/v6dns-policy-apply "$root/usr/sbin/v6dns-policy-apply"
 for asset in "$project"/luci/brand/*; do
 	cmp "$asset" "$root/www/luci-static/vantage/${asset##*/}"

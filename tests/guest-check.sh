@@ -9,12 +9,13 @@ subscription='subscribe/%E6%B5%8B%E8%AF%95?source=tests&format=clash&name=a%2Bb%
 method() { ubus call luci.onboarding "$@"; }
 phase() {
 	for i in $(seq 1 150); do
-		p=$(method progress | jsonfilter -e '@.phase')
+		p=$(method progress | jsonfilter -e '@.phase') || { step progress-unavailable; exit 1; }
 		case "$p" in running|idle) sleep 1;; *) break;; esac
 	done
 	if [ "$p" != "$1" ]; then
 		case "$p" in
-			ready|offline|dns|internet|applied|running|failed|import_failed|start_failed|enabled)
+			ready|offline|dns|internet|applied|running|idle|failed|import_failed|start_failed|enabled|\
+			reload_failed|concurrent|busy|storage|restore_failed)
 				step "$(echo "$1-$p" | tr '_' '-')-doh-$(grep -c '^doh' /tmp/lab-https 2>/dev/null || true)" ;;
 		esac
 		exit 1
@@ -25,6 +26,10 @@ login_ok() {
 }
 agent() {
 	method overview | grep -q "\"$1\": true"
+}
+frontend_pid() {
+	# The pidfile contains PID 1 inside ujail. Ask the supervisor instead.
+	ubus call service list '{"name":"dnsmasq"}' | jsonfilter -e '@.dnsmasq.instances.*.pid'
 }
 checknet() {
 	method check_network | grep -q '"ok": true'
@@ -120,6 +125,11 @@ rm -f /tmp/cookies /tmp/html /tmp/login
 passed luci
 
 step isp
+if [ "$profile" = wan-resume ]; then
+	grep -qx 'no-dhcp-interface=eth1' /var/etc/dnsmasq.conf.*
+	frontend=$(frontend_pid)
+	test -n "$frontend"
+fi
 ip -n isp addr add 198.51.100.1/24 dev eth3
 ip -n isp -6 addr add 3fff:0:1::1/64 dev eth3
 # Mock endpoints exist exclusively on the isolated ISP loopback. dnsmasq
