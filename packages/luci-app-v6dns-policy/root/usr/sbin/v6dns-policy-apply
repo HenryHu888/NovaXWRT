@@ -5,9 +5,7 @@ set -u
 ACTION="${1:-apply}"
 RUNTIME_DIR="/var/etc/v6dns-policy"
 CONF_TARGET="/var/etc/mosdns-v6dns.yaml"
-CONF_BACKUP="/tmp/mosdns-v6dns.yaml.bak"
 STATE_FILE="/var/run/v6dns-policy.state"
-CACHE_DUMP="/tmp/mosdns_cache.dump"
 
 log_msg() {
 	logger -t v6dns-policy "$*"
@@ -27,10 +25,13 @@ check_port_listening() {
 }
 
 resolver_ready() {
-	local port="$1" hex
+	local port="$1" hex ports="0035 $(printf '%04X' "$1")"
 	pidof mosdns >/dev/null 2>&1 && pidof dnsmasq >/dev/null 2>&1 || return 1
 	# Both consumers use IPv4 loopback. A LAN-only instance is not enough.
-	for hex in 0035 "$(printf '%04X' "$port")"; do
+	if grep -q 'tag: trust_sequence$' "$CONF_TARGET" 2>/dev/null; then
+		ports="$ports $(printf '%04X %04X' 5336 5337)"
+	fi
+	for hex in $ports; do
 		local bind="^[[:space:]]*[0-9]+:[[:space:]]+(0100007F|00000000):$hex[[:space:]]+[0-9A-F:]+[[:space:]]+"
 		grep -qiE "${bind}0A" /proc/net/tcp && grep -qiE "${bind}07" /proc/net/udp || return 1
 	done
@@ -45,9 +46,31 @@ wait_resolver() {
 	done
 }
 
-# MosDNS writes its dump from Cache.Close(). Unlinking before restart lets
-# the exiting process repopulate the new resolver with the previous policy.
-restart_empty_cache() {
+# Verify the packaged or updater-issued digest before either daemon loads
+# a list. Keep the last good snapshot on a partial update, then try ROM.
+select_list() {
+	local name="$1" dir hash
+	for dir in /usr/share/passwall/rules "$RUNTIME_DIR/rules" /rom/usr/share/passwall/rules; do
+		[ -s "$dir/$name" ] && [ -s "$dir/$name.sha256" ] || continue
+		hash="$(sha256sum "$dir/$name")" || continue
+		[ "${hash%% *}" = "$(cat "$dir/$name.sha256")" ] || continue
+		[ "$dir" = /usr/share/passwall/rules ] || logger -t v6dns-policy "Using verified $dir/$name"
+		printf '%s\n' "$hash"
+		return 0
+	done
+	log_msg "ERROR: no verified $name" >&2
+	return 1
+}
+
+stage_list() {
+	local hash="${1%% *}" path="${1#*  }" dest="$2" copy
+	cp "$path" "$dest" || return 1
+	copy="$(sha256sum "$dest")" || return 1
+	[ "${copy%% *}" = "$hash" ] && printf '%s\n' "$hash" > "$dest.sha256"
+}
+
+# Stop file watchers and prefetch workers before replacing any policy files.
+stop_resolver() {
 	local retry
 	if pidof mosdns >/dev/null 2>&1; then
 		/etc/init.d/mosdns stop >/dev/null 2>&1 || return 1
@@ -57,7 +80,10 @@ restart_empty_cache() {
 			sleep 1
 		done
 	fi
-	rm -f "$CACHE_DUMP" || return 1
+	rm -f /tmp/mosdns_cache.dump
+}
+
+start_resolver() {
 	/etc/init.d/mosdns start >/dev/null 2>&1 || return 1
 	wait_resolver "$1"
 }
@@ -102,13 +128,14 @@ sync_fw4_toggles() {
 		fi
 	done
 
-	if uci -q get firewall.v6dns_block_853 >/dev/null 2>&1; then
-		cur="$(uci -q get firewall.v6dns_block_853.enabled || echo 1)"
+	for rule in v6dns_block_853 v6dns_output_853; do
+		uci -q get "firewall.$rule" >/dev/null 2>&1 || continue
+		cur="$(uci -q get "firewall.$rule.enabled" || echo 1)"
 		if [ "$cur" != "$want_block" ]; then
-			uci -q set firewall.v6dns_block_853.enabled="$want_block"
+			uci -q set "firewall.$rule.enabled=$want_block"
 			changed="1"
 		fi
-	fi
+	done
 
 	if [ "$changed" = "1" ]; then
 		uci -q commit firewall
@@ -203,8 +230,13 @@ do_apply() {
 		result="disabled"
 	fi
 
-	if [ "$(uci -q get passwall.@global[0].enabled)" = 1 ]; then
-		pw_required="1"
+	# A missing or unreadable configuration is never an instruction to
+	# turn an already protected resolver back into a direct-only one.
+	pw_required="$(uci -q get passwall.@global[0].enabled)" || return 1
+	case "$pw_required" in 0|1) ;; *) return 1 ;; esac
+	local china="" gfw=""
+	if [ "$pw_required" = 1 ]; then
+		china="$(select_list chnlist)" && gfw="$(select_list gfwlist)" || return 1
 		# A fresh Sing-Box process may not have bound its sockets yet.
 		local retry
 		for retry in 1 2 3 4; do
@@ -218,7 +250,7 @@ do_apply() {
 	# the warm cache on link events and port readiness transitions.
 	local stamp policy prev inputs=/var/run/v6dns-policy.inputs
 	policy="$(sha256sum /etc/config/v6dns_policy)" || return 1
-	policy="$policy:$pw_required:$pw_port:$(uci -q get passwall.@global[0].node | sha256sum)"
+	policy="$policy:$pw_required:$pw_port:${china%% *}:${gfw%% *}:$(uci -q get passwall.@global[0].node | sha256sum)"
 	stamp="$policy:$(sha256sum /etc/config/passwall 2>/dev/null)"
 	prev="$(cat "$inputs" 2>/dev/null)"
 	local preserve=0
@@ -234,6 +266,14 @@ do_apply() {
 	rm -rf "$stage_dir"
 	mkdir -m 700 "$stage_dir" || return 1
 
+	if [ "$pw_required" = 1 ]; then
+		if ! mkdir "$stage_dir/rules" ||
+		   ! stage_list "$china" "$stage_dir/rules/chnlist" ||
+		   ! stage_list "$gfw" "$stage_dir/rules/gfwlist"; then
+			rm -rf "$stage_dir"
+			return 1
+		fi
+	fi
 	if ! /usr/share/v6dns-policy/gen-config.uc "$stage_dir" "$pw_required" "$pw_port" >/dev/null; then
 		rm -rf "$stage_dir"
 		log_msg "ERROR: config generation failed, keeping previous config"
@@ -256,16 +296,15 @@ do_apply() {
 		return $?
 	fi
 
-	# Backup previous active config for rollback
-	[ -f "$CONF_TARGET" ] && cp -f "$CONF_TARGET" "$CONF_BACKUP"
-
-	mkdir -p "$RUNTIME_DIR/rules" && chmod 700 "$RUNTIME_DIR" || return 1
-	rm -f "$RUNTIME_DIR/rules"/*.txt 2>/dev/null || true
-	cp -f "$stage_dir/rules"/*.txt "$RUNTIME_DIR/rules/" || return 1
-	cp -f "$stage_dir/static_ip6.list" "$RUNTIME_DIR/static_ip6.list"
-	cp -f "$stage_dir/rebind_domains.list" "$RUNTIME_DIR/rebind_domains.list"
-	mv -f "$stage_dir/mosdns-v6dns.yaml" "$CONF_TARGET"
-	rm -rf "$stage_dir"
+	# stage_dir and /var/etc are on the same tmpfs. Never mix a saved
+	# direct-only YAML with new proxy rules, even on a failed activation.
+	stop_resolver || return 1
+	local old="$RUNTIME_DIR.previous"
+	rm -rf "$old"
+	if [ -d "$RUNTIME_DIR" ]; then mv "$RUNTIME_DIR" "$old" || return 1; fi
+	mv "$stage_dir" "$RUNTIME_DIR" || return 1
+	mv -f "$RUNTIME_DIR/mosdns-v6dns.yaml" "$CONF_TARGET" || return 1
+	rm -rf "$old"
 
 	# Point mosdns UCI at our managed config without letting mosdns clobber dnsmasq/fw4
 	uci -q batch <<-EOF
@@ -276,13 +315,8 @@ do_apply() {
 		commit mosdns
 	EOF
 
-	if ! restart_empty_cache "$mosdns_port"; then
-		log_msg "ERROR: mosdns failed to start with new config, rolling back"
-		if [ -f "$CONF_BACKUP" ]; then
-			cp -f "$CONF_BACKUP" "$CONF_TARGET"
-			restart_empty_cache "$mosdns_port" || true
-		fi
-		echo "rollback ($(date '+%Y-%m-%d %H:%M:%S'))" > "$STATE_FILE"
+	if ! start_resolver "$mosdns_port"; then
+		log_msg "ERROR: managed DNS unavailable, refusing fallback"
 		return 1
 	fi
 
@@ -302,7 +336,7 @@ do_apply() {
 do_flush() {
 	local port
 	port="$(uci -q get v6dns_policy.global.mosdns_port || echo 5335)"
-	restart_empty_cache "$port" || return 1
+	stop_resolver && start_resolver "$port" || return 1
 	nft flush set inet fw4 ipv6_allow_dyn 2>/dev/null || true
 	sync_nft_static_set
 	log_msg "Flushed DNS cache and dynamic IPv6 allowlist"
@@ -314,6 +348,12 @@ case "$ACTION" in
 		exec 8>/var/run/v6dns-policy.lock
 		flock -w 15 8 || exit 1
 		if ! do_apply; then
+			if [ "$(uci -q get passwall.@global[0].enabled)" != 0 ] &&
+			   [ -f "$CONF_TARGET" ] && ! grep -q 'tag: trust_sequence$' "$CONF_TARGET"; then
+				# The old policy predates proxy activation. Do not reuse it.
+				rm -f "$CONF_TARGET"
+				stop_resolver
+			fi
 			rm -f /var/run/v6dns-policy.inputs
 			publish_state failed
 			exit 1
@@ -328,7 +368,7 @@ case "$ACTION" in
 		do_flush || exit 1
 		;;
 	*)
-		echo "Usage: $0 {apply|reload-fw|flush}" >&2
+		echo "Usage: $0 {apply|sync|reload-fw|flush}" >&2
 		exit 1
 		;;
 esac

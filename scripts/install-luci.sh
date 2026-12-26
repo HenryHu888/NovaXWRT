@@ -19,3 +19,9 @@ cp "$project/luci/overview.js" "$view/index.js"
 test -f package/feeds/vantage/luci-theme-vantage/Makefile
 test -f package/feeds/vantage/luci-app-vantage/Makefile
 cp "$project/luci/novax-notices.ut" feeds/luci/modules/luci-base/ucode/template/
+
+# Pin the initial domain lists. Successful PassWall updates publish new digests.
+rules=feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/rules
+for list in chnlist gfwlist; do
+	sha256sum "$rules/$list" | cut -d' ' -f1 > "$rules/$list.sha256"
+done

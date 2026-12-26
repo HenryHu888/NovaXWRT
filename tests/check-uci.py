@@ -140,10 +140,15 @@ assert(!get('firewall','uplink','fullcone') && get('firewall','uplink','masq') =
 assert(length(filter(launched, s => s != 'apply' && s != 'wifi')) == 0, 'no downloads');
 print('PASS native UCI offline, DHCP, PPPoE, static, bypass, WISP, split, MLO, IoT, import gate\n');
 """)
-    (temp / "passwall").write_text("""config nodes 'pool'
+    (temp / "passwall").write_text("""config global
+ option chn_list 'direct'
+ option use_gfw_list '1'
+config nodes 'pool'
  option protocol '_urltest'
 config nodes 'host'
  option address 'Edge.EXAMPLE.org.'
+ option download_address 'download.example.org'
+ option tls_serverName 'sni.example.org'
 config nodes 'ip'
  option address '192.0.2.9'
 config nodes 'ip6'
@@ -172,13 +177,28 @@ config whitelist_domain
         assert ("exec: reject 2" in yaml) != active
         assert (stage/'rules/ipv6_allowed_domains.txt').read_text() == 'domain:dual.example.org\n'
         assert (stage/'rules/proxy_endpoints.txt').read_text() == ('full:edge.example.org\n' if active else '')
-        policy = yaml.split('tag: main_sequence')[1]
-        assert policy.index('qtype 28') < policy.index('exec: $lazy_cache')
-        miss = policy.split('exec: $lazy_cache')[1]
-        assert 'ipv6_allow_dyn' in yaml and 'qtype 64 65' in policy
-        assert miss.count('exec: $upstream_domestic_doh') == 1
+        def plugin(tag):
+            return yaml.split("  - tag: " + tag + "\n", 1)[1].split("  - tag: ", 1)[0]
+        policy = plugin("policy")
+        assert "qtype 28" in policy and "qtype 64 65" in policy and "qtype 1 64 65" in policy
+        assert "ipv6_allow_dyn" in yaml and "dump_file" not in yaml
+        assert yaml.count("coalesce_misses: true") == (2 if active else 1)
+        assert yaml.count('listen: "127.0.0.1:5335"') == 2
+        assert plugin("main_sequence").index("jump policy") < plugin("main_sequence").index("goto ")
+        for route, upstream in [("domestic", "domestic_doh"), ("proxy", "overseas_proxy")]:
+            if route == "proxy" and not active:
+                continue
+            chain = plugin(route + "_route")
+            assert chain.count("exec: $upstream_") == 1
+            assert chain.index("$" + route + "_cache") < chain.index("!has_resp") < chain.index("$upstream_" + upstream) < chain.index("$record_ipv6_allow_dyn")
         if active:
-            assert 'socks5: "127.0.0.1:1070"' in yaml
-            assert miss.index('qname $proxy_endpoints') < miss.index('exec: $upstream_domestic_doh')
-            assert 'exec: $upstream_overseas_proxy' in miss
-    print("PASS encrypted direct DNS, strict proxy, endpoint scope, explicit forwarding, IPv6 policy")
+            assert 'socks5: "127.0.0.1:1070"' in plugin("upstream_overseas_proxy")
+            assert "socks5:" not in plugin("upstream_domestic_doh")
+            assert policy.index("qname $fwd_dom_1") < policy.index("qname $proxy_endpoints") < policy.index("qtype 1 28") < policy.index("goto domestic_route")
+            assert "qname $chnlist" in plugin("main_sequence") and plugin("main_sequence").endswith("goto proxy_route\n")
+            for entry, port, route in [("china", 5336, "domestic"), ("trust", 5337, "proxy")]:
+                assert yaml.count(f'listen: "127.0.0.1:{port}"') == 2
+                assert plugin(entry + "_sequence").endswith(f"jump policy\n      - exec: goto {route}_route\n")
+        else:
+            assert "5336" not in yaml and "5337" not in yaml and "proxy_route" not in yaml
+    print("PASS encrypted split, cache isolation, exact bootstrap, forwarding and IPv6 policy")

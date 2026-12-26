@@ -71,6 +71,16 @@ function M.replace(source, target, guard)
 		fs.unlink(tmp)
 		return false
 	end
+	-- An interrupted publication must never authorize an unverified list.
+	-- A missing or mismatched digest selects the immutable firmware copy.
+	if target == "/usr/share/passwall/rules/chnlist" or target == "/usr/share/passwall/rules/gfwlist" then
+		local digest = api.sys.exec("sha256sum " .. quote(source)):match("^(%x+)")
+		if not digest or #digest ~= 64 or fs.writefile(tmp, digest .. "\n") ~= 65 or
+		   not os.rename(tmp, target .. ".sha256") then
+			fs.unlink(tmp)
+			return false
+		end
+	end
 	return true
 end
 

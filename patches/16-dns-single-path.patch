@@ -1,16 +1,36 @@
 --- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_chinadns_add.lua
 +++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_chinadns_add.lua
-@@ -553,6 +553,15 @@
+@@ -24,7 +24,9 @@
+ local datatypes = api.datatypes
+ 
+ local TMP_PATH = api.TMP_PATH
+-local RULES_PATH = "/usr/share/passwall/rules"
++local managed = FLAG == "default" and DNS_LOCAL == "127.0.0.1#5336" and
++	(DNS_TRUST == "tcp://127.0.0.1#5337" or DNS_TRUST == "udp://127.0.0.1#5337")
++local RULES_PATH = managed and "/var/etc/v6dns-policy/rules" or "/usr/share/passwall/rules"
+ local USER_RULES_PATH = "/etc/passwall/rules"
+ local CACHE_RULES_PATH = api.CACHE_PATH .. "/user_rules"
+ local FLAG_PATH = TMP_PATH .. "/acl/" .. FLAG
+@@ -198,7 +200,9 @@
+ 	end)
+ 	f_out:close()
+ end
+-if is_file_nonzero(file_vpslist) then
++-- ChinaDNS domain lists match descendants. Only MosDNS may authorize
++-- an exact endpoint lookup. Never mark its children as psw_vps either.
++if not managed and is_file_nonzero(file_vpslist) then
+ 	tmp_lines = {
+ 		"group vpslist",
+ 		"group-dnl " .. file_vpslist,
+@@ -553,6 +557,13 @@
  
  if not DEFAULT_TAG or DEFAULT_TAG == "smart" or DEFAULT_TAG == "none_noip" then DEFAULT_TAG = "none" end
  
-+-- Both choices terminate at the same local policy resolver. Do not query
-+-- it twice or mark unknown IPs as belonging to either list. Explicit
-+-- direct, proxy, block and shunt groups still take precedence.
-+if FLAG == "default" and DEFAULT_TAG == "none" and DNS_LOCAL == "127.0.0.1#5335" and
-+   (DNS_TRUST == "tcp://" .. DNS_LOCAL or DNS_TRUST == "udp://" .. DNS_LOCAL) then
++-- The smart verdict races both upstreams. An unclassified query has
++-- exactly one destination, without adding its address to psw_chn/psw_gfw.
++if managed then
 +	table.insert(config_lines, "group novax")
-+	table.insert(config_lines, "group-upstream " .. DNS_LOCAL)
++	table.insert(config_lines, "group-upstream 127.0.0.1#5337")
 +	DEFAULT_TAG = "novax"
 +end
  table.insert(config_lines, "default-tag " .. DEFAULT_TAG)
@@ -24,11 +44,9 @@
  		if dnsmasq_default_dns then
 -			for s in string.gmatch(dnsmasq_default_dns, '[^' .. "," .. ']+') do
 -				tinsert(conf_lines, string.format("server=%s", s))
--			end
--			tinsert(conf_lines, "all-servers")
 +			local listener = dnsmasq_default_dns:match("^(127%.0%.0%.1#%d+),::1#%d+$")
 +			if FLAG == "default" and USE_CHINADNS_NG == "1" and listener and
-+			   LOCAL_DNS == "127.0.0.1#5335" and DEFAULT_DNS == LOCAL_DNS then
++			   LOCAL_DNS == "127.0.0.1#5336" and DEFAULT_DNS == "127.0.0.1#5335" then
 +				-- The two loopback addresses lead to the same dual-stack listener.
 +				-- Keep both client families and a single local upstream.
 +				tinsert(conf_lines, "# novax-policy-frontend")
@@ -38,13 +56,15 @@
 +					tinsert(conf_lines, string.format("server=%s", s))
 +				end
 +				tinsert(conf_lines, "all-servers")
-+			end
+ 			end
+-			tinsert(conf_lines, "all-servers")
  			tinsert(conf_lines, "no-poll")
  			tinsert(conf_lines, "no-resolv")
  			if USE_CHINADNS_NG == "0" then
 --- a/package/network/services/dnsmasq/files/dnsmasq.init
 +++ b/package/network/services/dnsmasq/files/dnsmasq.init
-@@ -163,4 +163,15 @@
+@@ -162,6 +162,17 @@
+ }
  
  append_server() {
 +	# PassWall restores the UCI server after restarting dnsmasq. A later
@@ -60,13 +80,17 @@
 +	fi
  	xappend "--server=$1"
  }
---- a/package/luci-app-mosdns/root/etc/init.d/mosdns
-+++ b/package/luci-app-mosdns/root/etc/init.d/mosdns
-@@ -835,5 +835,6 @@
- 	rm -rf /tmp/log/mosdns*
  
--	$MOSDNS_SCRIPT v2dat_dump
-+	# The managed policy contains no geosite or geoip dependency.
-+	[ "$CONF" = "/var/etc/mosdns-v6dns.yaml" ] || $MOSDNS_SCRIPT v2dat_dump
- 
- 	[ "${CONF}" = "/var/etc/mosdns.json" ] && generate_config
+--- a/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
++++ b/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
+@@ -83,7 +83,9 @@
+ 			"$APP_FILE" stop "$action" 9>&-
+ 			local stop_status=$?
+ 			unset_lock
+-			return "$stop_status"
++			[ "$stop_status" = 0 ] || return "$stop_status"
++			sync_novax_dns
++			return $?
+ 		fi
+ 		PASSWALL_UPDATE_LOCK="${LOCK_PATH}/${CONFIG}_sub_rule.lock" lua -e '
+ 			local nixio = require "nixio"

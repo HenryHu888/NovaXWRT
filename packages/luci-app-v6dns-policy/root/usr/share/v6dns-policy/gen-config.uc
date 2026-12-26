@@ -46,8 +46,13 @@ let cur = cursor();
 cur.load('v6dns_policy');
 
 let mosdns_port = cur.get('v6dns_policy', 'global', 'mosdns_port') || '5335';
-if (!match(mosdns_port, /^[0-9]+$/))
-	mosdns_port = '5335';
+// :5335 is the unclassified system entry. Only loopback ChinaDNS uses
+// the tagged entries. An invalid port must not alias those listeners.
+if (!match(mosdns_port, /^[1-9][0-9]{0,4}$/) || int(mosdns_port) > 65535 ||
+    int(mosdns_port) == 5336 || int(mosdns_port) == 5337)
+	die('Invalid managed DNS port');
+if (proxy_required && (!match(passwall_port, /^[1-9][0-9]{0,4}$/) || int(passwall_port) > 65535))
+	die('Invalid SOCKS port');
 
 let cache_size = int(cur.get('v6dns_policy', 'global', 'cache_size') || '16384');
 if (cache_size < 1024)
@@ -63,10 +68,13 @@ mkdir(`${stage_dir}/rules`, 0755);
 // Only literal node hostnames can bootstrap the proxy. No suffix match,
 // subscription URL, SNI or transparent fallback for ordinary clients.
 let endpoints = [];
+let chn_direct = false, use_gfw = false;
 if (proxy_required) {
 	cur.load('passwall');
+	chn_direct = (cur.get('passwall', '@global[0]', 'chn_list') || 'direct') === 'direct';
+	use_gfw = cur.get('passwall', '@global[0]', 'use_gfw_list') !== '0';
 	cur.foreach('passwall', 'nodes', function(node) {
-		let host = clean_domain(node.address);
+		let host = replace(lc(trim(node.address || '')), /[.]$/, '');
 		if (host && !is_ipv4(host) && length(host) <= 253 &&
 		    match(host, /^[a-z0-9_-]+([.][a-z0-9_-]+)+$/))
 			push(endpoints, 'full:' + host);
@@ -208,6 +216,17 @@ push(y, '  http: "127.0.0.1:9091"');
 push(y, '');
 push(y, 'plugins:');
 
+// The standalone entry stays usable while PassWall is (re)starting.
+// Both daemons read the same validated snapshot, never a changing download.
+if (chn_direct) {
+	for (let name in (use_gfw ? ['chnlist', 'gfwlist'] : ['chnlist'])) {
+		push(y, `  - tag: ${name}`);
+		push(y, '    type: domain_set');
+		push(y, '    args:');
+		push(y, `      files: [${yaml_str(rules_runtime_dir + '/' + name)}]`);
+	}
+}
+
 // Domain / IP sets
 push(y, '  - tag: proxy_endpoints');
 push(y, '    type: domain_set');
@@ -260,24 +279,25 @@ for (let fw in forwards) {
 	}
 }
 
-// Cache plugin (stored strictly in /tmp, never flash)
-push(y, '  - tag: lazy_cache');
-push(y, '    type: cache');
-push(y, '    args:');
-push(y, `      size: ${cache_size}`);
-push(y, `      lazy_cache_ttl: ${lazy_ttl}`);
-// Overrides and manual forwards already returned. The continuation here
-// is independent of the client. Each hit still runs the AAAA nftset writer.
-push(y, '      coalesce_misses: true');
-// Refresh only genuinely hot names near expiry, using the same policy.
-// The cache plugin coalesces refreshes. Ordinary entries stay demand-driven.
-push(y, '      prefetch: true');
-push(y, '      prefetch_min_hits: 8');
-push(y, '      prefetch_before_expire: 10');
-push(y, '      prefetch_scan_interval: 10');
-push(y, '      dump_file: "/tmp/mosdns_cache.dump"');
-push(y, '      dump_interval: 600');
-push(y, '');
+// One cache instance per route. Each captures its own continuation for
+// single-flight misses, lazy updates and hot-name prefetch. No disk restore.
+function cache(name, size) {
+	push(y, `  - tag: ${name}`);
+	push(y, '    type: cache');
+	push(y, '    args:');
+	push(y, `      size: ${size}`);
+	push(y, `      lazy_cache_ttl: ${lazy_ttl}`);
+	push(y, '      coalesce_misses: true');
+	push(y, '      prefetch: true');
+	push(y, '      prefetch_min_hits: 8');
+	push(y, '      prefetch_before_expire: 10');
+	push(y, '      prefetch_scan_interval: 10');
+	push(y, '');
+}
+let proxy_size = proxy_required ? int(cache_size / 2) : 0;
+cache('domestic_cache', cache_size - proxy_size);
+if (proxy_required)
+	cache('proxy_cache', proxy_size);
 
 // Domestic encrypted DoH with explicit dial_addr IPs (zero bootstrap deadlock)
 push(y, '  - tag: upstream_domestic_doh');
@@ -324,10 +344,27 @@ push(y, '          - qtype 28');
 push(y, '        exec: nftset inet,fw4,ipv6_allow_dyn,ipv6_addr,128');
 push(y, '');
 
-// Main pipeline sequence
-push(y, '  - tag: main_sequence');
-push(y, '    type: sequence');
-push(y, '    args:');
+function sequence(name) {
+	push(y, `  - tag: ${name}`);
+	push(y, '    type: sequence');
+	push(y, '    args:');
+}
+
+// A terminal goto selects the entire continuation before any cache access.
+// Failure, NODATA and CNAME answers cannot fall through to the other route.
+function route(name, upstream) {
+	sequence(name + '_route');
+	push(y, `      - exec: $${name}_cache`);
+	push(y, '      - matches: "!has_resp"');
+	push(y, `        exec: $${upstream}`);
+	push(y, '      - exec: $record_ipv6_allow_dyn');
+	push(y, '');
+}
+route('domestic', 'upstream_domestic_doh');
+if (proxy_required)
+	route('proxy', 'upstream_overseas_proxy');
+
+sequence('policy');
 
 // Step 1: Forced static DNS overrides (qtype isolated)
 for (let ov in overrides) {
@@ -362,9 +399,9 @@ push(y, '          - qtype 28');
 push(y, '          - "!qname $ipv6_allowed_domains"');
 push(y, '        exec: reject 0');
 
-// Step 4: Force IPv6 (reject A with RCODE 0) for whitelist domains with force_ipv6=1
+// Step 4: Force IPv6. Suppress A and HTTPS/SVCB ipv4hint as well.
 push(y, '      - matches:');
-push(y, '          - qtype 1');
+push(y, '          - qtype 1 64 65');
 push(y, '          - qname $force_ipv6_domains');
 push(y, '        exec: reject 0');
 
@@ -385,48 +422,45 @@ for (let fw in forwards) {
 	push(y, '        exec: $record_ipv6_allow_dyn');
 	push(y, '      - matches:');
 	push(y, `          - qname $fwd_dom_${fw.idx}`);
-	push(y, '          - has_resp');
 	push(y, '        exec: accept');
 }
 
-// Step 6: Optimistic cache + ALWAYS sync cached AAAA into @ipv6_allow_dyn (/128)
-push(y, '      - exec: $lazy_cache');
-push(y, '      - matches: has_resp');
-push(y, '        exec: $record_ipv6_allow_dyn');
-push(y, '      - matches: has_resp');
-push(y, '        exec: accept');
-
-// A missing listener must fail closed even during restarts. Endpoint
-// bootstrap is limited to exact A/AAAA lookups and never falls through.
+// Exact A/AAAA bootstrap only. Never inherit a suffix exception from a
+// node address, SNI, download address or subscription URL.
 if (proxy_required) {
 	push(y, '      - matches:');
 	push(y, '          - qname $proxy_endpoints');
 	push(y, '          - qtype 1 28');
-	push(y, '        exec: $upstream_domestic_doh');
-	push(y, '      - matches: has_resp');
-	push(y, '        exec: $record_ipv6_allow_dyn');
-	push(y, '      - matches: has_resp');
-	push(y, '        exec: accept');
-	push(y, '      - exec: $upstream_overseas_proxy');
-} else {
-	push(y, '      - exec: $upstream_domestic_doh');
+	push(y, '        exec: goto domestic_route');
 }
-push(y, '      - exec: $record_ipv6_allow_dyn');
 push(y, '');
 
-// Local UDP + TCP listeners on 127.0.0.1:5335
-push(y, '  - tag: udp_server');
-push(y, '    type: udp_server');
-push(y, '    args:');
-push(y, '      entry: main_sequence');
-push(y, `      listen: ${yaml_str('127.0.0.1:' + mosdns_port)}`);
-push(y, '');
-push(y, '  - tag: tcp_server');
-push(y, '    type: tcp_server');
-push(y, '    args:');
-push(y, '      entry: main_sequence');
-push(y, `      listen: ${yaml_str('127.0.0.1:' + mosdns_port)}`);
-push(y, '');
+function listener(name, port, target) {
+	sequence(name);
+	push(y, '      - exec: jump policy');
+	if (name === 'main_sequence' && chn_direct) {
+		if (use_gfw) {
+			push(y, '      - matches: qname $gfwlist');
+			push(y, '        exec: goto proxy_route');
+		}
+		push(y, '      - matches: qname $chnlist');
+		push(y, '        exec: goto domestic_route');
+	}
+	push(y, `      - exec: goto ${target}_route`);
+	for (let proto in ['udp', 'tcp']) {
+		push(y, `  - tag: ${name}_${proto}`);
+		push(y, `    type: ${proto}_server`);
+		push(y, '    args:');
+		push(y, `      entry: ${name}`);
+		push(y, `      listen: ${yaml_str('127.0.0.1:' + port)}`);
+	}
+}
+listener('main_sequence', mosdns_port, proxy_required ? 'proxy' : 'domestic');
+if (proxy_required) {
+	listener('china_sequence', '5336', 'domestic');
+	listener('trust_sequence', '5337', 'proxy');
+}
 
-writefile(`${stage_dir}/mosdns-v6dns.yaml`, join('\n', y));
+let config = join('\n', y) + '\n';
+assert(writefile(`${stage_dir}/mosdns-v6dns.yaml`, config) == length(config));
 print('OK\n');

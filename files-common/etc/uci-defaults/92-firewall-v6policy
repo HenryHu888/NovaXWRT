@@ -85,6 +85,14 @@ uci -q batch <<-EOF
 	set firewall.v6dns_output_53.target='REJECT'
 	set firewall.v6dns_output_53.enabled='1'
 
+	set firewall.v6dns_output_853=rule
+	set firewall.v6dns_output_853.name='Reject-Router-WAN-DoT-853'
+	set firewall.v6dns_output_853.dest='wan'
+	set firewall.v6dns_output_853.proto='tcp udp'
+	set firewall.v6dns_output_853.dest_port='853'
+	set firewall.v6dns_output_853.target='REJECT'
+	set firewall.v6dns_output_853.enabled='1'
+
 	# Ordered LAN -> WAN rules:
 	# 1. Block outbound DoT (853)
 	set firewall.v6dns_block_853=rule
