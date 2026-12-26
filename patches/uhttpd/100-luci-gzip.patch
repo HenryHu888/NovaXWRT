@@ -1,13 +1,51 @@
 --- a/file.c
 +++ b/file.c
-@@ -66,4 +66,6 @@
+@@ -65,5 +65,6 @@
+ 	HDR_IF_MATCH,
  	HDR_IF_NONE_MATCH,
- 	HDR_IF_RANGE,
+-	HDR_IF_RANGE,
 +	HDR_RANGE,
 +	HDR_ACCEPT_ENCODING,
  	__HDR_MAX
  };
-@@ -629,13 +631,77 @@
+@@ -383,4 +384,5 @@
+ {
+ 	uh_http_header(cl, 412, "Precondition Failed");
++	ustream_printf(cl->us, "Content-Length: 0\r\n");
+ }
+ 
+@@ -448,4 +450,6 @@
+ 		if (hdr[i] == ' ' || hdr[i] == ',' || hdr[i] == '\0') {
+ 			hdr[i] = 0;
++			if (!strncmp(p, "W/\"", 3))
++				p += 2;
+ 			if (*p && (!strcmp(p, "*") || !strcmp(p, tag))) {
+ 				if ((cl->request.method == UH_HTTP_MSG_GET) ||
+@@ -464,16 +468,4 @@
+ }
+ 
+-static int uh_file_if_range(struct client *cl, struct stat *s)
+-{
+-	char *hdr = uh_file_header(cl, HDR_IF_RANGE);
+-
+-	if (hdr) {
+-		uh_file_response_412(cl);
+-		return false;
+-	}
+-
+-	return true;
+-}
+-
+ static int uh_file_if_unmodified_since(struct client *cl, struct stat *s)
+ {
+@@ -488,5 +480,5 @@
+ 		return true;
+ 
+-	if (t <= s->st_mtime) {
++	if (t < s->st_mtime) {
+ 		uh_file_response_412(cl);
+ 		return false;
+@@ -629,13 +621,99 @@
  }
  
 +/* Use a prebuilt representation only for large public LuCI assets. */
@@ -61,13 +99,36 @@
 +	return fd;
 +}
 +
++/* A revision and an APK timestamp identify public files across upgrades. */
++static void uh_asset_headers(struct client *cl, const char *query, bool vary)
++{
++	size_t n;
++
++	if (vary)
++		ustream_printf(cl->us, "Vary: Accept-Encoding\r\n");
++
++	if (cl->dispatch.no_cache || (cl->http_code != 200 && cl->http_code != 304) ||
++	    !query || strncmp(query, "v=", 2))
++		return;
++
++	query += 2;
++	n = strspn(query, "0123456789abcdef");
++	if (n != 40 || query[n] != '-')
++		return;
++
++	query += n + 1;
++	if (*query >= '1' && *query <= '9' && !query[strspn(query, "0123456789")])
++		ustream_printf(cl->us, "Cache-Control: private, max-age=86400\r\n");
++}
++
  static void uh_file_data(struct client *cl, struct path_info *pi, int fd)
  {
 -	/* test preconditions */
 +	const char *ext = strrchr(pi->name, '.');
-+	bool vary = pi->stat.st_size > 65536 && ext &&
-+		(cl->request.method == UH_HTTP_MSG_GET || cl->request.method == UH_HTTP_MSG_HEAD) &&
++	bool retrieval = cl->request.method == UH_HTTP_MSG_GET || cl->request.method == UH_HTTP_MSG_HEAD;
++	bool asset = retrieval && ext &&
 +		!strncmp(pi->name, "/luci-static/", 13) && (!strcmp(ext, ".js") || !strcmp(ext, ".css"));
++	bool vary = asset && pi->stat.st_size > 4096;
 +	int gz = vary ? uh_asset_gzip(cl, pi) : -1;
 +
 +	if (gz >= 0) {
@@ -75,31 +136,35 @@
 +		fd = gz;
 +	}
 +
-+	/* Select the representation before computing validators. */
++	/* RFC 9110 section 13.2.2. This server only sends whole files. */
  	if (!cl->dispatch.no_cache &&
 -	    (!uh_file_if_modified_since(cl, &pi->stat) ||
-+	    ((!uh_file_header(cl, HDR_IF_NONE_MATCH) && !uh_file_if_modified_since(cl, &pi->stat)) ||
- 	     !uh_file_if_match(cl, &pi->stat) ||
- 	     !uh_file_if_range(cl, &pi->stat) ||
- 	     !uh_file_if_unmodified_since(cl, &pi->stat) ||
- 	     !uh_file_if_none_match(cl, &pi->stat))) {
-+		if (vary)
-+			ustream_printf(cl->us, "Vary: Accept-Encoding\r\n");
+-	     !uh_file_if_match(cl, &pi->stat) ||
+-	     !uh_file_if_range(cl, &pi->stat) ||
+-	     !uh_file_if_unmodified_since(cl, &pi->stat) ||
+-	     !uh_file_if_none_match(cl, &pi->stat))) {
++	    (!uh_file_if_match(cl, &pi->stat) ||
++	     (!uh_file_header(cl, HDR_IF_MATCH) && !uh_file_if_unmodified_since(cl, &pi->stat)) ||
++	     !uh_file_if_none_match(cl, &pi->stat) ||
++	     (retrieval && !uh_file_header(cl, HDR_IF_NONE_MATCH) && !uh_file_if_modified_since(cl, &pi->stat)))) {
++		if (asset)
++			uh_asset_headers(cl, pi->query, vary);
  		ustream_printf(cl->us, "\r\n");
  		uh_request_done(cl);
-@@ -646,4 +712,8 @@
+@@ -646,4 +724,8 @@
  	/* write status */
  	uh_file_response_200(cl, &pi->stat);
-+	if (vary)
-+		ustream_printf(cl->us, "Vary: Accept-Encoding\r\n");
++	if (asset)
++		uh_asset_headers(cl, pi->query, vary);
 +	if (gz >= 0)
 +		ustream_printf(cl->us, "Content-Encoding: gzip\r\n");
  
  	ustream_printf(cl->us, "Content-Type: %s\r\n",
-@@ -911,4 +981,6 @@
+@@ -911,5 +993,6 @@
  		[HDR_IF_MATCH] = { "if-match", BLOBMSG_TYPE_STRING },
  		[HDR_IF_NONE_MATCH] = { "if-none-match", BLOBMSG_TYPE_STRING },
+-		[HDR_IF_RANGE] = { "if-range", BLOBMSG_TYPE_STRING },
 +		[HDR_RANGE] = { "range", BLOBMSG_TYPE_STRING },
 +		[HDR_ACCEPT_ENCODING] = { "accept-encoding", BLOBMSG_TYPE_STRING },
- 		[HDR_IF_RANGE] = { "if-range", BLOBMSG_TYPE_STRING },
  	};
+ 	struct dispatch_handler *d;

@@ -62,7 +62,7 @@
 @@ -222,4 +222,6 @@
  	$(if $(CONFIG_LUCI_JSMIN),$(call JsMin,$(1)$(HTDOCS)/),true)
  	$(if $(CONFIG_LUCI_CSSTIDY),$(call CssTidy,$(1)$(HTDOCS)/),true)
-+	$(FIND) $(1)$(HTDOCS)/ -type f -path '*/luci-static/*' -size +64k \( -name '*.js' -o -name '*.css' \) \
++	$(FIND) $(1)$(HTDOCS)/ -type f -path '*/luci-static/*' -size +4k \( -name '*.js' -o -name '*.css' \) \
 +		-exec sh -ec 'for f do gzip -9nc "$$$$f" > "$$$$f.gz"; touch -r "$$$$f" "$$$$f.gz"; done' sh {} +
   endif
   ifneq ($(wildcard ${CURDIR}/root),)

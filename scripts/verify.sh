@@ -72,7 +72,10 @@ done
 test -s "$root/usr/lib/ucode/zlib.so"
 grep -Fq 'entityencode(xwrt_assets, true)' "$root/usr/share/ucode/luci/template/themes/vantage/header.ut"
 static="$root/www/luci-static"
-for file in "$static"/{vantage/vantage.css,resources/menu-vantage.js}; do
+test -s "$static/vantage/vantage.css"
+test -s "$static/resources/menu-vantage.js"
+find "$static" -type f -size +4k \( -name '*.js' -o -name '*.css' \) -print0 |
+while IFS= read -r -d '' file; do
 	test -s "$file.gz"
 done
 for compressed in "$static"/**/*.gz; do
