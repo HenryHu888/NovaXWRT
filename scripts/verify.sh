@@ -24,6 +24,7 @@ roots=("$PWD"/build_dir/target-*/root-*)
 root=${roots[0]}
 cmp "$out/revision" "$root/etc/xwrt_version"
 "$project/scripts/check-config.sh" "$project/configs/$target.config" "$out/build.config"
+python3 -I "$project/tests/check-linkage.py" "$root" "$target"
 grep -Fxq 'HOME_URL="https://github.com/HenryHu888/XWRT"' "$root/etc/os-release"
 repo=$(sed -n 's/^CONFIG_VERSION_REPO="\(.*\)"$/\1/p' "$project/configs/$target.config")
 arch=$(sed -n 's/^OPENWRT_ARCH="\(.*\)"$/\1/p' "$root/etc/os-release")
@@ -108,7 +109,7 @@ require_one() { [[ $# == 1 && -s "$1" ]]; }
 require_one *.manifest
 cp *.manifest "$out/"
 for pkg in luci-ssl-openssl px5g-openssl ucode-mod-zlib luci-app-novax-devices luci-app-vantage luci-theme-vantage luci-app-onboarding \
-	luci-app-v6dns-policy luci-app-passwall ip-bridge dnsmasq-full chinadns-ng mosdns ca-bundle sing-box \
+	luci-app-v6dns-policy luci-app-passwall ip-bridge bind-dig dnsmasq-full chinadns-ng mosdns ca-bundle sing-box \
 	geoview v2ray-geoip v2ray-geosite firewall4; do
 	grep -q "^$pkg - " *.manifest
 done
@@ -117,7 +118,7 @@ if [[ "$target" == x86_64 ]]; then
 	require_one *-squashfs-combined-efi.img.gz
 	require_one *-squashfs-combined-efi.qcow2
 	gzip -dc *-efi.img.gz | dd bs=1M conv=sparse of="$out/verify.raw" status=none
-	python3 "$project/tests/check-gpt.py" "$out/verify.raw"
+	python3 -I "$project/tests/check-gpt.py" "$out/verify.raw"
 	qemu-img check *-efi.qcow2
 	qemu-img compare -f raw -F qcow2 "$out/verify.raw" *-efi.qcow2
 	rm "$out/verify.raw"
