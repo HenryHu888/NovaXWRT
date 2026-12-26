@@ -1,3 +1,4 @@
+# shellcheck shell=dash
 # Sourced only inside the isolated QEMU guest.
 failures=0
 watch_ready() {

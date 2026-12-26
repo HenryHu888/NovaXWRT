@@ -1,3 +1,4 @@
+# shellcheck shell=dash
 # Sourced by mt-tail-inside.sh only in the extracted, loopback-only MT image.
 # Run the packaged generators and daemons. Stand in for procd in this chroot.
 set -eu

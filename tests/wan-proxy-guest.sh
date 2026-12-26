@@ -1,3 +1,4 @@
+# shellcheck shell=dash
 # Included after successful fresh import and frontend checks in a disposable VM.
 step policy-proxy
 resolve policy.probe.audit.example.org

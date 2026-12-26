@@ -1,3 +1,4 @@
+# shellcheck shell=dash
 # Sourced only inside the isolated QEMU guest.
 measure() {
 	step "measure-$1"

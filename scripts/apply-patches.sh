@@ -4,7 +4,7 @@ set -euo pipefail
 project="$(cd "$(dirname "$0")/.." && pwd)"
 ext="$(realpath "${2:?external repository directory required}")"
 cd "${1:?source tree required}"
-while read -r name url commit; do
+while read -r name _ commit; do
 	case "$name" in
 		base) tree=. ;;
 		vantage) tree=feeds/vantage; commit="$(cat "$project/upstream/vantage.rev")" ;;

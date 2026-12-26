@@ -1,3 +1,4 @@
+# shellcheck shell=dash
 # Sourced only inside the isolated QEMU guest.
 ip netns exec isp nft add table inet path
 ip netns exec isp nft 'add chain inet path input { type filter hook input priority filter; policy accept; }'

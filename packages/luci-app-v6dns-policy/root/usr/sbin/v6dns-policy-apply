@@ -25,14 +25,17 @@ check_port_listening() {
 }
 
 resolver_ready() {
-	local port="$1" hex ports="0035 $(printf '%04X' "$1")"
+	local hex ports bind
+	case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
+	[ "$1" -le 65535 ] || return 1
+	ports="$(printf '0035 %04X' "$1")" || return 1
 	pidof mosdns >/dev/null 2>&1 && pidof dnsmasq >/dev/null 2>&1 || return 1
 	# Both consumers use IPv4 loopback. A LAN-only instance is not enough.
 	if grep -q 'tag: trust_sequence$' "$CONF_TARGET" 2>/dev/null; then
 		ports="$ports $(printf '%04X %04X' 5336 5337)"
 	fi
 	for hex in $ports; do
-		local bind="^[[:space:]]*[0-9]+:[[:space:]]+(0100007F|00000000):$hex[[:space:]]+[0-9A-F:]+[[:space:]]+"
+		bind="^[[:space:]]*[0-9]+:[[:space:]]+(0100007F|00000000):${hex}[[:space:]]+[0-9A-F:]+[[:space:]]+"
 		grep -qiE "${bind}0A" /proc/net/tcp && grep -qiE "${bind}07" /proc/net/udp || return 1
 	done
 }
