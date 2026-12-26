@@ -6418,3 +6418,73 @@ index 1c780e2c488ce3067bfe9fa22d6f53f0b4d9fe22..6c8c367a5b92d989fc60643426643212
  .vt-app .vt-icon-caption { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; justify-content: space-between; color: var(--vt-text-2); font-weight: var(--vt-fw-semibold); font-size: var(--vt-fs-sm); }
 -- 
 Vantage 1.4.1
+
+From 1f51ddff1b5bdcc87c60838981485e097224a400 Mon Sep 17 00:00:00 2001
+From: Vantage Contributors <vantage@example.invalid>
+Date: Sat, 26 Dec 2026 18:30:23 +0800
+Subject: [PATCH] Keep device identifiers on one line across ucode versions
+
+Require a single device name or MAC in the dashboard and counter plugin.
+Some ucode versions anchor patterns at line boundaries. Preserve the
+existing supported MAC formats and validation of ordinary port names.
+---
+ luci-app-vantage/root/usr/libexec/rpcd/luci.vantage.ports | 5 +++--
+ luci-app-vantage/root/usr/share/rpcd/ucode/luci.vantage   | 8 ++++++--
+ 2 files changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/luci-app-vantage/root/usr/libexec/rpcd/luci.vantage.ports b/luci-app-vantage/root/usr/libexec/rpcd/luci.vantage.ports
+index 8f14f888d849391ee82e6abb202851527291b05c..54484f0eda9b761b104ca8b6084b73397a17d034 100755
+--- a/luci-app-vantage/root/usr/libexec/rpcd/luci.vantage.ports
++++ b/luci-app-vantage/root/usr/libexec/rpcd/luci.vantage.ports
+@@ -161,7 +161,8 @@ function dsa_ports() {
+ 	let found = [], more = false;
+ 
+ 	for (let n in sort(lsdir(NET) ?? [])) {
+-		if (!match(n, RE_PORT))
++		// Require one complete name on runtimes with line anchors.
++		if (index(n, '\n') >= 0 || !match(n, RE_PORT))
+ 			continue;
+ 
+ 		let dsa = false;
+@@ -283,7 +284,7 @@ function switch_ports() {
+ 	let sws = (type(board?.switch) == 'object') ? board.switch : {};
+ 
+ 	for (let sw in sort(keys(sws))) {
+-		if (!match(sw, RE_PORT) || type(sws[sw]?.ports) != 'array')
++		if (index(sw, '\n') >= 0 || !match(sw, RE_PORT) || type(sws[sw]?.ports) != 'array')
+ 			continue;
+ 
+ 		for (let swp in sws[sw].ports) {
+diff --git a/luci-app-vantage/root/usr/share/rpcd/ucode/luci.vantage b/luci-app-vantage/root/usr/share/rpcd/ucode/luci.vantage
+index ce606fac4a763c8d9fa1a470409ba4182f0730be..ef20664668a8b6cdcd4a8c1e0eabba5ee6bc35b8 100644
+--- a/luci-app-vantage/root/usr/share/rpcd/ucode/luci.vantage
++++ b/luci-app-vantage/root/usr/share/rpcd/ucode/luci.vantage
+@@ -226,6 +226,10 @@ function norm_mac(v) {
+ 
+ 	let h = lc(trim(v));
+ 
++	// Some ucode versions anchor patterns at line boundaries.
++	if (index(h, '\n') >= 0)
++		return null;
++
+ 	if (match(h, RE_MAC_COLON))
+ 		return h;
+ 
+@@ -442,7 +446,7 @@ function netdevs() {
+ function qca_ifname(s, devs) {
+ 	let n = s['.name'];
+ 
+-	return (match(n, RE_NETDEV) && n != '.' && n != '..' && index(devs, n) >= 0) ? n : null;
++	return (index(n, '\n') < 0 && match(n, RE_NETDEV) && n != '.' && n != '..' && index(devs, n) >= 0) ? n : null;
+ }
+ 
+ function qca_htmode(c) {
+@@ -940,7 +944,7 @@ function crash() {
+ /* -------------------------------------------------------------- wired */
+ 
+ function netdev(v) {
+-	return type(v) == 'string' && match(v, RE_NETDEV) ? v : null;
++	return type(v) == 'string' && index(v, '\n') < 0 && match(v, RE_NETDEV) ? v : null;
+ }
+ 
+ // The last netlink dump: { at, sig, hosts } (at: monotonic seconds; sig:
