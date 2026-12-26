@@ -35,6 +35,10 @@ printf '%s\n' "$REV" > files/etc/novaxwrt_version
 make defconfig
 ! grep -Eq '^CONFIG_PACKAGE_.*fullcone.*=y' .config || exit 1
 make -j12 download
+# base-files embeds these snapshots. Refresh its package even if the build
+# tree already contains an older copy from the same upstream revision.
+make buildinfo
+make package/base-files/clean
 make -j16
 mkdir -p ../output
 cp -a bin/targets/*/*/. ../output/
@@ -42,6 +46,9 @@ cp .config ../output/build.config
 printf '%s\n' "$REV" > ../output/revision
 cmp ../output/revision build_dir/target-*/root-*/etc/novaxwrt_version
 root=$(echo build_dir/target-*/root-*)
+cmp ../output/config.buildinfo <(sed '1,/^$/d' "$root/etc/build.config")
+cmp ../output/feeds.buildinfo "$root/etc/build.feeds"
+cmp ../output/version.buildinfo "$root/etc/build.version"
 test -x "$root/usr/bin/geoview"
 test ! -e "$root/usr/bin/xray"
 cmp files/usr/lib/lua/luci/passwall/maintenance.lua "$root/usr/lib/lua/luci/passwall/maintenance.lua"
