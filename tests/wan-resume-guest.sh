@@ -10,7 +10,9 @@ watch_ready() {
 query_ready() {
 	dig +short +tries=1 +time=4 @127.0.0.1 "transition-$1-$2.audit.example.org" A |grep -qx '11.0.0.1'
 }
+before=$(pidof mosdns)
 for cycle in 1 2 3; do
+	initial=$failures
 	if [ "$cycle" != 1 ]; then
 		ifup wan
 		sleep 1
@@ -25,7 +27,6 @@ for cycle in 1 2 3; do
 		sleep 1
 	done
 	if watch_ready; then step "cycle-$cycle-second-ok"; else step "cycle-$cycle-second-transient"; fi
-	before=$(pidof mosdns)
 	for n in $(seq 1 10); do
 		if busybox pgrep -f '[v]6dns-policy-apply (sync|apply)' >/dev/null; then step "cycle-$cycle-sample-$n-sync";fi
 		if query_ready "$cycle" "$n";then step "cycle-$cycle-dns-$n-ok";else failures=$((failures+1)); step "cycle-$cycle-dns-$n-failed";fi
@@ -34,7 +35,7 @@ for cycle in 1 2 3; do
 	isp_ready
 	no_plaintext
 	if [ "$before" = "$(pidof mosdns)" ];then step "cycle-$cycle-same-resolver";else failures=$((failures+1)); step "cycle-$cycle-reloaded";fi
-	passed "cycle-$cycle"
+	if [ "$initial" = "$failures" ]; then passed "cycle-$cycle"; fi
 done
 test "$failures" = 0
 passed wan-resume

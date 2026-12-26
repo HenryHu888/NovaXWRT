@@ -61,8 +61,12 @@ stop)
 	kill "$(cat /tmp/mos.pid)" ;;
 esac
 SVC
-dnsmasq -d --log-facility=- -C /dev/null --user=root --no-resolv --no-hosts --cache-size=0 \
-	--server=127.0.0.1#15353 --local=/lan/ --address=/router.lan/10.77.0.1 --interface=lo >/tmp/dns.log 2>&1 &
+start_frontend() {
+	dnsmasq -d --log-facility=- -C /dev/null --user=root --no-resolv --no-hosts --cache-size=0 \
+		--server=127.0.0.1#15353 --local=/lan/ --address=/router.lan/10.77.0.1 --interface=lo >>/tmp/dns.log 2>&1 &
+	front=$!
+}
+start_frontend
 step=policy
 /usr/sbin/v6dns-policy-apply apply
 local_dns=$(uci get passwall.@global[0].direct_dns | tr : '#')
@@ -210,6 +214,22 @@ if [ "$scope" = split ]; then
 	expect certificate.audit.example.org "$via"
 	echo 'PASS TLS validation failure on both routes and recovery'
 	if [ -f /var/etc/v6dns-policy/static_ip6.nft ]; then
+		old=$(cat /tmp/mos.pid)
+		expect frontend.audit.example.org "$via"
+		step=frontend-restart
+		before=$(grep -c '^answer frontend.audit.example.org ' /tmp/origin.log)
+		kill "$front"
+		wait "$front" || true
+		/usr/sbin/v6dns-policy-apply sync &
+		worker=$!
+		sleep 1
+		kill -0 "$worker"
+		start_frontend
+		wait "$worker"
+		test "$old" = "$(cat /tmp/mos.pid)"
+		expect frontend.audit.example.org "$via"
+		test "$before" = "$(grep -c '^answer frontend.audit.example.org ' /tmp/origin.log)"
+		echo 'PASS dnsmasq restart during policy sync keeps the backend and warm cache'
 		step=static-update
 		old=$(cat /tmp/mos.pid)
 		expect warm.audit.example.org "$via"

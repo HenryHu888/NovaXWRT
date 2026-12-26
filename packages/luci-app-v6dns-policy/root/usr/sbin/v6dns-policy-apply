@@ -12,32 +12,33 @@ log_msg() {
 	echo "v6dns-policy: $*"
 }
 
-check_port_listening() {
-	local port="$1" hex_port
-	case "$port" in
-		''|*[!0-9]*) return 1 ;;
-	esac
-	hex_port="$(printf '%04X' "$port")"
-	if grep -qiE "^[[:space:]]*[0-9]+:[[:space:]]+[0-9A-F]+:${hex_port}[[:space:]]+[0-9A-F:]+[[:space:]]+0A" /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
-		return 0
+port_hex() {
+	case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
+	[ "$1" -le 65535 ] && printf '%04X' "$1"
+}
+
+# Local consumers dial IPv4 loopback. A LAN-only listener is insufficient.
+listening() {
+	local bind="^[[:space:]]*[0-9]+:[[:space:]]+(0100007F|00000000):$1[[:space:]]+[0-9A-F:]+[[:space:]]+"
+	grep -qiE "${bind}0A" /proc/net/tcp || return 1
+	[ "$2" = tcp ] || grep -qiE "${bind}07" /proc/net/udp
+}
+
+backend_ready() {
+	local port
+	port="$(port_hex "$1")" || return 1
+	pidof mosdns >/dev/null 2>&1 && listening "$port" both || return 1
+	if grep -q 'tag: trust_sequence$' "$CONF_TARGET" 2>/dev/null; then
+		listening "$(port_hex 5336)" both && listening "$(port_hex 5337)" both
 	fi
-	return 1
+}
+
+frontend_ready() {
+	pidof dnsmasq >/dev/null 2>&1 && listening 0035 both
 }
 
 resolver_ready() {
-	local hex ports bind
-	case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
-	[ "$1" -le 65535 ] || return 1
-	ports="$(printf '0035 %04X' "$1")" || return 1
-	pidof mosdns >/dev/null 2>&1 && pidof dnsmasq >/dev/null 2>&1 || return 1
-	# Both consumers use IPv4 loopback. A LAN-only instance is not enough.
-	if grep -q 'tag: trust_sequence$' "$CONF_TARGET" 2>/dev/null; then
-		ports="$ports $(printf '%04X %04X' 5336 5337)"
-	fi
-	for hex in $ports; do
-		bind="^[[:space:]]*[0-9]+:[[:space:]]+(0100007F|00000000):${hex}[[:space:]]+[0-9A-F:]+[[:space:]]+"
-		grep -qiE "${bind}0A" /proc/net/tcp && grep -qiE "${bind}07" /proc/net/udp || return 1
-	done
+	frontend_ready && backend_ready "$1"
 }
 
 wait_resolver() {
@@ -244,9 +245,10 @@ do_apply() {
 	if [ "$pw_required" = 1 ]; then
 		china="$(select_list chnlist)" && gfw="$(select_list gfwlist)" || return 1
 		# A fresh Sing-Box process may not have bound its sockets yet.
-		local retry
+		local retry pw_hex
+		pw_hex="$(port_hex "$pw_port")" || return 1
 		for retry in 50 100 200 400 800 1000 0; do
-			if check_port_listening "$pw_port"; then pw_active="1"; break; fi
+			if listening "$pw_hex" tcp; then pw_active="1"; break; fi
 			[ -s /tmp/etc/passwall/var ] && [ "$retry" != 0 ] || break
 			ucode -e "sleep($retry)" || return 1
 		done
@@ -259,11 +261,15 @@ do_apply() {
 	stamp="$stamp:$pw_required:$pw_port:${china%% *}:${gfw%% *}"
 	prev="$(cat "$inputs" 2>/dev/null)"
 	local running=0
-	if grep -q "^$result " "$STATE_FILE" 2>/dev/null && resolver_ready "$mosdns_port"; then
+	# dnsmasq may briefly unbind on ifup. Its health gates publication,
+	# never the lifetime of a healthy MosDNS and its route caches.
+	if backend_ready "$mosdns_port"; then
 		running=1
-		if [ "$ACTION" = sync ] && [ ! -e /var/run/v6dns-policy.fw-pending ] &&
+		if [ "$ACTION" = sync ] && grep -q "^$result " "$STATE_FILE" 2>/dev/null &&
+		   [ ! -e /var/run/v6dns-policy.fw-pending ] &&
 		   [ ! -e /var/run/v6dns-policy.dhcp-pending ] && live="$(receipt 2>/dev/null)" &&
 		   [ "$prev" = "$stamp:$live" ]; then
+			frontend_ready || wait_resolver "$mosdns_port" || return 1
 			publish_state "$result passwall_socks=$pw_active proxy_required=$pw_required"
 			return $?
 		fi
