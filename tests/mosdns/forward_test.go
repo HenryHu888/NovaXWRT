@@ -149,6 +149,29 @@ func TestXWRTAdaptiveHedge(t *testing.T) {
 		if n := calls.Load(); n <= 256 || n > 272 {
 			t.Fatal("missing path samples or excessive duplicate calls", n)
 		}
+		// A page load fans out to several cold names on the same slow path.
+		done := make(chan error, 4)
+		for range cap(done) {
+			go func() { done <- f.Exec(t.Context(), question()) }()
+		}
+		for range cap(done) {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		synctest.Wait()
+		f.us[1].u = delay(25)
+		calls.Store(0)
+		for range 16 {
+			started := time.Now()
+			if err := f.Exec(t.Context(), question()); err != nil || time.Since(started) != 25*time.Millisecond {
+				t.Fatal("missed faster endpoint after a burst", err, time.Since(started))
+			}
+		}
+		synctest.Wait()
+		if n := calls.Load(); n < 17 || n > 20 {
+			t.Fatal("burst should race at most one more batch", n)
+		}
 		// A tight deadline cannot wait for the learned head start.
 		f = pair(delay(90), delay(30))
 		f.args.HedgeMS = 10

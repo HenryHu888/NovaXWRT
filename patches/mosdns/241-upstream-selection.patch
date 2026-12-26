@@ -8,7 +8,14 @@
  	"time"
  
  	"github.com/IrineSistiana/mosdns/v5/coremain"
-@@ -54,6 +55,7 @@
+@@ -48,12 +49,14 @@
+ 
+ const (
+ 	maxConcurrentQueries = 3
++	probeInterval        = 32
+ 	queryTimeout         = time.Second * 5
+ )
+ 
  type Args struct {
  	Upstreams  []UpstreamConfig `yaml:"upstreams"`
  	Concurrent int              `yaml:"concurrent"`
@@ -16,7 +23,7 @@
  
  	// Global options.
  	Socks5       string `yaml:"socks5"`
-@@ -68,6 +70,7 @@
+@@ -68,6 +71,7 @@
  	Addr        string `yaml:"addr"` // Required.
  	DialAddr    string `yaml:"dial_addr"`
  	IdleTimeout int    `yaml:"idle_timeout"`
@@ -24,7 +31,7 @@
  
  	// Deprecated: This option has no affect.
  	// TODO: (v6) Remove this option.
-@@ -99,7 +102,11 @@
+@@ -99,7 +103,11 @@
  var _ sequence.QuickConfigurableExec = (*Forward)(nil)
  
  type Forward struct {
@@ -37,7 +44,7 @@
  
  	logger       *zap.Logger
  	us           []*upstreamWrapper
-@@ -137,6 +144,10 @@
+@@ -137,6 +145,10 @@
  		utils.SetDefaultUnsignNum(&c.BootstrapVer, args.BootstrapVer)
  	}
  
@@ -48,7 +55,7 @@
  	for i, c := range args.Upstreams {
  		if len(c.Addr) == 0 {
  			return nil, fmt.Errorf("#%d upstream invalid args, addr is required", i)
-@@ -150,6 +161,7 @@
+@@ -150,6 +162,7 @@
  			SoMark:         c.SoMark,
  			BindToDevice:   c.BindToDevice,
  			IdleTimeout:    time.Duration(c.IdleTimeout) * time.Second,
@@ -56,7 +63,7 @@
  			EnablePipeline: c.EnablePipeline,
  			EnableHTTP3:    c.EnableHTTP3,
  			Bootstrap:      c.Bootstrap,
-@@ -238,103 +250,157 @@
+@@ -238,103 +251,171 @@
  	return nil
  }
  
@@ -66,7 +73,7 @@
 +func (f *Forward) hedgeDelay(seq uint64, budget time.Duration) time.Duration {
 +	floor := time.Duration(f.args.HedgeMS) * time.Millisecond
 +	latency := time.Duration(f.latency.Load())
-+	if seq%32 == 1 || seq <= f.raceUntil.Load() || latency > 4*floor {
++	if seq%probeInterval == 1 || seq <= f.raceUntil.Load() || latency > 4*floor {
 +		return 0
 +	}
 +	delay := min(4*floor, max(floor, latency+latency/4+time.Millisecond))
@@ -76,12 +83,26 @@
 +	return delay
 +}
 +
++func (f *Forward) raceThrough(last uint64) {
++	// A late reply must not shorten another request's recovery window.
++	for {
++		old := f.raceUntil.Load()
++		if old >= last || f.raceUntil.CompareAndSwap(old, last) {
++			return
++		}
++	}
++}
++
 +func (f *Forward) observe(seq uint64, start, winner int, elapsed time.Duration) {
 +	f.preferred.Store(uint32(winner))
 +	previous := time.Duration(f.latency.Load())
-+	if previous > 0 && (winner != start || elapsed > previous+previous/2) &&
-+		elapsed > 2*time.Duration(f.args.HedgeMS)*time.Millisecond {
-+		f.raceUntil.Store(seq + 64)
++	floor := time.Duration(f.args.HedgeMS) * time.Millisecond
++	latest := f.samples.Load()
++	if previous > 0 && (winner != start || elapsed > previous+previous/2) && elapsed > 2*floor {
++		f.raceThrough(latest + probeInterval)
++	} else if latest > seq && elapsed >= floor+floor/2 {
++		// Overlapping misses on a slow route: race one more batch of that size.
++		f.raceThrough(latest + min(probeInterval, latest-seq+1))
 +	}
 +	if winner == start && previous > 0 && elapsed >= previous/2 && elapsed <= 2*previous {
 +		elapsed = previous + (elapsed-previous)/4
