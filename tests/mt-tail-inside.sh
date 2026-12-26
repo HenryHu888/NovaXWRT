@@ -10,7 +10,13 @@ mode=$(cat /tmp/mode)
 receiver=$(cat /tmp/receiver)
 scope=$(cat /tmp/scope)
 cp /usr/share/passwall/0_default_config /etc/config/passwall
+sh /etc/uci-defaults/93-dnsmasq-mosdns
 sh /etc/uci-defaults/zz-novax-passwall
+max_forwards=$(uci get 'dhcp.@dnsmasq[0].dnsforwardmax')
+run_dnsmasq() {
+	exec dnsmasq -d --log-facility=- -C /dev/null --user=root --no-resolv --no-hosts --cache-size=0 \
+		--dns-forward-max="$max_forwards" --interface=lo "$@" >>/tmp/dns.log 2>&1
+}
 echo '11.0.0.1 cp.cloudflare.com' >> /etc/hosts
 echo 'nameserver 127.0.0.1' > /tmp/resolv.conf
 echo 'nameserver 198.51.100.1' >/tmp/resolv.conf.d/resolv.conf.auto
@@ -77,14 +83,15 @@ if [ "$mode" != direct ];then
 	port=15353
 	enabled=1
 else port=5335; enabled=0;fi
-dnsmasq -d --log-facility=- -C /dev/null --user=root --no-resolv --no-hosts --cache-size=0 --server=127.0.0.1#$port --interface=lo >/tmp/dns.log 2>&1 &
+run_dnsmasq "--server=127.0.0.1#$port" &
+front=$!
 mkdir -p /var/etc/v6dns-policy/rules
 cp /usr/share/passwall/rules/chnlist /usr/share/passwall/rules/gfwlist /var/etc/v6dns-policy/rules/
 /usr/share/v6dns-policy/gen-config.uc /var/etc/v6dns-policy "$enabled" 1070
 mosdns start -c /var/etc/v6dns-policy/mosdns-v6dns.yaml -d /etc/mosdns >/tmp/mos.log 2>&1 &
 p=$!
 sleep 1
-kill -0 "$origin" "$p"
+kill -0 "$origin" "$p" "$front"
 if [ "$mode" = box ];then kill -0 "$box";fi
 stats() {
  for service in mosdns sing-box dnsmasq chinadns-ng microsocks mock-isp; do

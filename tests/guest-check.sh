@@ -302,6 +302,7 @@ case "$profile" in
 esac
 step local-dns
 test "$(uci get dhcp.@dnsmasq[0].noresolv)" = 1
+grep -qx 'dns-forward-max=512' /var/etc/dnsmasq.conf.*
 local_resolver
 local_answer() {
 	ip netns exec client dig +short +tries=1 +time=3 @"$gw" "$(uci get system.@system[0].hostname).lan" A | grep -Fxq "$gw"

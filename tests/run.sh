@@ -113,6 +113,13 @@ case "${1:-help}" in
 			for scope in hardware fan allowlist web; do
 				"$here/mt-tail.sh" "${img[0]}" "$rev" "$work/tail" box nodelay "$scope"
 			done
+			"$here/mt-tail.sh" "${img[0]}" "$rev" "$work/tail" direct nodelay pending >"$work/pending.log" 2>&1 || {
+				grep -E '^q .* (invalid|refused|timeout|servfail)$|bad replies' "$work/pending.log" | tail -n 5 || tail -n 10 "$work/pending.log"
+				exit 1
+			}
+			test "$(grep -c '^q pending .* ok$' "$work/pending.log")" = 384
+			test "$(grep -c '^q after .* ok$' "$work/pending.log")" = 64
+			echo 'PASS 384 delayed DNS lookups and 64 recovery queries'
 			"$here/mt-tail.sh" "${img[0]}" "$rev" "$work/tail" box nodelay split >"$work/split.log" || {
 				tail -n 25 "$work/split.log"; exit 1
 			}

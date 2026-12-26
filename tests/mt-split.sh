@@ -26,7 +26,6 @@ nft 'add set inet passwall psw_chn6_static { type ipv6_addr; flags interval; }'
 nft 'add rule inet lab input ip daddr { 1.1.1.1, 8.8.8.8 } ip saddr != 127.0.0.2 tcp dport 443 counter comment "wrong-doh"'
 nft 'add rule inet lab input ip daddr != 127.0.0.0/8 meta l4proto { tcp, udp } th dport { 53, 853 } counter comment "external"'
 sh /etc/uci-defaults/92-firewall-v6policy
-sh /etc/uci-defaults/93-dnsmasq-mosdns
 uci -q batch <<'EOT'
 set passwall.edge=nodes
 set passwall.edge.address='node.probe.audit.example.org'
@@ -62,8 +61,7 @@ stop)
 esac
 SVC
 start_frontend() {
-	dnsmasq -d --log-facility=- -C /dev/null --user=root --no-resolv --no-hosts --cache-size=0 \
-		--server=127.0.0.1#15353 --local=/lan/ --address=/router.lan/10.77.0.1 --interface=lo >>/tmp/dns.log 2>&1 &
+	run_dnsmasq --server=127.0.0.1#15353 --local=/lan/ --address=/router.lan/10.77.0.1 &
 	front=$!
 }
 start_frontend

@@ -86,6 +86,9 @@ func timedDoH(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(label, "slow-") && secondary {
 		time.Sleep(90 * time.Millisecond)
 	}
+	if strings.HasPrefix(label, "pending-") {
+		time.Sleep(420 * time.Millisecond)
+	}
 	if strings.HasPrefix(label, "same-") || strings.HasPrefix(label, "frontsame-") || strings.HasPrefix(label, "mixed-") || strings.HasPrefix(label, "distinct-") || strings.HasPrefix(label, "rate-") {
 		time.Sleep(8 * time.Millisecond)
 	}
@@ -249,7 +252,9 @@ func tailClient(scope string) {
 							status = "timeout"
 						}
 					} else if n >= len(q) && bytes.Equal(q[:2], ans[:2]) && ans[2]&0x80 != 0 && bytes.Equal(q[12:], ans[12:len(q)]) {
-						if ans[3]&15 == 2 {
+						if ans[3]&15 == 5 {
+							status = "refused"
+						} else if ans[3]&15 == 2 {
 							status = "servfail"
 						} else if ans[3]&15 == 0 && ans[7] == 1 && n >= len(q)+16 && bytes.Equal(ans[n-4:n], []byte{11, 0, 0, last}) {
 							status = "ok"
@@ -260,7 +265,7 @@ func tailClient(scope string) {
 			}
 			prepared.Wait()
 			close(ready)
-			if stage == "sustained" {
+			if stage == "sustained" || stage == "pending" {
 				time.Sleep(5 * time.Millisecond)
 			} else {
 				wg.Wait()
@@ -278,6 +283,15 @@ func tailClient(scope string) {
 				bad++
 			}
 		}
+	}
+	if scope == "pending" {
+		// Keep more than the stock 150 slots busy without one large UDP burst.
+		run("pending", "pending", 53, 8, 48, false)
+		run("after", "after", 53, 8, 8, false)
+		if bad > 0 {
+			log.Fatalf("bad replies %d", bad)
+		}
+		return
 	}
 	if scope == "split" || scope == "baseline" {
 		run("cn-cold", "cn-cold", 53, 1, 128, false)
