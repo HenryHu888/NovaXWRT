@@ -10,7 +10,7 @@ tests/run.sh sdk MT_SRC X86_SRC
 tests/run.sh feeds MT_SRC X86_SRC
 tests/run.sh mt MT_OUTPUT
 tests/run.sh x86 X86_OUTPUT OVMF [kvm|tcg]
-tests/run.sh ui NEW_DIRECTORY
+tests/run.sh ui NEW_DIRECTORY [MT_WWW]
 EOF
 }
 work=$(mktemp -d)
@@ -138,6 +138,11 @@ case "${1:-help}" in
 		;;
 	ui)
 		dest=${2:?new UI directory}
+		if [[ -n ${3:-} ]]; then
+			XWRT_MT_WWW=$(realpath "$3")
+			cmp "$here/../luci/brand/logo.svg" "$XWRT_MT_WWW/luci-static/vantage/logo.svg"
+			export XWRT_MT_WWW
+		fi
 		mkdir -p "$dest/source"
 		"$here/vantage/prepare.sh" "$dest/source"
 		for part in all onboarding; do

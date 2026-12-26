@@ -1,3 +1,10 @@
+--- a/feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/index.js
++++ b/feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/index.js
+@@ -151,3 +151,3 @@
+ 		return this.poll_status(includes, containers, true).then(L.bind(function() {
+-			return poll.add(L.bind(this.poll_status, this, includes, containers))
++			return poll.add(() => document.hidden ? null : this.poll_status(includes, containers), 20)
+ 		}, this)).then(function() {
 --- a/feeds/luci/modules/luci-mod-status/ucode/template/admin_status/index.ut
 +++ b/feeds/luci/modules/luci-mod-status/ucode/template/admin_status/index.ut
 @@ -7,5 +7,7 @@

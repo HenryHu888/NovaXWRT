@@ -12,11 +12,7 @@ cp -R "$dest/patched" "$out/feeds/vantage"
 # Apply only LuCI parts of 13. The MTK driver belongs to the target, not this preview.
 git -C "$out" apply --include='feeds/luci/*' "$project/patches/13-luci-status-and-network.patch"
 git -C "$out" apply "$project/patches/14-luci-vantage.patch"
-cp "$project"/luci/brand/* "$out/feeds/vantage/luci-theme-vantage/htdocs/luci-static/vantage/"
-cp "$project/luci/novax-notices.ut" "$out/feeds/luci/modules/luci-base/ucode/template/"
-view="$out/feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status"
-cp "$view/index.js" "$view/details.js"
-cp "$project/luci/overview.js" "$view/index.js"
+"$project/scripts/install-luci.sh" "$out" --views
 grep -q 'option mediaurlbase /luci-static/vantage' "$out/feeds/luci/modules/luci-base/root/etc/config/luci"
 grep -q 'include(.novax-notices.)' "$out/feeds/luci/modules/luci-base/ucode/template/header.ut"
 grep -q "http.formvalue('details')" "$out/feeds/luci/modules/luci-mod-status/ucode/template/admin_status/index.ut"

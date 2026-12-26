@@ -33,6 +33,8 @@ if (!stock) packages.unshift(path.join(src, 'mosdns/luci-app-mosdns'),
 	...fs.readdirSync(path.join(project, 'packages')).filter(p => /^luci-app-(onboarding|v6dns-policy|novax-fanctrl|novax-devices)$/.test(p))
 		.map(p => path.join(project, 'packages', p)));
 const templates = packages.map(d => path.join(d, 'ucode/template'));
+const installed = !stock && process.env.XWRT_MT_WWW;
+const roots = installed ? [fs.realpathSync(installed)] : packages.map(d => path.join(d, 'htdocs'));
 let noPassword = false;
 const engine = new Engine(templates, {}, { 'luci.core': { getuid: () => 0, getspnam: () => ({ pwdp: noPassword ? '' : 'set' }) } });
 const pairs = [], tree = { children: {} }, pages = {};
@@ -76,11 +78,10 @@ const mime = { '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml
 function asset(name) {
 	if (!/^\/luci-static\/[a-zA-Z0-9._/-]+$/.test(name) || name.includes('..')) return;
 	if (!stock) {
-		if (name === '/luci-static/resources/view/status/index.js') return path.join(project, 'luci/overview.js');
+		if (!installed && dev && name === '/luci-static/resources/view/status/index.js') return path.join(project, 'luci/overview.js');
 		if (name === '/luci-static/resources/view/example/passwall.js') return path.join(__dirname, 'passwall.js');
 	}
-	for (const pkg of packages) {
-		const dir = path.join(pkg, 'htdocs');
+	for (const dir of roots) {
 		const f = path.join(dir, name);
 		if (fs.existsSync(f) && fs.statSync(f).isFile() && fs.realpathSync(f).startsWith(fs.realpathSync(dir) + path.sep))
 			return f;

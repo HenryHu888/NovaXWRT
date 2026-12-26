@@ -2,7 +2,23 @@
 set -euo pipefail
 project="$(cd "$(dirname "$0")/.." && pwd)"
 cd "${1:?source tree required}"
-test -d package/feeds/luci
+case "${2:-}" in
+	--views) ;;
+	'')
+		test -d package/feeds/luci
+		test -f package/feeds/vantage/luci-theme-vantage/Makefile
+		test -f package/feeds/vantage/luci-app-vantage/Makefile
+		;;
+	*) exit 2 ;;
+esac
+view=feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status
+test ! -e "$view/details.js"
+mv "$view/index.js" "$view/details.js"
+cp "$project/luci/overview.js" "$view/index.js"
+cp "$project"/luci/brand/* feeds/vantage/luci-theme-vantage/htdocs/luci-static/vantage/
+cp "$project/luci/novax-notices.ut" feeds/luci/modules/luci-base/ucode/template/
+if [[ ${2:-} == --views ]]; then exit 0; fi
+
 for package in "$project"/packages/luci-app-*; do
 	dir="package/${package##*/}"
 	mkdir -p "$dir"
@@ -12,14 +28,6 @@ for package in "$project"/packages/luci-app-*; do
 			-o -path '*/usr/sbin/*' -o -name gen-config.uc \) -exec chmod +x {} +
 	fi
 done
-view=feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status
-git -C feeds/luci show HEAD:modules/luci-mod-status/htdocs/luci-static/resources/view/status/index.js > "$view/details.js"
-sed -i 's/return poll.add(L.bind(this.poll_status, this, includes, containers))/return poll.add(() => document.hidden ? null : this.poll_status(includes, containers), 20)/' "$view/details.js"
-cp "$project/luci/overview.js" "$view/index.js"
-test -f package/feeds/vantage/luci-theme-vantage/Makefile
-test -f package/feeds/vantage/luci-app-vantage/Makefile
-cp "$project"/luci/brand/* "feeds/vantage/luci-theme-vantage/htdocs/luci-static/vantage/"
-cp "$project/luci/novax-notices.ut" feeds/luci/modules/luci-base/ucode/template/
 
 # Pin the initial domain lists. Successful PassWall updates publish new digests.
 rules=feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/rules
