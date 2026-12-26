@@ -48,13 +48,6 @@ return view.extend({
 				[ t('平均负载', 'Load average'), (s.load || []).map(x => (x / 65536).toFixed(2)).join('  ·  ') ]
 			];
 			if (s.frequency) resources.push([ t('CPU 频率', 'CPU frequency'), (s.frequency / 1000) + ' MHz' ]);
-			const shortcuts = [
-				nx.link(t('网络接口', 'Interfaces'), 'admin/network/network', 'network'),
-				...(s.wifi ? [nx.link(t('无线设置', 'Wireless'), 'admin/network/wireless', 'wifi')] : []),
-				nx.link(t('防火墙', 'Firewall'), 'admin/network/firewall', 'shield'),
-				nx.link(t('风扇控制', 'Fan control'), 'admin/system/fanctrl', 'fan')
-			];
-			if (!s.wifi) shortcuts.pop();
 			const services = [
 				[ t('DNS 策略', 'DNS policy'), s.dns ? t('运行中', 'Active') : t('未就绪', 'Not ready') ],
 				[ t('解析路径', 'DNS path'), !s.dns ? '—' : s.proxy ? t('分流', 'Split DNS') :
@@ -83,7 +76,6 @@ return view.extend({
 				])], [E('a', { href: L.url('admin/status/overview') + '?details=1' }, [ t('完整状态', 'Full status') ])], 'identity')
 			);
 			message.textContent = t('更新于 ', 'Updated ') + new Date().toLocaleTimeString();
-			return shortcuts;
 		}
 		async function update(force) {
 			if (pending || (!force && document.hidden)) return;
@@ -92,7 +84,11 @@ return view.extend({
 			catch (_) { message.textContent = t('刷新失败，保留上次数据', 'Refresh failed. Showing previous data.'); }
 			finally { pending = refresh.disabled = false; }
 		}
-		const actions = draw(data);
+		const actions = [nx.link(t('网络接口', 'Interfaces'), 'admin/network/network', 'network')];
+		if (data.wifi) actions.push(nx.link(t('无线设置', 'Wireless'), 'admin/network/wireless', 'wifi'));
+		actions.push(nx.link(t('防火墙', 'Firewall'), 'admin/network/firewall', 'shield'));
+		if (data.fan) actions.push(nx.link(t('风扇控制', 'Fan control'), 'admin/system/fanctrl', 'fan'));
+		draw(data);
 		poll.add(() => update(false), 15);
 		return nx.page('home', [
 			nx.title('XWRT', [message, refresh, nx.link(t('快速设置', 'Quick setup'), 'admin/system/onboarding')]),

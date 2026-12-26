@@ -21,13 +21,15 @@ return view.extend({
 			const temp = n => Number.isFinite(n) ? n + ' °C' : '—';
 			const statuses = {
 				manual: t('手动', 'Manual'), auto: t('自动', 'Automatic'), disabled: t('未启用', 'Disabled'),
+				stopped: t('控制服务已停止', 'Controller stopped'), unsupported: t('未检测到风扇', 'No fan detected'),
+				pwm_error: t('风扇控制失败，请检查散热', 'Fan control failed, check cooling'),
 				safe_sensor_error: t('传感器异常，全速运行', 'Sensor error, full speed'),
 				safe_critical: t('高温保护，全速运行', 'Thermal protection, full speed')
 			};
 			const rpm = Number.isFinite(s.rpm) ? s.rpm + ' RPM' : '—';
 			const duty = Number.isFinite(s.pwm_percent) ? s.pwm_percent + '%' : '—';
 			const target = Number.isFinite(s.target_percent) ? s.target_percent + '%' : '—';
-			metrics.classList.toggle('nx-critical', /^safe_/.test(s.status));
+			metrics.classList.toggle('nx-critical', /^(safe_|pwm_error|stopped)/.test(s.status));
 			metrics.replaceChildren(nx.facts([
 				[t('状态', 'Status'), statuses[s.status] || s.status || '—'],
 				[t('风扇转速', 'Fan speed'), rpm],

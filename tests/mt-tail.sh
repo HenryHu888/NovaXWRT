@@ -9,7 +9,11 @@ receiver=$5
 scope=$6
 case "$mode" in direct|box|socks) ;; *) exit 2 ;; esac
 case "$receiver" in micro|nagle|nodelay|upstream|downstream) ;; *) exit 2 ;; esac
-case "$scope" in full|china|diag|brief|split|baseline|allowlist|hardware) ;; *) exit 2 ;; esac
+case "$scope" in
+	full|china|diag|brief|split|baseline|allowlist|fan|hardware) ;;
+	burst-h1|burst-h2|burst-fail|burst-stall|burst-stall-long) export BURST_MODE="${scope#burst-}" ;;
+	*) exit 2 ;;
+esac
 if [[ "$mode" == direct && ( "$scope" == china || "$scope" == diag ) ]]; then exit 2; fi
 if [[ "$scope" == split || "$scope" == baseline ]]; then
 	[[ "$mode" == box && "$receiver" == nodelay ]] || exit 2
@@ -33,7 +37,7 @@ printf '%s\n' "$mode" >"$d/root/tmp/mode"
 printf '%s\n' "$receiver" >"$d/root/tmp/receiver"
 printf '%s\n' "$scope" >"$d/root/tmp/scope"
 case "$scope" in
-	allowlist|hardware) guest="mt-$scope.sh" ;;
+	allowlist|fan|hardware) guest="mt-$scope.sh" ;;
 	*) guest=mt-tail-inside.sh ;;
 esac
 cp "$(dirname "$0")/$guest" "$d/root/tmp/test.sh"

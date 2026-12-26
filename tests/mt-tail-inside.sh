@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+[ "$$" = 1 ] && [ ! -e /sys/class/net ] && [ -z "$(ip route show default)" ] || exit 2
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mkdir -p /tmp/run/ubus /tmp/etc/passwall /tmp/etc/passwall_tmp /tmp/log /tmp/.uci /tmp/lock /tmp/resolv.conf.d
 echo fresh >/tmp/scenario
@@ -23,7 +24,8 @@ nft add table inet lab
 nft 'add chain inet lab input { type filter hook input priority filter; policy accept; }'
 nft 'add rule inet lab input ip daddr 198.51.100.1 tcp dport 1080 counter'
 nft 'add rule inet lab input ip daddr 127.0.0.1 tcp dport 1070 counter'
-/tmp/mock-isp tail-server >/tmp/origin.log 2>&1 &
+case "$scope" in burst-*) test_kind=burst ;; *) test_kind=tail ;; esac
+/tmp/mock-isp "$test_kind-server" >/tmp/origin.log 2>&1 &
 origin=$!
 if [ "$mode" = box ];then
 	ubusd >/tmp/bus.log 2>&1 &
@@ -98,9 +100,18 @@ stats() {
 }
 stats start
 rc=0
-/tmp/mock-isp tail-client "$scope" || rc=$?
+if [ "$test_kind" = burst ]; then
+	/tmp/mock-isp burst-client || rc=$?
+else
+	/tmp/mock-isp tail-client "$scope" || rc=$?
+fi
 stats end
 cat /tmp/origin.log
+case "$scope" in
+	burst-h1) grep -qx 'protocol 1' /tmp/origin.log; ! grep -qx 'protocol 2' /tmp/origin.log || exit 1 ;;
+	burst-h2) grep -qx 'protocol 2' /tmp/origin.log; ! grep -qx 'protocol 1' /tmp/origin.log || exit 1 ;;
+	burst-fail) grep -qx 'unavailable' /tmp/origin.log ;;
+esac
 if [ "$mode" != direct ]; then
  if [ "$receiver" != micro ]; then cat /tmp/socks.log;fi
  kill -0 "$relay"

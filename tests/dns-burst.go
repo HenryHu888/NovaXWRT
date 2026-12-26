@@ -1,4 +1,4 @@
-// Build alongside isolated-isp.go. Run only on an isolated loopback fixture.
+// Used by the isolated ARM64 transport tests in mt-tail.sh.
 package main
 
 import (
@@ -121,7 +121,7 @@ func init() {
 		n := len(times)
 		fmt.Printf("%s n=%d p50_us=%d p95_us=%d max_us=%d\n", label, n, times[(n-1)/2], times[(95*n-1)/100], times[n-1])
 		time.Sleep(100 * time.Millisecond)
-		raw, err := os.ReadFile("/tmp/isp.log")
+		raw, err := os.ReadFile("/tmp/origin.log")
 		if err != nil {
 			log.Fatal(err)
 		}

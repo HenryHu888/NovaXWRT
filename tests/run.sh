@@ -77,14 +77,20 @@ case "${1:-help}" in
 			[[ "$(uname -m)" == aarch64 ]]
 			img=("$out"/*-sysupgrade.bin)
 			[[ ${#img[@]} == 1 && -f "${img[0]}" ]]
-			GOARCH=arm64 go build -trimpath -o "$work/tail" "$here"/{isolated-isp,dns-tail}.go
-			for scope in hardware allowlist; do
+			GOARCH=arm64 go build -trimpath -o "$work/tail" "$here"/{isolated-isp,dns-tail,dns-burst}.go
+			for scope in hardware fan allowlist; do
 				"$here/mt-tail.sh" "${img[0]}" "$rev" "$work/tail" box nodelay "$scope"
 			done
 			"$here/mt-tail.sh" "${img[0]}" "$rev" "$work/tail" box nodelay split >"$work/split.log" || {
 				tail -n 25 "$work/split.log"; exit 1
 			}
 			python3 "$here/summarize-split.py" "$work/split.log"
+			for scope in burst-h1 burst-h2 burst-fail burst-stall-long; do
+				"$here/mt-tail.sh" "${img[0]}" "$rev" "$work/tail" box nodelay "$scope" >"$work/$scope.log" 2>&1 || {
+					tail -n 25 "$work/$scope.log"; exit 1
+				}
+				echo "PASS $scope"
+			done
 			python3 "$here/passwall-maintenance.py" "${img[0]}" "$rev"
 		else
 			img=("$out"/*-efi.qcow2)

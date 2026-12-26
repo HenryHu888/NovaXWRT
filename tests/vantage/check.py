@@ -54,7 +54,7 @@ def visit(site_name, slug, size, mode, motion='no-preference'):
     page.on('response', lambda r: errors.append(key + ': HTTP ' + str(r.status) + ' ' + r.url.split('?')[0].removeprefix(origin))
             if r.status >= 400 else None)
     try:
-        page.goto(origin + '/' + ('' if slug == 'home' else slug))
+        page.goto(origin + '/' + (slug.removeprefix('home') if slug.partition('?')[0] == 'home' else slug))
         if slug.startswith('login'):
             page.locator('#luci_password').wait_for()
         else:
@@ -251,10 +251,23 @@ def matrix():
 
 
 def actions():
-    with visit('project', 'login', SCREENS[1], 'dark') as page:
-        expect(page.locator('.vt-login-mark')).to_be_visible()
-        capture(page, 'xwrt-login-phone-dark')
     desktop, phone = SCREENS
+    for screen in SCREENS:
+        for mode in ('light', 'dark'):
+            with visit('project', 'login', screen, mode) as page:
+                mark = page.locator('img.vt-login-mark[alt="XWRT"]')
+                expect(mark).to_be_visible()
+                mark.evaluate('img => img.decode()')
+                expect(page).to_have_title(re.compile(r'XWRT$'))
+                capture(page, f'xwrt-login-{screen[0]}-{mode}')
+    for slug, count in [('home?x86', 2), ('home?nofan', 3), ('home?waiting', 4)]:
+        with visit('project', slug, desktop, 'dark') as page:
+            expect(page.locator('.nx-launch a')).to_have_count(count)
+            expect(page.locator('.nx-launch a[href$="/fanctrl"]')).to_have_count(int(count == 4))
+            if count == 4:
+                expect(page.locator('.nx-summary')).to_contain_text('等待代理')
+            if count == 2:
+                capture(page, 'xwrt-home-x86-dark')
     with visit('stock', 'interfaces', ('desktop', 1920, 1080), 'dark') as page:
         capture(page, 'interfaces-wide-dark')
     with visit('stock', 'login?error', phone, 'dark') as page:
@@ -361,6 +374,8 @@ def actions():
         page.locator('.nx-submit button').click()
         expect(page.locator('.nx-notice')).to_contain_text('已保存')
         capture(page, 'fan-saved-desktop-dark')
+    with visit('project', 'fan?pwmerror', phone, 'dark') as page:
+        expect(page.locator('.nx-critical')).to_contain_text('风扇控制失败')
     with visit('project', 'fan?safety', phone, 'light') as page:
         expect(page.locator('.nx-critical')).to_be_visible()
         capture(page, 'fan-safe-phone-light')
@@ -526,9 +541,11 @@ def devices():
                 alias = page.get_by_label('设备备注', exact=True)
                 expect(alias).to_be_focused()
                 assert field_metrics(alias) == expected
-                alias.fill('测试终端')
+                label = '测试终端 <b>甲</b>'
+                alias.fill(label)
                 button('保存名称').click()
-                button('测试终端').wait_for()
+                button(label).wait_for()
+                expect(button(label).locator('b')).to_have_count(0)
             with visit('project', 'setup?done', screen, mode) as page:
                 band = page.locator('#nx-wifi_width')
                 for field in ('wan_mode', 'wifi_profile', 'wifi_width'):
@@ -559,6 +576,18 @@ def devices():
     with visit('project', 'devices?readonly', SCREENS[0], 'light') as page:
         page.get_by_role('button', name='随身手机').click()
         expect(page.locator('.nd-policy select,.nd-heading button')).to_have_count(0)
+        refresh = page.locator('.nx-devices').get_by_role('button', name='刷新', exact=True)
+        def listing(request):
+            return 'luci.novax_devices' in (request.post_data or '') and '"list"' in request.post_data
+        requests = []
+        page.on('request', lambda request: requests.append(1) if listing(request) else None)
+        page.evaluate("Object.defineProperty(document, 'hidden', {value: true, configurable: true})")
+        refresh.click()
+        page.wait_for_timeout(300)
+        assert not requests
+        page.evaluate('delete document.hidden')
+        with page.expect_request(listing):
+            refresh.click()
     with visit('project', 'devices?absent', ('phone', 320, 740), 'dark', 'reduce') as page:
         expect(page.locator('.nd-note')).to_contain_text('未安装 PassWall')
         page.get_by_role('button', name='书房工作站').click()

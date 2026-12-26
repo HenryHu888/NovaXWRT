@@ -153,7 +153,7 @@ function response(req) {
 			return reply({ model:wifi?'Example Board':'Generic x86_64', release:'25.12-SNAPSHOT',
 				kernel:'6.12.118', uptime:198000, memory:{total:536870912,available:316669952}, load:[16900,14500,13620],
 				busy:97000+39*samples,total:480000+400*samples,frequency:wifi?1300000:0,leases:12,connections:438,
-				wan:!scenario.has('offline'),ipv6:true,protocol:uiMode,wifi,dns:true,proxy:false,proxy_required:scenario.has('waiting'),ppe:wifi?[41,23]:[] });
+				wan:!scenario.has('offline'),ipv6:true,protocol:uiMode,wifi,fan:wifi && !scenario.has('nofan'),dns:true,proxy:false,proxy_required:scenario.has('waiting'),ppe:wifi?[41,23]:[] });
 		}
 		if (method === 'get_state' && busyReads > 0) {
 			busyReads--;
@@ -186,8 +186,8 @@ function response(req) {
 		return reply({ok:true});
 	}
 	if (obj === 'luci.novax_fanctrl' || obj === 'luci.v6dns_policy') {
-		if (method === 'status') return reply({status:scenario.has('safety')?'safe_critical':'auto',cpu_temp:scenario.has('safety')?90:56,wifi_temp:62,phy_temp:55,pwm_percent:scenario.has('safety')?100:36,target_percent:scenario.has('safety')?100:36,rpm:scenario.has('safety')?4200:1640,
-			config:{enabled:true,mode:'auto',start_temp:55,mid_temp:65,wall_temp:76,critical_temp:85,hysteresis:3,start_percent:20,mid_percent:45,max_percent:100,manual_percent:40,poll_interval:2},
+		if (method === 'status') return reply({status:scenario.has('pwmerror')?'pwm_error':scenario.has('safety')?'safe_critical':'auto',cpu_temp:scenario.has('safety')?90:56,wifi_temp:62,phy_temp:55,pwm_percent:scenario.has('safety')?100:36,target_percent:scenario.has('safety')?100:36,rpm:scenario.has('safety')?4200:1640,
+			config:{enabled:true,mode:'auto',start_temp:52,mid_temp:62,wall_temp:74,critical_temp:82,hysteresis:3,start_percent:25,mid_percent:55,max_percent:100,manual_percent:40,poll_interval:2},
 			mosdns_running:true,mosdns_listening:true,mosdns_port:5335,static_set:{count:1,entries:['2001:db8::/32']},dyn_set:{count:0},last_apply:'14:26'});
 		if (method === 'dig_test') return reply({ok:true,port53:{A:['192.0.2.4'],AAAA:['2001:db8:2234:5487:1234:5472:3456:7788']},port5335:{A:['192.0.2.4']}});
 		return reply({ok:true});

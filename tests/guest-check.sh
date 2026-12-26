@@ -148,9 +148,10 @@ ip netns exec isp dnsmasq -k -C /dev/null --interface=eth3 --no-resolv \
 ip netns exec isp nft add table inet audit
 ip netns exec isp nft 'add chain inet audit input { type filter hook input priority filter; policy accept; }'
 ip netns exec isp nft 'add rule inet audit input iifname eth3 meta l4proto { tcp, udp } th dport { 53, 853 } counter'
+ip netns exec isp nft 'add rule inet audit input iifname lo ip daddr { 1.1.1.1, 8.8.8.8 } meta l4proto { tcp, udp } th dport { 53, 853 } counter'
 ip netns exec isp nft 'add rule inet audit input iifname eth3 ip daddr { 1.1.1.1, 8.8.8.8 } tcp dport 443 counter'
 no_plaintext() {
-	test "$(ip netns exec isp nft list chain inet audit input | grep -c 'counter packets 0 bytes 0')" = 2
+	test "$(ip netns exec isp nft list chain inet audit input | grep -c 'counter packets 0 bytes 0')" = 3
 }
 if [ "$profile" = bench-flow ]; then
 	ip -n isp addr add 11.0.9.9/32 dev lo
@@ -261,7 +262,7 @@ if [ "$profile" = base ] && [ "$(cat /tmp/scenario)" = fresh ] && [ "$1" = first
 	passed resolver-stop
 fi
 dot_guard() {
-	for addr in 198.51.100.1 3fff:0:1::1; do
+	for addr in 198.51.100.1 3fff:0:1::1 8.8.8.8; do
 		for mode in +tcp +notcp; do
 			if dig "$mode" +tries=1 +time=1 @"$addr" -p 853 guard.example.org A >/dev/null; then exit 1; fi
 			if ip netns exec client dig "$mode" +tries=1 +time=1 @"$addr" -p 853 guard.example.org A >/dev/null; then exit 1; fi
@@ -270,7 +271,7 @@ dot_guard() {
 	no_plaintext
 }
 step dns-redirect
-for addr in 198.51.100.1 3fff:0:1::1; do
+for addr in 198.51.100.1 3fff:0:1::1 8.8.8.8; do
 	for mode in +tcp +notcp; do
 		# Raw ISP returns a nonempty AAAA. A blocked packet alone is not a pass.
 		ip netns exec client dig "$mode" +tries=1 +time=4 @"$addr" not-listed.example.org AAAA >/tmp/read-aaaa
@@ -490,6 +491,7 @@ if [ "$1" = first ] && [ "$(cat /tmp/scenario)" = fresh ]; then
 	/etc/init.d/passwall stop
 	test "$(uci get passwall.@global[0].enabled)" = 1
 	grep -q 'passwall_socks=0' /var/run/v6dns-policy.state
+	agent proxy_required
 	local_answer
 	resolve uncached-1.audit.example.org
 	ip netns exec client dig +tries=1 +time=9 @"$gw" outage.audit.example.org A >/tmp/outage
@@ -503,22 +505,33 @@ if [ "$1" = first ] && [ "$(cat /tmp/scenario)" = fresh ]; then
 fi
 if [ "$1" = reboot ] && [ "$(cat /tmp/scenario)" = fresh ]; then
 	step subscription-cron
-	# Real BusyBox crond in the disposable VM. Schedule the next local
-	# minute without changing the clock or enabling boot-time downloads.
-	due=$(date -d "@$(($(date +%s) + 80))" +%H:%M)
+	# Allow two full minutes for a service restart on an emulated CPU.
+	deadline=$((($(date +%s) / 60 + 3) * 60))
+	due=$(date -d "@$deadline" +%H:%M)
 	uci set "passwall.sub_novax.update_time_mode=$due"
 	uci commit passwall
 	/etc/init.d/passwall restart
+	step subscription-scheduled
+	test "$(date +%s)" -lt "$deadline"
+	awk -v due="$due" '/subscribe\.lua start sub_novax cron / {
+		if (sprintf("%02d:%02d", $2, $1) == due) found++
+	} END {exit found != 1}' /etc/crontabs/root
+	pidof crond
 	before=$(sha256sum /etc/config/passwall)
 	pids=$(pidof sing-box)
-	for i in $(seq 1 105); do
+	step subscription-execute
+	for i in $(seq 1 225); do
 		grep -q '没有变化，无需更新' /tmp/log/passwall.log && break
 		sleep 1
 	done
-	test "$(grep -c '^subscription-path-query' /tmp/lab-https)" = 1
+	requests=$(grep -c '^subscription-path-query' /tmp/lab-https || true)
+	step "subscription-requests-$requests"
+	test "$requests" = 1
 	grep -q '没有变化，无需更新' /tmp/log/passwall.log
+	step subscription-unchanged
 	test "$before" = "$(sha256sum /etc/config/passwall)"
 	test "$pids" = "$(pidof sing-box)"
+	step subscription-health
 	agent proxy
 	no_plaintext
 	passed subscription-cron

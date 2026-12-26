@@ -765,7 +765,7 @@ const methods = {
 			let wan = ub?.call('network.interface.' + name, 'status', {}) || {};
 			let v6 = ub?.call('network.interface.' + name + '6', 'status', {}) || {};
 			if (ub) ub.disconnect();
-			let ticks = split(split(read_trim('/proc/stat'), '\n')[0], /\s+/);
+			let ticks = split(split(readfile('/proc/stat', 256) || '', '\n')[0], /\s+/);
 			let busy = 0;
 			for (let i in [ 1, 2, 3, 6, 7, 8 ]) busy += int(ticks[i] || 0);
 			let total = busy + int(ticks[4] || 0) + int(ticks[5] || 0);
@@ -785,8 +785,9 @@ const methods = {
 				wan: !!wan.up && length(wan['ipv4-address']) > 0, protocol: wan.proto || '',
 				ipv6: !!v6.up && (length(v6['ipv6-address']) > 0 || length(v6['ipv6-prefix']) > 0),
 				wifi: access('/usr/share/schema/mtwifi/dat-defs.json'),
+				fan: access('/usr/sbin/fanctrl-daemon', 'x'),
 				dns: index(policy, 'ok ') == 0, proxy: index(policy, 'passwall_socks=1') >= 0,
-				proxy_required: cur.get('passwall', '@global[0]', 'enabled') == '1'
+				proxy_required: index(policy, 'proxy_required=1') >= 0
 			};
 		}
 	},

@@ -264,7 +264,7 @@ do_apply() {
 		if [ "$ACTION" = sync ] && [ ! -e /var/run/v6dns-policy.fw-pending ] &&
 		   [ ! -e /var/run/v6dns-policy.dhcp-pending ] && live="$(receipt 2>/dev/null)" &&
 		   [ "$prev" = "$stamp:$live" ]; then
-			publish_state "$result passwall_socks=$pw_active"
+			publish_state "$result passwall_socks=$pw_active proxy_required=$pw_required"
 			return $?
 		fi
 	fi
@@ -337,7 +337,7 @@ do_apply() {
 	wait_resolver "$mosdns_port" || return 1
 	live="$(receipt)" || return 1
 	printf '%s\n' "$stamp:$live" > "$inputs" || return 1
-	publish_state "$result passwall_socks=$pw_active" || return 1
+	publish_state "$result passwall_socks=$pw_active proxy_required=$pw_required" || return 1
 	log_msg "Applied policy successfully (passwall_socks=${pw_active}, port=${pw_port})"
 	return 0
 }
