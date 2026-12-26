@@ -21,6 +21,36 @@ func novaQuestion(id uint16, typ uint16) *query_context.Context {
 	return query_context.NewContext(q)
 }
 
+func TestNovaPrefetchVariant(t *testing.T) {
+	c := NewCache(&Args{Size: 64, CoalesceMisses: true}, Opts{})
+	defer c.Close()
+	for bits := byte(0); bits < 8; bits++ {
+		q := novaQuestion(1, dns.TypeAAAA)
+		q.Q().AuthenticatedData = bits&1 != 0
+		q.Q().CheckingDisabled = bits&2 != 0
+		if bits&4 != 0 {
+			q.QOpt().SetDo()
+		}
+		want := getMsgKey(q.Q())
+		r := new(dns.Msg)
+		r.SetReply(q.Q())
+		seen := make(chan string, 1)
+		next := sequence.NewChainWalker([]*sequence.ChainNode{{E: sequence.ExecutableFunc(func(_ context.Context, refresh *query_context.Context) error {
+			seen <- getMsgKey(refresh.Q())
+			return nil
+		})}}, nil)
+		c.doPrefetch(want, &item{resp: r}, 5, &next)
+		select {
+		case got := <-seen:
+			if got != want {
+				t.Fatalf("changed upstream flags for variant %d", bits)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("missing refresh for variant %d", bits)
+		}
+	}
+}
+
 func TestNovaMissPublication(t *testing.T) {
 	for _, typ := range []uint16{dns.TypeA, dns.TypeAAAA} {
 		c := NewCache(&Args{Size: 64, CoalesceMisses: true}, Opts{})

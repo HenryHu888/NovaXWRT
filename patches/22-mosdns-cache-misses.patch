@@ -11,7 +11,7 @@
  PKG_SOURCE_URL:=https://codeload.github.com/IrineSistiana/mosdns/tar.gz/v$(PKG_VERSION)?
 --- /dev/null
 +++ b/package/mosdns/patches/242-novax-ordinary-misses.patch
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,211 @@
 +--- a/plugin/executable/cache/cache.go
 ++++ b/plugin/executable/cache/cache.go
 +@@ -61,7 +61,7 @@
@@ -144,20 +144,37 @@
 + 		}
 + 		c.logger.Debug("lazy cache updated", qCtxCopy.InfoField())
 + 		return nil, nil
-+@@ -319,7 +388,11 @@
++@@ -319,7 +388,10 @@
 + }
 + 
 + func (c *Cache) doPrefetch(msgKey string, v *item, remainingTTL int, capturedNext *sequence.ChainWalker) {
 +-	prefetchSFKey := "prefetch:" + msgKey
-++	// A synthesized prefetch must not replace a CD, AD or DO variant.
-++	if len(msgKey) == 0 || msgKey[0] != 0 {
+++	if len(msgKey) == 0 {
 ++		return
 ++	}
 ++	prefetchSFKey := "lazy:" + msgKey
 + 	prefetchFunc := func() (any, error) {
 + 		if v.resp == nil || len(v.resp.Question) == 0 {
 + 			return nil, errors.New("invalid cached response: empty question")
-+@@ -510,6 +583,7 @@
++@@ -333,7 +405,17 @@
++ 		req.SetQuestion(qname, qtype)
++ 		req.Id = dns.Id()
++ 		req.RecursionDesired = true
+++		// Recreate the upstream variant, including the AD bit used by dig.
+++		// NewContext replaces the client OPT, so restore DO on the new OPT.
+++		req.AuthenticatedData = msgKey[0]&adBit != 0
+++		req.CheckingDisabled = msgKey[0]&cdBit != 0
++ 		newQCtx := query_context.NewContext(req)
+++		if msgKey[0]&doBit != 0 {
+++			newQCtx.QOpt().SetDo()
+++		}
+++		if getMsgKey(newQCtx.Q()) != msgKey {
+++			return nil, errors.New("prefetch key mismatch")
+++		}
++ 
++ 		c.logger.Debug("start proactive prefetch",
++ 			zap.String("qname", qname),
++@@ -510,6 +592,7 @@
 + 			Key:                 []byte(k),
 + 			CacheExpirationTime: cacheExpirationTime.Unix(),
 + 			MsgExpirationTime:   v.expirationTime.Unix(),
@@ -167,9 +184,29 @@
 + 		block.Entries = append(block.Entries, e)
 +--- a/plugin/executable/cache/utils.go
 ++++ b/plugin/executable/cache/utils.go
-+@@ -53,6 +53,9 @@
-+ 	)
++@@ -39,6 +39,12 @@
++ 	return maphash.String(seed, string(k))
++ }
 + 
+++const (
+++	adBit = 1 << iota
+++	cdBit
+++	doBit
+++)
+++
++ // getMsgKey returns a string key for the query msg, or an empty
++ // string if query should not be cached.
++ func getMsgKey(q *dns.Msg) string {
++@@ -46,13 +52,10 @@
++ 		return ""
++ 	}
++ 
++-	const (
++-		adBit = 1 << iota
++-		cdBit
++-		doBit
++-	)
++-
 + 	question := q.Question[0]
 ++	if question.Qclass != dns.ClassINET {
 ++		return ""
