@@ -3,6 +3,7 @@ package doh
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -71,6 +72,68 @@ func TestXWRTDoHEnvelope(t *testing.T) {
 				t.Fatal("ID not restored")
 			}
 			pool.ReleaseBuf(r)
+		}
+	}
+}
+
+func TestXWRTDoHAge(t *testing.T) {
+	query := new(dns.Msg).SetQuestion("age.example.", dns.TypeA)
+	query.Id = 179
+	wire, err := query.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := new(dns.Msg).SetReply(query)
+	reply.Compress = true
+	record := func(text string) []dns.RR {
+		rr, err := dns.NewRR(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []dns.RR{rr}
+	}
+	reply.Answer = record("age.example. 600 IN A 192.0.2.1")
+	reply.Ns = record("example. 100 IN NS ns.example.")
+	reply.Extra = record("ns.example. 0 IN A 192.0.2.2")
+	reply.SetEdns0(1232, true)
+	body, err := reply.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		age     string
+		seconds uint32
+	}{
+		{"", 0}, {"0", 0}, {"250", 250}, {"100, 225", 100}, {" 1 ", 1},
+		{"-1", 0}, {"12s", 0}, {"600", 600}, {"999999999999999999999", 600},
+	} {
+		u, err := NewUpstream("https://resolver.test/dns-query", transport(func(req *http.Request) (*http.Response, error) {
+			sent, err := base64.RawURLEncoding.DecodeString(req.URL.Query().Get("dns"))
+			if err != nil || len(sent) != len(wire) || sent[0] != 0 || sent[1] != 0 || !bytes.Equal(sent[2:], wire[2:]) {
+				t.Fatal("unexpected DoH query", err)
+			}
+			headers := http.Header{"Content-Type": {"application/dns-message"}, "Age": {tc.age}}
+			return &http.Response{StatusCode: 200, Header: headers, Body: io.NopCloser(bytes.NewReader(body))}, nil
+		}), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := u.ExchangeContext(t.Context(), wire[:1]); err == nil {
+			t.Fatal("accepted incomplete question")
+		}
+		buf, err := u.ExchangeContext(t.Context(), wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := new(dns.Msg)
+		err = got.Unpack(*buf)
+		pool.ReleaseBuf(buf)
+		if err != nil || got.Id != query.Id || got.IsEdns0() == nil || !got.IsEdns0().Do() {
+			t.Fatal("question ID or OPT changed", err)
+		}
+		if got.Answer[0].Header().Ttl != 600-tc.seconds || got.Ns[0].Header().Ttl != 100-min(100, tc.seconds) ||
+			got.Extra[0].Header().Ttl != 0 {
+			t.Fatalf("incorrect TTL for Age %q: %v", tc.age, got)
 		}
 	}
 }

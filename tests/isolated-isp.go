@@ -99,6 +99,10 @@ func doh(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(host, ".audit.example.org") {
 			ttl = 120
 		}
+		if host == "aged.audit.example.org" {
+			ttl = 600
+			w.Header().Set("Age", "250")
+		}
 		// Different test answers make cross-policy cache reuse visible.
 		if direct && (strings.HasSuffix(host, ".probe.audit.example.org") || os.Getenv("NOVAX_SPLIT") != "") {
 			last = 2

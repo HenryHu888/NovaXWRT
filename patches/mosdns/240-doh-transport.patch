@@ -155,15 +155,21 @@
  		u, err := doh.NewUpstream(addrURL.String(), t, opt.Logger)
 --- a/pkg/upstream/doh/upstream.go
 +++ b/pkg/upstream/doh/upstream.go
-@@ -27,6 +27,7 @@
+@@ -23,10 +23,13 @@
+ 	"context"
+ 	"encoding/base64"
+ 	"encoding/binary"
++	"errors"
+ 	"fmt"
  	"io"
  	"net/http"
  	urlpkg "net/url"
++	"strconv"
 +	"strings"
  	"time"
  
  	"github.com/IrineSistiana/mosdns/v5/pkg/dnsutils"
-@@ -40,17 +41,14 @@
+@@ -40,17 +43,14 @@
  	defaultDoHTimeout = time.Second * 6
  )
  
@@ -182,7 +188,7 @@
  	req, err := http.NewRequest(http.MethodGet, endPoint, nil)
  	if err != nil {
  		return nil, fmt.Errorf("failed to parse http request, %w", err)
-@@ -59,12 +57,8 @@
+@@ -59,12 +59,8 @@
  	req.Header["Accept"] = []string{"application/dns-message"}
  	req.Header["User-Agent"] = nil // Don't let go http send a default user agent header.
  
@@ -195,7 +201,17 @@
  		urlTemplate: req.URL,
  		reqTemplate: req,
  	}, nil
-@@ -98,37 +92,16 @@
+@@ -75,6 +71,9 @@
+ )
+ 
+ func (u *Upstream) ExchangeContext(ctx context.Context, q []byte) (*[]byte, error) {
++	if len(q) < dnsutils.DnsHeaderLen {
++		return nil, dnsutils.ErrPayloadTooSmall
++	}
+ 	bp := pool.GetBuf(len(q))
+ 	defer pool.ReleaseBuf(bp)
+ 	wire := *bp
+@@ -98,37 +97,16 @@
  	// See: https://tools.ietf.org/html/rfc8484#section-6.
  	base64.RawURLEncoding.Encode(queryBuf[p:], wire)
  
@@ -242,7 +258,7 @@
  }
  
  func (u *Upstream) exchange(ctx context.Context, dnsQuery string) (*[]byte, error) {
-@@ -142,24 +115,25 @@
+@@ -142,25 +120,57 @@
  	}
  	defer resp.Body.Close()
  
@@ -273,6 +289,38 @@
 +	if bb.Len() > dns.MaxMsgSize {
 +		return nil, fmt.Errorf("oversized DoH reply")
 +	}
++	if age := responseAge(resp.Header.Get("Age")); age > 0 {
++		// RFC 8484 section 5.1. Aged records may expire in the HTTP cache.
++		// OPT carries EDNS flags in the same field, not a lifetime.
++		var msg dns.Msg
++		if err := msg.Unpack(bb.Bytes()); err != nil {
++			return nil, err
++		}
++		for _, section := range [...][]dns.RR{msg.Answer, msg.Ns, msg.Extra} {
++			for _, rr := range section {
++				h := rr.Header()
++				if h.Rrtype != dns.TypeOPT {
++					h.Ttl -= min(h.Ttl, age)
++				}
++			}
++		}
++		msg.Compress = true
++		return pool.PackBuffer(&msg)
++	}
  	payload := pool.GetBuf(bb.Len())
  	copy(*payload, bb.Bytes())
  	return payload, nil
+ }
++
++// RFC 9111 section 5.1 uses the first field value. ParseUint saturates on overflow.
++func responseAge(value string) uint32 {
++	if value == "" || value == "0" {
++		return 0
++	}
++	first, _, _ := strings.Cut(value, ",")
++	n, err := strconv.ParseUint(strings.TrimSpace(first), 10, 32)
++	if err != nil && !errors.Is(err, strconv.ErrRange) {
++		return 0
++	}
++	return uint32(n)
++}

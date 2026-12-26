@@ -168,6 +168,12 @@ if [ "$scope" = split ]; then
 			nft -n list chain inet lab input | grep -Eq "$proto dport 5337 counter packets [1-9]"
 		done
 		echo 'PASS loopback UDP, TCP and large replies'
+		step=upstream-age
+		for mode in +notcp +tcp; do
+			dig +noall +answer +tries=1 +time=5 "$mode" @127.0.0.1 aged.audit.example.org A |
+				awk '$2 > 340 && $2 <= 350 && $5 == "11.0.0.1" {found++} END {exit found != 1}'
+		done
+		echo 'PASS DoH response age on miss and hit'
 	fi
 	expect node.probe.audit.example.org "$cn"
 	expect child.node.probe.audit.example.org "$via"
