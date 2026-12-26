@@ -16,7 +16,7 @@ assert "--scenario" in sys.argv and sys.argv[sys.argv.index("--scenario")+1] == 
 guest = guest[:guest.index("isp_ready()")] + """isp_ready() {
     ! busybox pgrep -f '[v]6dns-policy-apply (sync|apply)' >/dev/null && agent dns
 }
-""" + guest[guest.index("for i in $(seq 1 90)"):]
+""" + guest[guest.index("stable=0"):]
 bench = """
 measure() {
     step "measure-$1"

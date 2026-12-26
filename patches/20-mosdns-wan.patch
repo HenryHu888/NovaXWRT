@@ -1,0 +1,20 @@
+--- a/package/luci-app-mosdns/root/etc/hotplug.d/iface/99-mosdns
++++ b/package/luci-app-mosdns/root/etc/hotplug.d/iface/99-mosdns
+@@ -1,3 +1,16 @@
+ #!/bin/sh
+ [ "$ACTION" = "ifup" ] || exit 0
+-[ "$INTERFACE" = "wan" ] && /etc/init.d/mosdns reload
++[ "$INTERFACE" = "wan" ] || exit 0
++
++# The policy already subscribes to WAN changes through procd. Its sync
++# checks both listeners, applies changes and keeps usable connections.
++# The upstream reload stops the server for at least one second.
++managed=/var/etc/mosdns-v6dns.yaml
++if [ "$(uci -q get mosdns.config.configfile)" = "$managed" ] &&
++   [ "$(uci -q get mosdns.config.enabled)" = 1 ] &&
++   [ "$(uci -q get v6dns_policy.global.enabled)" = 1 ] &&
++   [ -s "$managed" ] && pidof mosdns >/dev/null &&
++   [ -x /usr/sbin/v6dns-policy-apply ] && /etc/init.d/v6dns_policy enabled; then
++	exit 0
++fi
++/etc/init.d/mosdns reload

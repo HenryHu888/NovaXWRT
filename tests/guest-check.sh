@@ -164,11 +164,19 @@ isp_ready() {
 		! busybox pgrep -f '[v]6dns-policy-apply (sync|apply)' >/dev/null &&
 		agent dns
 }
+# The WAN trigger can start between two observations. Require two
+# successful observations within the same bounded wait.
+stable=0
 for i in $(seq 1 90); do
-	isp_ready && break
+	if isp_ready; then
+		stable=$((stable+1))
+		[ "$stable" -lt 2 ] || break
+	else
+		stable=0
+	fi
 	sleep 1
 done
-isp_ready
+test "$stable" = 2
 passed isp
 if [ "$1" = reboot ]; then
 	# The real 98-passwall hook restarts the running service on WAN ifup,
