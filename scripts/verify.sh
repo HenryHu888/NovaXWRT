@@ -47,6 +47,16 @@ for dir in "$project"/files-{common,"$target"} "$project"/packages/*/root; do
 done
 cmp package/base-files/files/etc/init.d/boot "$root/etc/init.d/boot"
 cmp package/network/services/dnsmasq/files/dnsmasq.init "$root/etc/init.d/dnsmasq"
+cmp package/network/services/uhttpd/files/uhttpd.init "$root/etc/init.d/uhttpd"
+[[ ! -e "$root/etc/uhttpd.key" && ! -e "$root/etc/uhttpd.crt" ]]
+awk '
+	/^\// && ($0 in owners) && owners[$0] != FILENAME {
+		print "Duplicate package path", $0, owners[$0], FILENAME
+		bad = 1
+	}
+	/^\// { owners[$0] = FILENAME }
+	END { exit bad ? 1 : 0 }
+' "$root"/lib/apk/packages/*.list
 for file in package/luci-app-mosdns/root/etc/{init.d/mosdns,hotplug.d/iface/99-mosdns} \
 	feeds/luci/applications/luci-app-passwall/root/etc/{init.d/passwall,hotplug.d/iface/98-passwall} \
 	feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/{app.sh,utils.sh,nftables.sh,helper_{chinadns_add,dnsmasq}.lua}; do
@@ -83,7 +93,7 @@ shopt -s nullglob
 require_one() { [[ $# == 1 && -s "$1" ]]; }
 require_one *.manifest
 cp *.manifest "$out/"
-for pkg in luci-app-novax-devices luci-app-vantage luci-theme-vantage luci-app-onboarding \
+for pkg in luci-ssl-openssl px5g-openssl luci-app-novax-devices luci-app-vantage luci-theme-vantage luci-app-onboarding \
 	luci-app-v6dns-policy luci-app-passwall ip-bridge dnsmasq-full chinadns-ng mosdns ca-bundle sing-box \
 	geoview v2ray-geoip v2ray-geosite firewall4; do
 	grep -q "^$pkg - " *.manifest

@@ -1,0 +1,122 @@
+--- a/package/network/services/uhttpd/Makefile
++++ b/package/network/services/uhttpd/Makefile
+@@ -5,7 +5,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=uhttpd
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL=$(PROJECT_GIT)/project/uhttpd.git
+--- a/package/network/services/uhttpd/files/uhttpd.config
++++ b/package/network/services/uhttpd/files/uhttpd.config
+@@ -6,11 +6,11 @@
+ 	list listen_http	[::]:80
+ 
+ 	# HTTPS listen addresses, multiple allowed
+-	# list listen_https	0.0.0.0:443
+-	# list listen_https	[::]:443
++	list listen_https	0.0.0.0:443
++	list listen_https	[::]:443
+ 
+ 	# Redirect HTTP requests to HTTPS if possible
+-	option redirect_https	0
++	option redirect_https	1
+ 
+ 	# Server document root
+ 	option home		/www
+--- a/package/network/services/uhttpd/files/uhttpd.init
++++ b/package/network/services/uhttpd/files/uhttpd.init
+@@ -55,13 +55,23 @@
+ 	[ -x "$OPENSSL_BIN" ] && GENKEY_CMD="$OPENSSL_BIN req -x509 -sha256 -outform der -nodes"
+ 	[ -x "$PX5G_BIN" ] && GENKEY_CMD="$PX5G_BIN selfsigned -der"
+ 	[ -n "$GENKEY_CMD" ] && {
++		local san="DNS:${commonname:-OpenWrt}" addr
++		if [ "$commonname" = XWRT ]; then
++			san="$san,DNS:xwrt.lan"
++			addr="$(uci -q get network.lan.ipaddr)"
++			case "${addr%%/*}" in
++				''|*[!0-9.]*) ;;
++				*) san="$san,IP:${addr%%/*}" ;;
++			esac
++		fi
+ 		$GENKEY_CMD \
+ 			-days ${days:-397} -newkey ${KEY_OPTS} -keyout "${UHTTPD_KEY}.new" -out "${UHTTPD_CERT}.new" \
+ 			-subj /C="${country:-ZZ}"/ST="${state:-Somewhere}"/L="${location:-Unknown}"/O="${organization:-OpenWrt$UNIQUEID}"/CN="${commonname:-OpenWrt}" \
+-			-addext extendedKeyUsage=serverAuth -addext subjectAltName=DNS:"${commonname:-OpenWrt}"
+-		sync
+-		mv "${UHTTPD_KEY}.new" "${UHTTPD_KEY}"
+-		mv "${UHTTPD_CERT}.new" "${UHTTPD_CERT}"
++			-addext extendedKeyUsage=serverAuth -addext "subjectAltName=$san" || {
++				rm -f "${UHTTPD_KEY}.new" "${UHTTPD_CERT}.new"
++				return 1
++			}
++		mv "${UHTTPD_KEY}.new" "$UHTTPD_KEY" && mv "${UHTTPD_CERT}.new" "$UHTTPD_CERT"
+ 	}
+ }
+ 
+@@ -116,6 +126,24 @@
+ 
+ 	config_get_bool enabled "$cfg" 'enabled' 1
+ 	[ $enabled -gt 0 ] || return
++
++	config_get https "$cfg" listen_https
++	if [ -n "$https" ]; then
++		config_get UHTTPD_KEY "$cfg" key /etc/uhttpd.key
++		config_get UHTTPD_CERT "$cfg" cert /etc/uhttpd.crt
++		if [ -f /lib/libustream-ssl.so ] && { [ ! -s "$UHTTPD_CERT" ] || [ ! -s "$UHTTPD_KEY" ]; }; then
++			config_foreach generate_keys cert
++		fi
++		if [ ! -f /lib/libustream-ssl.so ] || [ ! -s "$UHTTPD_CERT" ] || [ ! -s "$UHTTPD_KEY" ]; then
++			local redirect
++			config_get_bool redirect "$cfg" redirect_https 0
++			if [ "$redirect" = 1 ]; then
++				logger -t uhttpd "TLS unavailable for $cfg, refusing HTTP fallback"
++				return 1
++			fi
++			https=
++		fi
++	fi
+ 
+ 	procd_open_instance
+ 	procd_set_param respawn
+@@ -192,29 +220,16 @@
+ 		procd_append_param command -I "$path"
+ 	done
+ 
+-	config_get https "$cfg" listen_https
+-	config_get UHTTPD_KEY  "$cfg" key  /etc/uhttpd.key
+-	config_get UHTTPD_CERT "$cfg" cert /etc/uhttpd.crt
+-
+-	[ -f /lib/libustream-ssl.so ] && [ -n "$https" ] && {
+-		[ -s "$UHTTPD_CERT" -a -s "$UHTTPD_KEY" ] || {
+-			config_foreach generate_keys cert
+-		}
+-
+-		[ -f "$UHTTPD_CERT" -a -f "$UHTTPD_KEY" ] && {
+-			append_arg "$cfg" cert "-C"
+-			append_arg "$cfg" key  "-K"
+-
+-			procd_append_param file "$UHTTPD_CERT"
+-			procd_append_param file "$UHTTPD_KEY"
+-
+-			for listen in $https; do
+-				procd_append_param command -s "$listen"
+-			done
+-		}
+-
++	if [ -n "$https" ]; then
++		append_arg "$cfg" cert "-C"
++		append_arg "$cfg" key "-K"
++		procd_append_param file "$UHTTPD_CERT"
++		procd_append_param file "$UHTTPD_KEY"
++		for listen in $https; do
++			procd_append_param command -s "$listen"
++		done
+ 		append_bool "$cfg" redirect_https "-q" 0
+-	}
++	fi
+ 
+ 	config_get json_script "$cfg" json_script
+ 	for file in $json_script; do

@@ -108,18 +108,33 @@ else
 	passed persistent
 fi
 
+step management-tls
+test "$(uci get uhttpd.main.redirect_https)" = 1
+ls -l /etc/uhttpd.key | grep -q '^-rw-------'
+openssl x509 -inform DER -in /etc/uhttpd.crt -out /tmp/router.pem
+if [ "$1" = first ]; then
+	sha256sum /etc/uhttpd.crt >/etc/lab-cert.sha256
+else
+	sha256sum -c /etc/lab-cert.sha256
+fi
+web() {
+	curl -q --noproxy '*' --cacert /tmp/router.pem --resolve xwrt.lan:443:127.0.0.1 "$@"
+}
+test "$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1/cgi-bin/luci/)" = '307 https://127.0.0.1/cgi-bin/luci/'
+base=https://xwrt.lan/cgi-bin/luci
+web -fsS https://xwrt.lan/luci-static/vantage/logo.svg | cmp - /www/luci-static/vantage/logo.svg
+passed management-tls
 step luci
-base=http://127.0.0.1/cgi-bin/luci
-test "$(curl -sc /tmp/cookies -o /tmp/login -w '%{http_code}' -d "luci_username=root&luci_password=$admin" "$base/")" = 302
+test "$(web -sc /tmp/cookies -o /tmp/login -w '%{http_code}' -d "luci_username=root&luci_password=$admin" "$base/")" = 302
 for entry in status/overview:status/index 'status/overview?details=1:status/details' system/onboarding:onboarding/index network/v6dns_policy/status:v6dns_policy/status network/network:network/interfaces network/novax-devices:novax_devices/index; do
-	curl -fsS -b /tmp/cookies -o /tmp/html "$base/admin/${entry%:*}"
+	web -fsS -b /tmp/cookies -o /tmp/html "$base/admin/${entry%:*}"
 	grep -Fq '/luci-static/vantage/vantage.css' /tmp/html
 	if grep -Fq 'novax.css' /tmp/html; then exit 1; fi
 	grep -Fq "instantiateView('${entry#*:}')" /tmp/html
 done
-curl -fsS -o /tmp/html http://127.0.0.1/luci-static/resources/novax.css
+web -fsS -o /tmp/html https://xwrt.lan/luci-static/resources/novax.css
 grep -Fq '.nx-app' /tmp/html
-curl -fsS -o /tmp/html http://127.0.0.1/luci-static/resources/novax.js
+web -fsS -o /tmp/html https://xwrt.lan/luci-static/resources/novax.js
 grep -Fq 'novax.css' /tmp/html
 rm -f /tmp/cookies /tmp/html /tmp/login
 passed luci
@@ -237,6 +252,10 @@ step dhcp
 ip netns exec client udhcpc -n -t4 -T3 -q -i eth2 -s /tmp/dhcp.sh
 gw=$(uci get network.lan.ipaddr)
 ip netns exec client ping -w3 -c1 "$gw"
+step lan-management
+ip netns exec client dig +short +tries=1 +time=3 @"$gw" xwrt.lan A | grep -Fxq "$gw"
+ip netns exec client curl --cacert /tmp/router.pem -fsS "https://$gw/luci-static/vantage/logo.svg" | cmp - /www/luci-static/vantage/logo.svg
+passed lan-management
 step dhcp-dns
 for i in $(seq 1 10); do resolve example.org && break; sleep 1; done
 resolve example.org
@@ -340,7 +359,7 @@ if [ "$1" = first ]; then
 		sid=$(ubus call session login "{\"username\":\"root\",\"password\":\"$admin\"}" | jsonfilter -e '@.ubus_rpc_session')
 		test -n "$sid"
 		reply=$(printf '{"jsonrpc":"2.0","id":1,"method":"call","params":["%s","luci.onboarding","subscribe_passwall",{"remark":"Fixture","url":"https://fixture.example.org/%s"}]}' "$sid" "$2" |
-			curl -q -fsS -m 15 --noproxy '*' -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1/ubus/)
+			web -fsS -m 15 -H 'Content-Type: application/json' --data-binary @- https://xwrt.lan/ubus/)
 		test "$(printf '%s' "$reply" | jsonfilter -e '@.result[0]')" = 0
 		if [ "$(printf '%s' "$reply" | jsonfilter -e '@.result[1].ok')" != true ]; then
 			if [ "$(printf '%s' "$reply" | jsonfilter -e '@.result[1].error')" = url ]; then
@@ -348,7 +367,7 @@ if [ "$1" = first ]; then
 			fi
 			exit 1
 		fi
-		step "$1-http-rpc"
+		step "$1-https-rpc"
 	}
 	attempt() {
 		step "$1-check"

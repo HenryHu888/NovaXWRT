@@ -1,7 +1,8 @@
 #!/bin/sh
 # Kconfig silently discards unknown symbols and unmet dependencies.
 set -eu
-test -s "$1" && test -s "$2" || exit 1
+test -s "$1"
+test -s "$2"
 awk '
 	FILENAME == ARGV[1] {
 		resolved[$0] = 1

@@ -54,6 +54,8 @@ for target in ("mt3600be", "x86_64"):
     assert len(keys) == len(set(keys)), f"Duplicate configuration for {target}"
     assert 'CONFIG_VERSION_DIST="XWRT"' in text
     assert 'CONFIG_VERSION_HOME_URL="https://github.com/HenryHu888/XWRT"' in text
+    assert 'CONFIG_PACKAGE_luci-ssl-openssl=y' in text
+    assert '# CONFIG_PACKAGE_luci-ssl is not set' in text
     for build_only in ('vantage', 'video'):
         assert f'# CONFIG_FEED_{build_only} is not set' in text
     assert not re.search(r"^CONFIG_PACKAGE_.*fullcone.*=y", text, re.M)
