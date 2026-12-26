@@ -110,7 +110,7 @@ case "${1:-help}" in
 			img=("$out"/*-sysupgrade.bin)
 			[[ ${#img[@]} == 1 && -f "${img[0]}" ]]
 			GOARCH=arm64 go build -trimpath -o "$work/tail" "$here"/{isolated-isp,dns-tail,dns-burst}.go
-			for scope in hardware fan allowlist; do
+			for scope in hardware fan allowlist web; do
 				"$here/mt-tail.sh" "${img[0]}" "$rev" "$work/tail" box nodelay "$scope"
 			done
 			"$here/mt-tail.sh" "${img[0]}" "$rev" "$work/tail" box nodelay split >"$work/split.log" || {

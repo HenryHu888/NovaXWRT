@@ -10,7 +10,7 @@ scope=$6
 case "$mode" in direct|box|socks) ;; *) exit 2 ;; esac
 case "$receiver" in micro|nagle|nodelay|upstream|downstream) ;; *) exit 2 ;; esac
 case "$scope" in
-	full|china|diag|brief|split|baseline|allowlist|fan|hardware) ;;
+	full|china|diag|brief|split|baseline|allowlist|fan|hardware|web) ;;
 	burst-h1|burst-h2|burst-fail|burst-stall|burst-stall-long) export BURST_MODE="${scope#burst-}" ;;
 	*) exit 2 ;;
 esac
@@ -28,21 +28,24 @@ with tarfile.open(sys.argv[1]) as tar:
  ent,=[e for e in tar if e.name.endswith('/root') and e.isfile()]
  pathlib.Path(sys.argv[2],"fs").write_bytes(tar.extractfile(ent).read())
 PY
-unsquashfs -excludes -processors 1 -no-progress -no-xattrs -d "$d/root" "$d/fs" dev >/dev/null
+# The enclosing directory stays private. Preserve the image's read bits for uhttpd.
+(umask 000; unsquashfs -excludes -processors 1 -no-progress -no-xattrs -d "$d/root" "$d/fs" dev >/dev/null)
 version="$d/root/etc/xwrt_version"
 if [[ ! -f "$version" ]]; then version="$d/root/etc/novaxwrt_version"; fi
 test "$(cat "$version")" = "$r"
-cp "$helper" "$d/root/tmp/mock-isp"
-printf '%s\n' "$mode" >"$d/root/tmp/mode"
-printf '%s\n' "$receiver" >"$d/root/tmp/receiver"
-printf '%s\n' "$scope" >"$d/root/tmp/scope"
 case "$scope" in
-	allowlist|fan|hardware) guest="mt-$scope.sh" ;;
-	*) guest=mt-tail-inside.sh ;;
+	allowlist|fan|hardware|web) guest="mt-$scope.sh" ;;
+	*)
+		guest=mt-tail-inside.sh
+		cp "$helper" "$d/root/tmp/mock-isp"
+		printf '%s\n' "$mode" >"$d/root/tmp/mode"
+		printf '%s\n' "$receiver" >"$d/root/tmp/receiver"
+		printf '%s\n' "$scope" >"$d/root/tmp/scope"
+		cp "$(dirname "$0")"/mt-split.sh "$d/root/tmp/mt-split.sh"
+		openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=fixture.example.org' -keyout "$d/root/tmp/key.pem" -out "$d/root/tmp/test.crt" -addext 'subjectAltName=DNS:cp.cloudflare.com,DNS:*.audit.example.org,DNS:*.aliyun.com,IP:223.5.5.5,IP:1.12.12.12,IP:1.1.1.1,IP:8.8.8.8' >/dev/null 2>&1
+		;;
 esac
 cp "$(dirname "$0")/$guest" "$d/root/tmp/test.sh"
-cp "$(dirname "$0")"/mt-split.sh "$d/root/tmp/mt-split.sh"
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=fixture.example.org' -keyout "$d/root/tmp/key.pem" -out "$d/root/tmp/test.crt" -addext 'subjectAltName=DNS:cp.cloudflare.com,DNS:*.audit.example.org,DNS:*.aliyun.com,IP:223.5.5.5,IP:1.12.12.12,IP:1.1.1.1,IP:8.8.8.8' >/dev/null 2>&1
 echo 'PASS MT firmware SquashFS and embedded revision'
 unshare -Urnmpf --mount-proc --propagation private bash -ec '
 cd "$1/root"
