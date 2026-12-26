@@ -2,12 +2,13 @@ e2abc4cb1b3711b58f75a63c96aacc3fc86656073d6fa5e055e847007f272c55  configs/mt3600
 8b60cce5ff3bca31695e8f1e63e56652cec6599b79f7c483012c581783995f5b  configs/x86_64.config
 93c88c7925937b98951b792c003d0a970dc1c8f33d3a4025ac8fad1876f8c85f  files-common/etc/banner
 2e600f62837a72d9dcef59334338592076e8380b3984728d2dbde7bac22a7c26  files-common/etc/sysctl.d/99-custom-tuning.conf
-d49aff7330874c001bfe30a9e6db23ed9d4166c36742aaf61599778621d27651  files-common/etc/uci-defaults/90-system-base
+a76ed65b575e8aa71726c48a386883e931beaf167b37d535f0795dd76af570cb  files-common/etc/uci-defaults/90-system-base
 a61ea613df3d187fe598b61b7868165ef9f3477abf5fed8510afd54896229147  files-common/etc/uci-defaults/91-network-ula-wg
 45b24e702e493257494820a5677fdae30fea51ca663211918d9809bcf770c4e3  files-common/etc/uci-defaults/92-firewall-v6policy
 48bb8947a5f1c3219eca2be2a9ffce20b6665d8fa32091508c159633b11b59f1  files-common/etc/uci-defaults/93-dnsmasq-mosdns
 885738d733c9b6d78819351fc65f3e32e63b089283ec9903f56db204846e61dc  files-common/etc/uci-defaults/95-services-defaults
 8d5f424378c56ca1efb8e9a1ecebc8aeb91a18b0180b1730f1a3c8aeb3bd7dc4  files-common/etc/uci-defaults/98-apk-mirror
+b4a5b31bc0bc5f1f2e9db195087c911544e72fda5dd7337e114d0d48304d89bd  files-common/etc/uci-defaults/zz-novax-clock
 75894c22bf204b7a5091594096e755b727a614f0109e93a1f65e79a1dd2ca1fb  files-common/etc/uci-defaults/zz-novax-passwall
 d6dec0c34ada0a400c91760529bf5a10a4a89966a758ffcffe4a84b81d15aa92  files-common/usr/share/v6dns-policy/firewall-reload.sh
 5718f1a47f386bd6cb173a14a8f73acf343a127d2d3841393b28c6d0e35c961f  files-mt3600be/etc/config/gl_switch
@@ -67,7 +68,7 @@ b110821a195c4bcc501ffe04e1ddc31a992c9a661986783950f1d2246356c5e9  packages/luci-
 2f7f24fd3231c2e1ce2950924d062cf6ee325d275b9a609d6645eedc723fbe8f  packages/luci-app-v6dns-policy/root/etc/config/v6dns_policy
 08b54282e8ae97556f4bf5beae7f18cd4bb12b9a996601ec59099ddbaa22e6c9  packages/luci-app-v6dns-policy/root/etc/init.d/v6dns_policy
 84e6686be3fa182de9e42a48cb16bbe79f0df852c38de0e4a50beafdc220366a  packages/luci-app-v6dns-policy/root/etc/uci-defaults/99-v6dns-policy
-fc7c78a70080c382d6a5a9da5fc3e5b5ada4f6bbe40111bd7f2256a0acd4354a  packages/luci-app-v6dns-policy/root/usr/sbin/v6dns-policy-apply
+2004c265bf08ccc5ba70764eb960fcd3c9c587bfd6d5502035b0fecc7f9331c2  packages/luci-app-v6dns-policy/root/usr/sbin/v6dns-policy-apply
 8eba9471429d89899840da26bf51a5222f88b17934fcad6fe24ba8fe27d334ee  packages/luci-app-v6dns-policy/root/usr/share/luci/menu.d/luci-app-v6dns-policy.json
 5392978bd6dd760c57384be25b07aff7ae3649600729bc6e9d078ead1692ecb2  packages/luci-app-v6dns-policy/root/usr/share/rpcd/acl.d/luci-app-v6dns-policy.json
 227745370e8dc8ad5b1e3df282ed6fa3615281db71340855a435d69b578157dc  packages/luci-app-v6dns-policy/root/usr/share/rpcd/ucode/luci.v6dns_policy
@@ -77,7 +78,7 @@ b7a6f213e58e0f7db5ffe01d01d8b9cbbb31a7025f4aa9298835c1504eb2e45d  patches/01-mt_
 b93706b2945e936463c0cf073de2c22afa241671b1bf00c86f3f63eca7f68d38  patches/05-turboacc-status.patch
 cf5fa9a55e46de3f27d1cb3f69d749574b24f1ec8a5d38fbba2746306aaefbab  patches/06-ppp-single-dhcpv6.patch
 424d24e39cb832c4ca3f9faa1ccdc8eef688fec4cb453767089a69eb794665d4  patches/07-mtwifi-cfg-firstboot-defaults.patch
-33d4ad653f7bdd50592e065bcde82b19c91d93d73c35ad34062bd94596dce50f  patches/11-passwall-onboarding.patch
+c1060711f8ebeda483e0ca37f521a99a10e3e932c83c20b8177a0fcc1a598679  patches/11-passwall-onboarding.patch
 841c3d8567854e579ff64ede6081281c0abe27d89e2341204d418896444b6570  patches/12-mosdns-dnsmasq-nofile-limits.patch
 84f4f1084d40b7917be1f6b55b48601aa0791303b1ff0d87878a00aa62c6136b  patches/13-luci-status-and-network.patch
 33b5b2f7ad60895119c41342fe8c1df589417a50cd76573a89a9181cfdbdb966  patches/14-efi-preserve-gpt.patch

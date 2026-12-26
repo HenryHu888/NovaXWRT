@@ -74,7 +74,7 @@
 +			local sub = {
 +				[".name"] = "sub_novax", remark = req.remark, url = req.url,
 +				allowInsecure = "0", auto_update = "1", week_update = "7", time_update = "4",
-+				user_agent = "v2rayN/7.0", access_mode = "direct", filter_keyword_mode = "global"
++				user_agent = "v2rayN/7.0", access_mode = "direct", filter_keyword_mode = "global", domain_resolver = "disable"
 +			}
 +			-- Do not overwrite another subscription sharing a group name.
 +			uci_foreach("subscribe_list", function(other)

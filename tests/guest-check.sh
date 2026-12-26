@@ -57,6 +57,8 @@ test -d /sys/firmware/efi
 test "$(uci -q get passwall.novax_auto.protocol)" = _urltest
 test "$(cat /etc/novaxwrt_version)" = "$(cat /tmp/revision)"
 test "$(uci get network.wan.device)" = eth1
+step ntp
+test "$(uci -q get system.ntp.server)" = '203.107.6.88 162.159.200.1 162.159.200.123'
 passed boot
 if [ "$1" = first ]; then
 	step offline
@@ -75,6 +77,7 @@ else
 	test "$(uci get network.wan.proto)" = dhcp
 	test "$(uci get passwall.@global[0].enabled)" = 1
 	test -n "$(uci get passwall.sub_novax.md5)"
+	test "$(uci get passwall.sub_novax.domain_resolver)" = disable
 	test "$(uci get passwall.sub_novax.url)" = "https://fixture.example.org/$subscription"
 	login_ok
 	touch /tmp/doh-online
@@ -284,6 +287,7 @@ if [ "$1" = first ]; then
 				test "$(attempt_packets 1080)" -gt "$live"
 				test "$(grep -c '^offline-doh$' /tmp/lab-https)" -gt "$denied" ;;
 			imported)
+				test "$(uci get passwall.sub_novax.domain_resolver)" = disable
 				test "$(uci get passwall.sub_novax.url)" = "https://fixture.example.org/$subscription"
 				test "$(attempt_packets 1080)" -gt "$live"
 				grep -qx 'doh' /tmp/lab-https ;;
@@ -377,5 +381,22 @@ if [ "$1" = first ] && [ "$(cat /tmp/scenario)" = fresh ]; then
 	resolve outage.audit.example.org
 	grep -q 'passwall_socks=1' /var/run/v6dns-policy.state
 	passed socks-unavailable
+fi
+if [ "$1" = reboot ] && [ "$(cat /tmp/scenario)" = fresh ]; then
+	step lan-policy-off
+	# Simulate the volatile configuration disappearing, then reapply the
+	# disabled policy. Only the isolated guest is edited.
+	uci set v6dns_policy.global.enabled=0
+	uci commit v6dns_policy
+	/etc/init.d/mosdns stop
+	rm -f /var/etc/mosdns-v6dns.yaml
+	/usr/sbin/v6dns-policy-apply apply
+	grep -q '^disabled ' /var/run/v6dns-policy.state
+	test "$(uci get firewall.v6dns_hijack_53.enabled)" = 0
+	test "$(uci get firewall.v6dns_hijack_53_v6.enabled)" = 0
+	test "$(uci get firewall.v6dns_output_53.enabled)" = 0
+	resolve policy-off.audit.example.org
+	no_plaintext
+	passed lan-policy-off
 fi
 sync

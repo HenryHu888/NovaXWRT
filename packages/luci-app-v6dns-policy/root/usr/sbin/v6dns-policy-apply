@@ -183,7 +183,7 @@ do_reload_fw() {
 }
 
 do_apply() {
-	local enabled hijack53 block853 mosdns_port pw_port pw_required="0" pw_active="0"
+	local enabled hijack53 block853 mosdns_port pw_port pw_required="0" pw_active="0" result="ok"
 	enabled="$(uci -q get v6dns_policy.global.enabled || echo 1)"
 	hijack53="$(uci -q get v6dns_policy.global.hijack_dns53 || echo 1)"
 	block853="$(uci -q get v6dns_policy.global.block_dot853 || echo 1)"
@@ -192,10 +192,15 @@ do_apply() {
 
 	if [ "$enabled" != "1" ]; then
 		sync_fw4_toggles "0" "0" "0"
-		rm -f /var/run/v6dns-policy.inputs
-		publish_state disabled || return 1
-		log_msg "Policy takeover disabled"
-		return 0
+		# Disabling LAN enforcement must not strand existing 5335 clients
+		# after /var is emptied on reboot. Respect an alternate backend.
+		if [ "$(uci -q get mosdns.config.configfile)" != "$CONF_TARGET" ] ||
+		   [ "$(uci -q get mosdns.config.enabled)" != 1 ]; then
+			rm -f /var/run/v6dns-policy.inputs
+			publish_state disabled
+			return $?
+		fi
+		result="disabled"
 	fi
 
 	if [ "$(uci -q get passwall.@global[0].enabled)" = 1 ]; then
@@ -217,10 +222,10 @@ do_apply() {
 	stamp="$policy:$(sha256sum /etc/config/passwall 2>/dev/null)"
 	prev="$(cat "$inputs" 2>/dev/null)"
 	local preserve=0
-	if [ "$ACTION" = sync ] && grep -q '^ok ' "$STATE_FILE" 2>/dev/null &&
+	if [ "$ACTION" = sync ] && grep -q "^$result " "$STATE_FILE" 2>/dev/null &&
 	   resolver_ready "$mosdns_port"; then
 		if [ "$prev" = "$stamp" ]; then
-			publish_state "ok passwall_socks=$pw_active"
+			publish_state "$result passwall_socks=$pw_active"
 			return $?
 		fi
 		case "$prev" in "$policy:"*) preserve=1 ;; esac
@@ -247,7 +252,7 @@ do_apply() {
 	   cmp -s "$stage_dir/rules/proxy_endpoints.txt" "$RUNTIME_DIR/rules/proxy_endpoints.txt"; then
 		rm -rf "$stage_dir"
 		printf '%s\n' "$stamp" > "$inputs" || return 1
-		publish_state "ok passwall_socks=$pw_active"
+		publish_state "$result passwall_socks=$pw_active"
 		return $?
 	fi
 
@@ -281,13 +286,15 @@ do_apply() {
 		return 1
 	fi
 
-	sync_dnsmasq_rebind "$mosdns_port"
-	sync_fw4_toggles "$enabled" "$hijack53" "$block853"
+	if [ "$enabled" = 1 ]; then
+		sync_dnsmasq_rebind "$mosdns_port"
+		sync_fw4_toggles "$enabled" "$hijack53" "$block853"
+	fi
 	sync_nft_static_set
 	wait_resolver "$mosdns_port" || return 1
 
 	printf '%s\n' "$stamp" > "$inputs" || return 1
-	publish_state "ok passwall_socks=$pw_active" || return 1
+	publish_state "$result passwall_socks=$pw_active" || return 1
 	log_msg "Applied policy successfully (passwall_socks=${pw_active}, port=${pw_port})"
 	return 0
 }

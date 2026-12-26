@@ -1,0 +1,13 @@
+#!/bin/sh
+
+# Run after 99-default-settings-chinese on both targets, even without PassWall.
+uci -q batch <<-EOF
+	delete system.ntp.server
+	# Numeric time sources avoid needing plaintext DNS before TLS is valid.
+	add_list system.ntp.server='203.107.6.88'
+	add_list system.ntp.server='162.159.200.1'
+	add_list system.ntp.server='162.159.200.123'
+	set system.ntp.enabled='1'
+	set system.ntp.enable_server='0'
+	commit system
+EOF
