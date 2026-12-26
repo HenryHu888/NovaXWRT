@@ -23,7 +23,7 @@
  
 --- a/feeds/luci/modules/luci-base/ucode/controller/admin/index.uc
 +++ b/feeds/luci/modules/luci-base/ucode/controller/admin/index.uc
-@@ -128,10 +128,22 @@
+@@ -128,10 +128,30 @@
  		}
  
 +		// Only the language catalog is invariant across sessions.
@@ -35,17 +35,25 @@
  
 -		get_translations((key, val) => http.write(sprintf('"%08x":%J,', key, val)));
 +		let gzip = match(http.getenv('HTTP_ACCEPT_ENCODING') ?? '', /(^|,)[ \t]*gzip[ \t]*(,|$)/i) ? require('zlib') : null;
-+		let stream = gzip && gzip.deflater(true, gzip.Z_BEST_SPEED);
-+		let emit = (data) => stream ? stream.write(data) : http.write(data);
-+		emit('window.TR={');
-+		get_translations((key, val) => emit(sprintf('"%08x":%J,', key, val)));
-+		emit('};');
++		let stream, buf = 'window.TR={';
++		get_translations((key, val) => {
++			buf += sprintf('"%08x":%J,', key, val);
++			if (length(buf) < 1024)
++				return;
++			if (gzip && !stream)
++				stream = gzip.deflater(true, gzip.Z_BEST_SPEED);
++			stream ? stream.write(buf) : http.write(buf);
++			buf = '';
++		});
++		buf += '};';
  
 -		http.write('};');
 +		if (stream) {
-+			assert(stream.write('', gzip.Z_FINISH));
++			assert(stream.write(buf, gzip.Z_FINISH));
 +			http.header('Content-Encoding', 'gzip');
 +			http.write(stream.read());
++		} else {
++			http.write(buf);
 +		}
  	},
  

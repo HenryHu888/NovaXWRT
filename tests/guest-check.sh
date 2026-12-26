@@ -127,7 +127,7 @@ passed management-tls
 step luci
 test "$(web -sc /tmp/cookies -o /tmp/login -w '%{http_code}' -d "luci_username=root&luci_password=$admin" "$base/")" = 302
 for entry in status/overview:status/index 'status/overview?details=1:status/details' system/onboarding:onboarding/index network/v6dns_policy/status:v6dns_policy/status network/network:network/interfaces network/novax-devices:novax_devices/index; do
-	web -fsS -b /tmp/cookies -o /tmp/html "$base/admin/${entry%:*}"
+	web -fsS -b /tmp/cookies -H 'Accept-Language: zh-CN' -o /tmp/html "$base/admin/${entry%:*}"
 	grep -Fq '/luci-static/vantage/vantage.css' /tmp/html
 	if grep -Fq 'novax.css' /tmp/html; then exit 1; fi
 	grep -Fq "instantiateView('${entry#*:}')" /tmp/html
@@ -135,12 +135,18 @@ done
 step luci-assets
 version="$(cat /etc/xwrt_version)-$(ucode -e 'print(require("fs").stat("/lib/apk/db/installed").mtime)')"
 grep -Fq "luci.js?v=$version" /tmp/html
-catalog=$(grep -Eo '/cgi-bin/luci/admin/translations/[a-zA-Z0-9_-]+\?v=[0-9a-f-]+' /tmp/html)
-test "${catalog##*=}" = "$version"
+catalog="/cgi-bin/luci/admin/translations/zh-cn?v=$version"
+grep -Fq "$catalog" /tmp/html
+web -fsS -b /tmp/cookies -H 'Accept-Language: en' -H 'Accept-Encoding: gzip' \
+	-D /tmp/h -o /tmp/plain "$base/admin/translations/en?v=$version"
+if grep -iq '^content-encoding:' /tmp/h; then exit 1; fi
+grep -Fxq 'window.TR={};' /tmp/plain
 for path in "$catalog" "/luci-static/vantage/vantage.css?v=$version" "/luci-static/resources/menu-vantage.js?v=$version"; do
-	web -fsS -b /tmp/cookies -H 'Accept-Encoding: gzip;q=0, deflate' -D /tmp/h -o /tmp/plain "https://xwrt.lan$path"
+	web -fsS -b /tmp/cookies -H 'Accept-Language: zh-CN' -H 'Accept-Encoding: gzip;q=0, deflate' \
+		-D /tmp/h -o /tmp/plain "https://xwrt.lan$path"
 	if grep -iq '^content-encoding:' /tmp/h; then exit 1; fi
-	web -fsS -b /tmp/cookies -H 'Accept-Encoding: br, gzip, deflate' -D /tmp/h -o /tmp/page.gz "https://xwrt.lan$path"
+	web -fsS -b /tmp/cookies -H 'Accept-Language: zh-CN' -H 'Accept-Encoding: br, gzip, deflate' \
+		-D /tmp/h -o /tmp/page.gz "https://xwrt.lan$path"
 	grep -iq '^content-encoding: gzip' /tmp/h
 	grep -iq '^vary: Accept-Encoding' /tmp/h
 	test "$(wc -c </tmp/page.gz)" -lt "$(wc -c </tmp/plain)"
