@@ -5,7 +5,6 @@ import hashlib
 import http.server
 import ipaddress
 import os
-from pathlib import Path
 import platform
 import shutil
 import ssl
@@ -15,6 +14,7 @@ import tarfile
 import tempfile
 import threading
 import time
+from pathlib import Path
 
 tests = Path(__file__).resolve().parent
 

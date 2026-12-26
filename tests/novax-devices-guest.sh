@@ -76,7 +76,7 @@ set_client() {
 	see_both
 	ubus call luci.novax_devices policy "{\"id\":\"br-lan/$m\",\"mac\":\"$m\",\"before\":\"$2\",\"choice\":\"$3\"}" |
 		jsonfilter -e '@.ok' |grep -qx true
-	for j in $(seq 1 160); do
+	for _ in $(seq 1 160); do
 		status=$(ubus call luci.novax_devices progress | jsonfilter -e '@.phase')
 		[ "$status" = running ] || break
 		sleep 1

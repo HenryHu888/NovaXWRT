@@ -1,10 +1,11 @@
+#!/usr/bin/env python3
 """Check the target's musl dependency graph without executing target binaries."""
+
 import os
-from pathlib import Path
 import struct
 import subprocess
 import sys
-
+from pathlib import Path
 
 root = Path(sys.argv[1]).resolve(strict=True)
 machine = {"mt3600be": 183, "x86_64": 62}[sys.argv[2]]  # EM_AARCH64, EM_X86_64

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Replay the locked PassWall package defaults with private, native UCI files."""
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess as sp
 import sys
 import tempfile
+from pathlib import Path
 
 base = Path(__file__).resolve().parents[1]
 package = Path(sys.argv[1]).resolve()
@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as work:
     cfg.mkdir(parents=True)
     for d in ("tmp", "delta", "bin", "override"):
         (where / d).mkdir()
-    for cmd in "grep awk head sed cp chmod mkdir rm tr cut uci".split():
+    for cmd in ["grep", "awk", "head", "sed", "cp", "chmod", "mkdir", "rm", "tr", "cut", "uci"]:
         (where/"bin"/cmd).symlink_to(shutil.which(cmd))
     for file, text in (("dhcp", "config dnsmasq"), ("firewall", ""), ("uhttpd", "config uhttpd main")):
         (cfg/file).write_text(text+"\n")

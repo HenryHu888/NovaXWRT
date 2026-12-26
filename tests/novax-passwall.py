@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Exercise PassWall 1's actual ACL generators with fake UCI, network and nft."""
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 share = Path(sys.argv[1])
 app, nft = [(share / file).read_text() for file in ('app.sh', 'nftables.sh')]
 
 
 def function(source, key):
-    return re.search(rf'^{key}\(\) \{{.*?^\}}', source, re.S | re.M).group()
+    return re.search(rf'^{key}\(\) \{{.*?^\}}', source, re.DOTALL | re.MULTILINE).group()
 
 
 script = ''.join(function(app, key) + '\n' for key in ('need_shunt_rules', 'acl_app'))
@@ -88,7 +88,7 @@ exit 0
 for choice in ('node', 'shunt', 'missing', 'disabled', 'main'):
     with tempfile.TemporaryDirectory() as work:
         path = Path(work)
-        for prog in 'sed grep cut awk tr ls mkdir expr cat md5sum head'.split():
+        for prog in ['sed', 'grep', 'cut', 'awk', 'tr', 'ls', 'mkdir', 'expr', 'cat', 'md5sum', 'head']:
             (path / prog).symlink_to(shutil.which(prog))
         (path / 'rules').touch()
         (path / 'calls').touch()

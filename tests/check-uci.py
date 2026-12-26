@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Exercise the shipped ucode with native UCI in an isolated temporary directory."""
 import os
-from pathlib import Path
 import subprocess
 import tempfile
+from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 rpc = (root / "packages/luci-app-onboarding/root/usr/share/rpcd/ucode/luci.onboarding").read_text()
@@ -183,8 +183,10 @@ config whitelist_domain
         assert ("exec: reject 2" in yaml) != active
         assert (stage/'rules/ipv6_allowed_domains.txt').read_text() == 'domain:dual.example.org\n'
         assert (stage/'rules/proxy_endpoints.txt').read_text() == ('full:edge.example.org\n' if active else '')
-        def plugin(tag):
-            return yaml.split("  - tag: " + tag + "\n", 1)[1].split("  - tag: ", 1)[0]
+
+        def plugin(tag, source=yaml):
+            return source.split("  - tag: " + tag + "\n", 1)[1].split("  - tag: ", 1)[0]
+
         policy = plugin("policy")
         assert "qtype 28" in policy and "qtype 64 65" in policy and "qtype 1 64 65" in policy
         assert "ipv6_allow_dyn" in yaml and "dump_file" not in yaml
@@ -254,12 +256,12 @@ config whitelist_domain
         "config override\n option domain 'test.org'\n option record_type 'A'\n option target_ip '10.0.0.256'\n"]:
         config.write_text(good + rule)
         result = subprocess.run([*ucode, str(temp/"test.uc"), str(temp/"bad"), "1", "1070"],
-                                capture_output=True, cwd=temp)
+                                capture_output=True, cwd=temp, check=False)
         assert result.returncode != 0 and not (temp/"bad/mosdns-v6dns.yaml").exists(), rule
     for key, value in [('mosdns_port', n) for n in [53, 1070, 5336, 5337, 9091, 15353, 65536]] + [
             ('cache_size', 9999999), ('lazy_cache_ttl', -1), ('cache_size', 'NaN')]:
         config.write_text(good.replace("option enabled '1'", f"option enabled '1'\n option {key} '{value}'", 1))
         result = subprocess.run([*ucode, str(temp/"test.uc"), str(temp/"bad"), "1", "1070"],
-                                capture_output=True, cwd=temp)
+                                capture_output=True, cwd=temp, check=False)
         assert result.returncode != 0 and not (temp/"bad/mosdns-v6dns.yaml").exists(), (key, value)
     print('PASS numeric DoH dial addresses, plaintext rejection, ports, bounds and IPv6 validation')

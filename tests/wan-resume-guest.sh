@@ -23,7 +23,7 @@ for cycle in 1 2 3; do
 		agent wan
 		ip -4 route show default | grep -q '^default'
 	fi
-	for i in $(seq 1 90); do
+	for _ in $(seq 1 90); do
 		isp_ready && break
 		sleep 1
 	done

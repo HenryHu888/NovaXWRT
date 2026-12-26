@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Exercise only passive parsers and isolated in-memory transaction boundaries."""
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 device = root / 'packages/luci-app-novax-devices/root/usr/share'
@@ -15,7 +15,7 @@ tests = root / 'tests'
 
 def pure(path):
     script = path.read_text()
-    return re.sub(r'^import .*$|^export ', '', script, flags=re.M)
+    return re.sub(r'^import .*$|^export ', '', script, flags=re.MULTILINE)
 
 
 def check(name, script):
@@ -32,11 +32,11 @@ rpc += "\napi = api['luci.novax_devices']; runChecks();\n"
 passive = ''.join(pure(module / name) for name in ('inventory.uc', 'collect.uc', 'policy.uc')) + rpc
 check('rpc', pure(tests / 'novax-rpc.uc') + passive.replace('time()', 'fakeTime()').replace('system(', 'fakeSystem('))
 onboarding = root / 'packages/luci-app-onboarding/root/usr/share/rpcd/ucode/luci.onboarding'
-plan = re.search(r'^function width_plan\(.*?^\}', onboarding.read_text(), re.M | re.S)
+plan = re.search(r'^function width_plan\(.*?^\}', onboarding.read_text(), re.MULTILINE | re.DOTALL)
 check('width', plan.group() + '\n' + pure(tests / 'novax-width.uc'))
 wizard = pure(onboarding).split("return { 'luci.onboarding': methods };")[0]
 for name in ('set_root_password', 'launch', 'network_setup'):
-    wizard = re.sub(rf'^function {name}\(.*?^\}}', '', wizard, flags=re.M | re.S)
+    wizard = re.sub(rf'^function {name}\(.*?^\}}', '', wizard, flags=re.MULTILINE | re.DOTALL)
 check('wireless', pure(tests / 'novax-wireless-rpc.uc') + wizard + '\nexercise(methods);')
 
 # Optional check against the locked SDK files. This executes the unmodified

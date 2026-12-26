@@ -4,10 +4,11 @@ import argparse
 import contextlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
-from playwright.sync_api import sync_playwright, expect
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
 
 HERE = Path(__file__).resolve().parent
 AUDIT = (HERE / 'audit.js').read_text()
@@ -196,9 +197,9 @@ def toggles():
         if opts.viewport and kind != opts.viewport:
             continue
 
-        def press(control):
+        def press(control, touch=kind == 'phone'):
             control.evaluate("el => el.scrollIntoView({block:'center', behavior:'instant'})")
-            control.tap() if kind == 'phone' else control.click()
+            control.tap() if touch else control.click()
 
         for mode in ('light', 'dark'):
             for slug in ['fan', 'setup', 'dns']:
@@ -460,7 +461,7 @@ def actions():
 def devices():
     """Run the six feature scenarios in real LuCI views, with loopback RPC only."""
     for screen in SCREENS:
-        viewport, width, _ = screen
+        viewport = screen[0]
         if opts.viewport and opts.viewport != viewport:
             continue
         def button(name):

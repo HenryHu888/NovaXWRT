@@ -56,7 +56,7 @@ stop() {
 	test ! -e "$state"
 }
 await_state() {
-	for attempt in $(seq 1 80); do
+	for _ in $(seq 1 80); do
 		kill -0 "$pid" 2>/dev/null || break
 		if [ -s "$state" ] && [ "$(jsonfilter -i "$state" -e '@.status')" = "$1" ] &&
 		   [ "$(jsonfilter -i "$state" -e '@.target_percent')" = "$2" ]; then return 0; fi

@@ -24,7 +24,7 @@ nft add table inet lab
 nft 'add chain inet lab input { type filter hook input priority filter; policy accept; }'
 nft 'add rule inet lab input ip daddr 198.51.100.1 tcp dport 1080 counter'
 nft 'add rule inet lab input ip daddr 127.0.0.1 tcp dport 1070 counter'
-case "$scope" in burst-*) test_kind=burst ;; *) test_kind=tail ;; esac
+case "$scope" in burst-*) test_kind='burst' ;; *) test_kind='tail' ;; esac
 /tmp/mock-isp "$test_kind-server" >/tmp/origin.log 2>&1 &
 origin=$!
 if [ "$mode" = box ];then

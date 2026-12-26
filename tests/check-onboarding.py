@@ -7,10 +7,10 @@ Build the host ubusd with its compiled socket directory under a writable temp di
 import fcntl
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 
 root = Path(__file__).resolve().parents[1] / 'packages/luci-app-onboarding/root/usr'
 rpc = (root / 'share/rpcd/ucode/luci.onboarding').read_text().split("return { 'luci.onboarding': methods };")[0]
@@ -47,7 +47,7 @@ def requests():
         for short in ([False, True] if size == 2048 else [False]):
             for remark in (['测' * 16, '测' * 17] if size == 512 else ['测试组']):
                 (temp / 'novax-state').write_text('ready 0\n')
-                args = dict(remark=remark, url=url)
+                args = {'remark': remark, 'url': url}
                 fault = script.replace('f.write(body)', 'f.write(substr(body, 0, 384))') if short else script
                 run(fault + """
 let result = methods.subscribe_passwall.call({args:json(readfile('input'))});
@@ -93,7 +93,7 @@ case "$1" in""")
         with (temp / 'passwall.lock').open('w') as lock:
             if locked:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-            result = subprocess.run(['sh', '-c', part, 'test', 'import'], cwd=temp, timeout=5,
+            result = subprocess.run(['sh', '-c', part, 'test', 'import'], cwd=temp, timeout=5, check=False,
                                     env=dict(os.environ, CHILD=str(child)))
             assert result.returncode == int(locked)
         assert (temp / 'novax-state').read_text().split()[0] == phase and not job.exists()
@@ -152,7 +152,7 @@ function fake_command(cmd) {
     url = 'https://example.invalid/'.ljust(2048, 'a')
     after = before.replace("enabled '0'", "enabled '1'") + (
         f"config subscribe_list 'sub_novax'\n option remark '测试组'\n option url '{url}'\n option md5 'fake'\n")
-    (job / 'request').write_text(json.dumps(dict(remark='测试组', url=url)))
+    (job / 'request').write_text(json.dumps({'remark': '测试组', 'url': url}))
     (job / 'previous').write_text(before)
     (job / 'novax_import').write_text(after)
     (temp / 'acl').write_text("ENABLED_ACLS='1'\nENABLED_DEFAULT_ACL='0'\nUSE_TABLES='nftables'\n")

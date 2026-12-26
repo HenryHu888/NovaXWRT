@@ -110,7 +110,7 @@ fi
 
 step management-tls
 test "$(uci get uhttpd.main.redirect_https)" = 1
-ls -l /etc/uhttpd.key | grep -q '^-rw-------'
+ucode -e 'let key = require("fs").lstat("/etc/uhttpd.key"); assert(key.type == "file" && (key.mode & 07777) == 0600);'
 openssl x509 -inform DER -in /etc/uhttpd.crt -out /tmp/router.pem
 if [ "$1" = first ]; then
 	sha256sum /etc/uhttpd.crt >/etc/lab-cert.sha256

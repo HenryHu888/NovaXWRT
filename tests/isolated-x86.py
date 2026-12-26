@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Boot a disposable x86 disk copy. Use only a build made by this project."""
-from pathlib import Path
 import argparse
 import os
 import re
@@ -11,6 +10,8 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from pathlib import Path
+
 from wan_capture import verify_wan
 
 tests = Path(__file__).resolve().parent
@@ -136,8 +137,9 @@ exit 0
     (data / "dhcp.sh").chmod(0o700)
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
                     "-subj", "/CN=fixture.example.org", "-keyout", "key.pem", "-out", "test.crt",
-                    "-addext", "subjectAltName=DNS:connect.rom.miui.com,DNS:fixture.example.org,"
-                    "DNS:cp.cloudflare.com,DNS:*.audit.example.org,IP:223.5.5.5,IP:1.12.12.12,IP:1.1.1.1,IP:8.8.8.8"],
+                    "-addext", ("subjectAltName=DNS:connect.rom.miui.com,DNS:fixture.example.org,"
+                                "DNS:cp.cloudflare.com,DNS:*.audit.example.org,"
+                                "IP:223.5.5.5,IP:1.12.12.12,IP:1.1.1.1,IP:8.8.8.8")],
                    cwd=data, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     with tarfile.open(lab / "data.tar", "w", format=tarfile.GNU_FORMAT) as tar:
         tar.add(data, arcname="tmp")

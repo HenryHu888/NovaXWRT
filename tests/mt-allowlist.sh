@@ -22,7 +22,7 @@ n=1
 [ ! -s "$policy/static_ip6.nft" ] || n=32
 for run in 1 2 3; do
 	start=$(tick)
-	for i in $(seq 1 "$n"); do "$apply" reload-fw >/dev/null; done
+	for _ in $(seq 1 "$n"); do "$apply" reload-fw >/dev/null; done
 	stop=$(tick)
 	awk -v r="$run" -v n="$n" -v dt="$((stop-start))" 'BEGIN {print "allowlist",r,1024,n,dt*10/n,"ms/reload"}'
 	present 2001:db8:1::1 && present 2001:db8:200::2 && present 2001:db8:400::3 || exit 1
