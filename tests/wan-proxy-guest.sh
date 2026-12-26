@@ -170,6 +170,7 @@ services() {
 	for proc in mosdns sing-box chinadns-ng; do pidof "$proc" || return 1; done
 }
 before=$(services)
+missed=0
 for cycle in 1 2; do
 	step "cycle-$cycle-down"
 	ifdown wan
@@ -184,6 +185,11 @@ for cycle in 1 2; do
 		elif grep -Eq 'timed out|no servers could be reached' /tmp/answer;then status=timeout
 		else status=transport-error;fi
 		step "cycle-$cycle-$1-$status"
+		case "$1" in
+			cached) test "$status" = ok ;;
+			offline-*) test "$status" != ok ;;
+			resume-*) if [ "$route" = up ] && [ "$status" != ok ]; then missed=$((missed + 1)); fi ;;
+		esac
 	}
 	probe cached
 	probe "offline-$cycle"
@@ -192,13 +198,20 @@ for cycle in 1 2; do
 	uptime_cs() { awk '{printf "%.0f", $1 * 100}' /proc/uptime; }
 	started=$(uptime_cs)
 	ifup wan
+	available=0
 	for i in $(seq 1 15); do
-		if ip -4 route show default | grep -q '^default'; then route=up; else route=down; fi
+		if ip -4 route show default | grep -q '^default'; then
+			route=up
+			available=$((available + 1))
+		else
+			route=down
+		fi
 		step "route-$cycle-$i-$route"
 		probe "resume-$cycle-$i"
 		step "elapsed-$cycle-$i-cs-$(($(uptime_cs)-started))"
 		sleep 1
 	done
+	test "$available" -gt 0
 	for i in $(seq 1 100); do
 		if agent wan && agent proxy && isp_ready && ! busybox pgrep -f '/etc/ini[t].d/passwall restart' >/dev/null; then break;fi
 		sleep 1
@@ -214,6 +227,8 @@ for cycle in 1 2; do
 	guard "post-$cycle"
 	flows "post-$cycle"
 done
+step "route-up-misses-$missed"
+test "$missed" = 0
 no_plaintext
 step policy-roundtrip
 fresh reverse

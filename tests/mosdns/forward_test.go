@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
@@ -49,38 +50,40 @@ func answer(edit func(*dns.Msg)) endpoint {
 }
 
 func TestXWRTHedge(t *testing.T) {
-	var first, second atomic.Int32
-	block := make(chan struct{})
-	primary := func(ctx context.Context, q []byte) (*[]byte, error) {
-		if first.Add(1) == 1 {
+	synctest.Test(t, func(t *testing.T) {
+		var first, second atomic.Int32
+		block := make(chan struct{})
+		primary := func(ctx context.Context, q []byte) (*[]byte, error) {
+			if first.Add(1) == 1 {
+				return answer(nil)(ctx, q)
+			}
+			<-ctx.Done()
+			close(block)
+			return nil, context.Cause(ctx)
+		}
+		backup := func(ctx context.Context, q []byte) (*[]byte, error) {
+			second.Add(1)
 			return answer(nil)(ctx, q)
 		}
-		<-ctx.Done()
-		close(block)
-		return nil, context.Cause(ctx)
-	}
-	backup := func(ctx context.Context, q []byte) (*[]byte, error) {
-		second.Add(1)
-		return answer(nil)(ctx, q)
-	}
-	f := pair(primary, backup)
-	if err := f.Exec(t.Context(), question()); err != nil || first.Load() != 1 || second.Load() != 0 {
-		t.Fatal("duplicate upstream on a fast reply", err)
-	}
-	f.args.HedgeMS = 5
-	q := question()
-	if err := f.Exec(t.Context(), q); err != nil || q.R().Id != 91 || q.UpstreamSelected.Addr != "https://b.test" {
-		t.Fatal("stalled primary", err)
-	}
-	select {
-	case <-block:
-	case <-time.After(time.Second):
-		t.Fatal("loser never canceled")
-	}
-	f.args.HedgeMS = 1000
-	if err := f.Exec(t.Context(), question()); err != nil || first.Load() != 2 || second.Load() != 2 {
-		t.Fatal("winner not retained", err)
-	}
+		f := pair(primary, backup)
+		if err := f.Exec(t.Context(), question()); err != nil || first.Load() != 1 || second.Load() != 0 {
+			t.Fatal("duplicate upstream on a fast reply", err)
+		}
+		f.args.HedgeMS = 5
+		q := question()
+		if err := f.Exec(t.Context(), q); err != nil || q.R().Id != 91 || q.UpstreamSelected.Addr != "https://b.test" {
+			t.Fatal("stalled primary", err)
+		}
+		select {
+		case <-block:
+		case <-time.After(time.Second):
+			t.Fatal("loser never canceled")
+		}
+		f.args.HedgeMS = 1000
+		if err := f.Exec(t.Context(), question()); err != nil || first.Load() != 2 || second.Load() != 2 {
+			t.Fatal("winner not retained", err)
+		}
+	})
 }
 
 func TestXWRTFailover(t *testing.T) {
@@ -117,4 +120,42 @@ func TestXWRTDeadline(t *testing.T) {
 	if err := f.Exec(ctx, question()); !errors.Is(err, context.Canceled) || attempts.Load() != 1 {
 		t.Fatal("cancellation triggered another request", err)
 	}
+}
+
+func TestXWRTAdaptiveHedge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		delay := func(ms int) endpoint {
+			return func(ctx context.Context, q []byte) (*[]byte, error) {
+				calls.Add(1)
+				select {
+				case <-time.After(time.Duration(ms) * time.Millisecond):
+					return answer(nil)(ctx, q)
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+		}
+		f := pair(delay(50), delay(80))
+		f.samples.Store(0)
+		f.args.HedgeMS = 20
+		for range 256 {
+			started := time.Now()
+			if err := f.Exec(t.Context(), question()); err != nil || time.Since(started) != 50*time.Millisecond {
+				t.Fatal("preferred latency", err, time.Since(started))
+			}
+		}
+		synctest.Wait()
+		if n := calls.Load(); n <= 256 || n > 272 {
+			t.Fatal("missing path samples or excessive duplicate calls", n)
+		}
+		// A tight deadline cannot wait for the learned head start.
+		f = pair(delay(90), delay(30))
+		f.args.HedgeMS = 10
+		ctx, cancel := context.WithTimeout(t.Context(), 37*time.Millisecond)
+		defer cancel()
+		if err := f.Exec(ctx, question()); err != nil {
+			t.Fatal("missed caller deadline", err)
+		}
+	})
 }

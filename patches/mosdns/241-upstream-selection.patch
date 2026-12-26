@@ -24,18 +24,20 @@
  
  	// Deprecated: This option has no affect.
  	// TODO: (v6) Remove this option.
-@@ -99,7 +102,9 @@
+@@ -99,7 +102,11 @@
  var _ sequence.QuickConfigurableExec = (*Forward)(nil)
  
  type Forward struct {
 -	args *Args
 +	preferred atomic.Uint32
-+	samples   atomic.Uint32
++	samples   atomic.Uint64
++	raceUntil atomic.Uint64
++	latency   atomic.Int64
 +	args      *Args
  
  	logger       *zap.Logger
  	us           []*upstreamWrapper
-@@ -137,6 +142,10 @@
+@@ -137,6 +144,10 @@
  		utils.SetDefaultUnsignNum(&c.BootstrapVer, args.BootstrapVer)
  	}
  
@@ -46,7 +48,7 @@
  	for i, c := range args.Upstreams {
  		if len(c.Addr) == 0 {
  			return nil, fmt.Errorf("#%d upstream invalid args, addr is required", i)
-@@ -150,6 +159,7 @@
+@@ -150,6 +161,7 @@
  			SoMark:         c.SoMark,
  			BindToDevice:   c.BindToDevice,
  			IdleTimeout:    time.Duration(c.IdleTimeout) * time.Second,
@@ -54,7 +56,41 @@
  			EnablePipeline: c.EnablePipeline,
  			EnableHTTP3:    c.EnableHTTP3,
  			Bootstrap:      c.Bootstrap,
-@@ -243,98 +253,114 @@
+@@ -238,103 +250,157 @@
+ 	return nil
+ }
+ 
++// Keep the head start just beyond the observed completion time on a
++// stable route. Race immediately on very slow links, short deadlines,
++// periodic samples and while the preferred endpoint is changing.
++func (f *Forward) hedgeDelay(seq uint64, budget time.Duration) time.Duration {
++	floor := time.Duration(f.args.HedgeMS) * time.Millisecond
++	latency := time.Duration(f.latency.Load())
++	if seq%32 == 1 || seq <= f.raceUntil.Load() || latency > 4*floor {
++		return 0
++	}
++	delay := min(4*floor, max(floor, latency+latency/4+time.Millisecond))
++	if budget <= max(3*delay, 80*time.Millisecond) {
++		return 0
++	}
++	return delay
++}
++
++func (f *Forward) observe(seq uint64, start, winner int, elapsed time.Duration) {
++	f.preferred.Store(uint32(winner))
++	previous := time.Duration(f.latency.Load())
++	if previous > 0 && (winner != start || elapsed > previous+previous/2) &&
++		elapsed > 2*time.Duration(f.args.HedgeMS)*time.Millisecond {
++		f.raceUntil.Store(seq + 64)
++	}
++	if winner == start && previous > 0 && elapsed >= previous/2 && elapsed <= 2*previous {
++		elapsed = previous + (elapsed-previous)/4
++	}
++	f.latency.Store(int64(elapsed))
++}
++
+ func (f *Forward) exchange(ctx context.Context, qCtx *query_context.Context, us []*upstreamWrapper) (*dns.Msg, error) {
+ 	if len(us) == 0 {
  		return nil, errors.New("no upstream to exchange")
  	}
  
@@ -161,11 +197,20 @@
 +	// periodically to detect path changes without duplicating every hit.
 +	paired := f.args.HedgeMS > 0 && count == 2 && len(us) == 2 && us[0] == f.us[0] && us[1] == f.us[1]
 +	var hedge <-chan time.Time
-+	if paired && f.samples.Add(1)%64 != 1 {
++	var seq uint64
++	var started time.Time
++	if paired {
++		started = time.Now()
++		seq = f.samples.Add(1)
 +		start = int(f.preferred.Load())
-+		timer := time.NewTimer(time.Duration(f.args.HedgeMS) * time.Millisecond)
-+		defer timer.Stop()
-+		hedge = timer.C
++		deadline, _ := ctx.Deadline()
++		if delay := f.hedgeDelay(seq, deadline.Sub(started)); delay > 0 {
++			timer := time.NewTimer(delay)
++			defer timer.Stop()
++			hedge = timer.C
++		}
++	}
++	if hedge != nil {
 +		launch()
 +	} else {
 +		for sent < count {
@@ -190,7 +235,7 @@
 +			if res.err == nil {
 +				if !res.r.Truncated && (res.r.Rcode == dns.RcodeSuccess || res.r.Rcode == dns.RcodeNameError) {
 +					if paired {
-+						f.preferred.Store(uint32(res.index))
++						f.observe(seq, start, res.index, time.Since(started))
 +					}
 +					f.setUpstream(qCtx, us[res.index])
 +					return res.r, nil
@@ -204,11 +249,15 @@
 -				if err != nil {
 -					r = nil
 -				}
--			}
++				lastErr = res.err
+ 			}
 -			select {
 -			case resChan <- res{r: r, err: err, u: chosenUpstream}:
 -			case <-done:
--			}
++			if sent < count {
++				hedge = nil
++				launch()
+ 			}
 -		}(qCtx.Id(), qCtx.QQuestion(), u)
 -	}
 -
@@ -241,12 +290,6 @@
 -		f.setUpstream(qCtx, lastAttempted)
 -	}
 -	return nil, errors.New("all upstream servers failed")
-+				lastErr = res.err
-+			}
-+			if sent < count {
-+				hedge = nil
-+				launch()
-+			}
 +		}
 +	}
 +	if fallback != nil {

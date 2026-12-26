@@ -195,3 +195,37 @@ func TestXWRTHotRefresh(t *testing.T) {
 		t.Fatal("no refresh")
 	}
 }
+
+func TestXWRTCnameNoData(t *testing.T) {
+	c := NewCache(&Args{LazyCacheTTL: 3600}, Opts{})
+	defer c.Close()
+	q := novaQuestion(4, dns.TypeA)
+	k := getMsgKey(q.Q())
+	r := new(dns.Msg).SetReply(q.Q())
+	r.Answer = []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Rrtype: dns.TypeCNAME, Ttl: 60}, Target: "end.example."}}
+	r.Ns = []dns.RR{&dns.SOA{Hdr: dns.RR_Header{Rrtype: dns.TypeSOA, Ttl: 45}, Minttl: 3}}
+	if !saveRespToCache(k, r, c.backend, 3600, nil) {
+		t.Fatal("missing alias answer")
+	}
+	v, keep, ok := c.backend.Get(key(k))
+	if !ok || keep != v.expirationTime || keep.Sub(v.storedTime) != 3*time.Second {
+		t.Fatal("negative alias kept beyond SOA lifetime")
+	}
+}
+
+func TestXWRTStripOPT(t *testing.T) {
+	for _, typ := range []uint16{dns.TypeA, dns.TypeAAAA} {
+		q := novaQuestion(44, typ)
+		r := address(q, 60).SetEdns0(1232, true)
+		for count := 0; count <= 1; count++ {
+			s := copyNoOpt(r)
+			if len(s.Extra) != count || s.IsEdns0() != nil || r.IsEdns0() == nil || s.Answer[0] == r.Answer[0] {
+				t.Fatal("cache snapshot must preserve private answers and drop OPT")
+			}
+			if count == 1 && s.Extra[0] == r.Extra[1] {
+				t.Fatal("shared additional record")
+			}
+			r.Extra = append(r.Extra, r.Answer[0])
+		}
+	}
+}

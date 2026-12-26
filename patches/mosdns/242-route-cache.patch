@@ -36,7 +36,15 @@
  
 --- a/plugin/executable/cache/utils.go
 +++ b/plugin/executable/cache/utils.go
-@@ -28,7 +28,6 @@
+@@ -21,6 +21,7 @@
+ 
+ import (
+ 	"hash/maphash"
++	"slices"
+ 	"sync/atomic"
+ 	"time"
+ 
+@@ -28,7 +29,6 @@
  	"github.com/IrineSistiana/mosdns/v5/pkg/dnsutils"
  	"github.com/IrineSistiana/mosdns/v5/pkg/utils"
  	"github.com/miekg/dns"
@@ -44,7 +52,7 @@
  )
  
  type key string
-@@ -38,21 +37,35 @@
+@@ -38,21 +38,35 @@
  func (k key) Sum() uint64 {
  	return maphash.String(seed, string(k))
  }
@@ -87,7 +95,7 @@
  	buf := make([]byte, 1+2+1+len(question.Name)) // bits + qtype + qname length + qname
  	b := byte(0)
  	// RFC 6840 5.7: The AD bit in a query as a signal
-@@ -68,10 +81,17 @@
+@@ -68,10 +82,17 @@
  		b = b | doBit
  	}
  	buf[0] = b
@@ -107,7 +115,7 @@
  	return utils.BytesToStringUnsafe(buf)
  }
  
-@@ -80,6 +100,8 @@
+@@ -80,6 +101,8 @@
  	storedTime     time.Time
  	expirationTime time.Time
  	hitCount       atomic.Uint32
@@ -116,10 +124,47 @@
  }
  
  func copyNoOpt(m *dns.Msg) *dns.Msg {
-@@ -124,86 +146,111 @@
- 	return m2
- }
+@@ -87,123 +110,132 @@
+ 		return nil
+ 	}
  
+-	m2 := new(dns.Msg)
+-	m2.MsgHdr = m.MsgHdr
+-	m2.Compress = m.Compress
+-
+-	if len(m.Question) > 0 {
+-		m2.Question = make([]dns.Question, len(m.Question))
+-		copy(m2.Question, m.Question)
+-	}
+-
+-	lenExtra := len(m.Extra)
+-	for _, r := range m.Extra {
+-		if r.Header().Rrtype == dns.TypeOPT {
+-			lenExtra--
+-		}
+-	}
+-
+-	s := make([]dns.RR, len(m.Answer)+len(m.Ns)+lenExtra)
+-	m2.Answer, s = s[:0:len(m.Answer)], s[len(m.Answer):]
+-	m2.Ns, s = s[:0:len(m.Ns)], s[len(m.Ns):]
+-	m2.Extra = s[:0:lenExtra]
+-
+-	for _, r := range m.Answer {
+-		m2.Answer = append(m2.Answer, dns.Copy(r))
+-	}
+-	for _, r := range m.Ns {
+-		m2.Ns = append(m2.Ns, dns.Copy(r))
+-	}
+-
+-	for _, r := range m.Extra {
+-		if r.Header().Rrtype == dns.TypeOPT {
+-			continue
+-		}
+-		m2.Extra = append(m2.Extra, dns.Copy(r))
+-	}
+-	return m2
+-}
+-
 -func min[T constraints.Ordered](a, b T) T {
 -	if a < b {
 -		return a
@@ -156,6 +201,17 @@
 -	}
 -
 -	// cache miss
++	// Strip the common single OPT before allocating an address snapshot.
++	if len(m.Extra) == 1 && m.Extra[0].Header().Rrtype == dns.TypeOPT {
++		stripped := *m
++		stripped.Extra = nil
++		return cloneReply(&stripped)
++	}
++	r := cloneReply(m)
++	r.Extra = slices.DeleteFunc(r.Extra, func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeOPT })
++	return r
++}
++
 +// Most LAN answers contain one address. Keep its private header, slices,
 +// RR and address together. Uncommon sections use the general deep copy.
 +type addressReply[T dns.A | dns.AAAA] struct {
@@ -222,7 +278,7 @@
 +// Negative answers need an SOA and are never served stale. A transient
 +// failure must neither overwrite a good snapshot nor delay recovery.
 +func saveRespToCache(msgKey string, r *dns.Msg, backend *cache.Cache[key, *item], lazyCacheTtl int, previous *item) bool {
-+	if r.Truncated || !r.Response || (r.Rcode != dns.RcodeNameError && r.Rcode != dns.RcodeSuccess) {
++	if len(msgKey) == 0 || len(r.Question) != 1 || r.Truncated || !r.Response || (r.Rcode != dns.RcodeNameError && r.Rcode != dns.RcodeSuccess) {
  		return false
  	}
  
@@ -241,43 +297,42 @@
 -			const maxEmtpyAnswerTtl = 300
 -			msgTtl = time.Duration(min(minTTL, maxEmtpyAnswerTtl)) * time.Second
 -			cacheTtl = msgTtl
--		} else {
++	ttl := dnsutils.GetMinimalTTL(r)
++	negative := r.Rcode == dns.RcodeNameError || len(r.Answer) == 0
++	var soa *dns.SOA
++	for _, rr := range r.Ns {
++		if s, ok := rr.(*dns.SOA); ok {
++			soa = s
++			break
++		}
++	}
++	// CNAME followed by NODATA still has a non-empty answer section.
++	if soa != nil && !negative && r.Question[0].Qtype != dns.TypeANY {
++		negative = !slices.ContainsFunc(r.Answer, func(rr dns.RR) bool {
++			return rr.Header().Rrtype == r.Question[0].Qtype
++		})
++	}
++	if negative {
++		if soa == nil {
++			ttl = 0
+ 		} else {
 -			msgTtl = time.Duration(minTTL) * time.Second
 -			if lazyCacheTtl > 0 {
 -				cacheTtl = time.Duration(lazyCacheTtl) * time.Second
 -			} else {
 -				cacheTtl = msgTtl
--			}
--		}
--	}
--	if msgTtl <= 0 || cacheTtl <= 0 {
-+	ttl := dnsutils.GetMinimalTTL(r)
-+	negative := r.Rcode == dns.RcodeNameError || len(r.Answer) == 0
-+	if negative {
-+		var lifetime uint32
-+		for _, rr := range r.Ns {
-+			if soa, ok := rr.(*dns.SOA); ok {
-+				lifetime = min(ttl, soa.Minttl, uint32(300))
-+				break
-+			}
++			ttl = min(ttl, soa.Minttl, uint32(300))
 +		}
-+		ttl = lifetime
 +	}
 +	match := func(old *item) bool { return old == previous }
 +	if ttl == 0 {
 +		if previous != nil {
 +			backend.Refresh(key(msgKey), match, nil, time.Time{})
 +		}
- 		return false
- 	}
- 
- 	now := time.Now()
--	v := &item{
--		resp:           copyNoOpt(r),
--		storedTime:     now,
--		expirationTime: now.Add(msgTtl),
--	}
--	backend.Store(key(msgKey), v, now.Add(cacheTtl))
++		return false
++	}
++
++	now := time.Now()
 +	expiry := now.Add(time.Duration(ttl) * time.Second)
 +	keep := expiry
 +	if !negative && lazyCacheTtl > 0 && msgKey[0]&doBit == 0 {
@@ -290,9 +345,20 @@
 +		for _, rr := range v.resp.Ns {
 +			if soa, ok := rr.(*dns.SOA); ok {
 +				soa.Hdr.Ttl = ttl
-+			}
-+		}
-+	}
+ 			}
+ 		}
+ 	}
+-	if msgTtl <= 0 || cacheTtl <= 0 {
+-		return false
+-	}
+-
+-	now := time.Now()
+-	v := &item{
+-		resp:           copyNoOpt(r),
+-		storedTime:     now,
+-		expirationTime: now.Add(msgTtl),
+-	}
+-	backend.Store(key(msgKey), v, now.Add(cacheTtl))
 +	if previous != nil {
 +		return backend.Refresh(key(msgKey), match, v, keep)
 +	}
@@ -465,7 +531,7 @@
 -			v.hitCount.Add(1)
 +	// Read and account against one entry, even if a refresh replaces it.
 +	var cachedResp *dns.Msg
-+	v, _, ok := c.backend.Get(key(msgKey))
++	v, keep, ok := c.backend.Get(key(msgKey))
 +	if !ok && c.args.CoalesceMisses && ordinaryMiss(qCtx) {
 +		done, owner := c.joinMiss(msgKey)
 +		if owner {
@@ -481,12 +547,12 @@
 +			return err
 +		}
 +		// Also close the gap between the first lookup and becoming owner.
-+		v, _, ok = c.backend.Get(key(msgKey))
++		v, keep, ok = c.backend.Get(key(msgKey))
 +	}
 +	if ok && v != nil {
 +		now := time.Now()
 +		var lazyHit bool
-+		cachedResp, lazyHit = cachedResponse(v, now, c.args.LazyCacheTTL > 0, expiredMsgTtl)
++		cachedResp, lazyHit = cachedResponse(v, now, c.args.LazyCacheTTL > 0 && now.Before(keep), expiredMsgTtl)
 +		if lazyHit {
 +			c.lazyHitTotal.Inc()
 +			c.doLazyUpdate(msgKey, v, qCtx, next)

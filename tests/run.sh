@@ -39,7 +39,7 @@ case "${1:-help}" in
 				doh) dest=pkg/upstream/doh ;;
 				*) exit 1 ;;
 			esac
-			cp "$test" "$dest/"
+			cp "$test" "$dest/xwrt_${test##*/}"
 		done
 		export GOWORK=off CGO_ENABLED=1
 		go test -mod=readonly -race -count=8 -run '^Test(Nova|XWRT)' \
