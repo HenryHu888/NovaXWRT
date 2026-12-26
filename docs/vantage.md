@@ -2,7 +2,7 @@
 
 [概览](../evidence/release/home-desktop.png) · [手机向导](../evidence/release/setup-phone.png) · [手机风扇控制](../evidence/release/fan-phone.png) · [终端和无线](novax-devices.md)
 
-发布版使用 [Vantage 1.4.1](https://github.com/anothaDev/luci-theme-vantage/tree/ddccdf3108eebf44edc9e320734b8a24f5a98160)。通用主题的修改由 [Git 邮件补丁](../upstream/vantage.mbox) 在锁定基线上重放，`scripts/vantage-source.sh` 检查最终提交是否为 `29def4de3eaf6c0f54e3468810ec2ff993d4b5d3`。两平台都选用了主题、仪表盘和中文包。[装配补丁](../patches/14-luci-vantage.patch) 负责固件中的主题选择、状态页和菜单。
+发布版使用 [Vantage 1.4.1](https://github.com/anothaDev/luci-theme-vantage/tree/2348890aeac42aff89e8c343d20dff60b83902d4)。通用主题的修改由 [Git 邮件补丁](../upstream/vantage.mbox) 在锁定基线上重放，`scripts/vantage-source.sh` 检查最终提交是否为 `1f51ddff1b5bdcc87c60838981485e097224a400`。两平台都选用了主题、仪表盘和中文包。[装配补丁](../patches/14-luci-vantage.patch) 负责固件中的主题选择、状态页和菜单。
 
 自研页面使用 `novax.js` 和 `novax.css`，组件在 `.nx-app` 范围内继承通用主题变量。移动端开关行采用弹性布局，标签与开关独立占位。成品 LuCI 的实测范围见[验证记录](validation.md)。
 
@@ -55,7 +55,7 @@ PORT=18740 node tests/vantage/preview.js "$src" --stock --before
 python3 tests/vantage/check.py "$src" "$out"
 ```
 
-- `$src/patched` 是可单独审阅的原项目 Git 仓库，可直接运行 `git -C "$src/patched" diff ddccdf3 HEAD`。`$src/assembled` 另存固件装配副本。可选 `--part devices` 仅回放控制与策略场景。测试支持 `--channel bundled` 使用已装的 Playwright Chromium，历史对照脚本需要额外的旧版源码，当前版本的预览与测试无需运行它。
+- `$src/patched` 是可单独审阅的原项目 Git 仓库，可直接运行 `git -C "$src/patched" diff 2348890 HEAD`。`$src/assembled` 另存固件装配副本。可选 `--part devices` 仅回放控制与策略场景。测试支持 `--channel bundled` 使用已装的 Playwright Chromium，历史对照脚本需要额外的旧版源码，当前版本的预览与测试无需运行它。
 - [原生 LuCI](http://127.0.0.1:18741/interfaces) 使用 OpenWrt LuCI `796b9c6` 的登录、菜单与视图，无自研软件包。打开 `/login?error`、`/dashboard`、`/interfaces`、`/wireless`、`/dhcp`、`/system`。试 Tab 聚焦、侧栏固定、搜索、切换外观、编辑接口及租约，原版对照为 18740 端口。
 - [固件预览](http://127.0.0.1:18742/) 使用锁定的 ImmortalWrt LuCI `5dac2a41`。首页可切 `/?noPassword&recovery`。进入 `/setup` 展开兼容选项，切换 PPPoE，试空值校验，使用任意合成输入演练应用与重连。`/setup?done&offline#subscription` 和 `/setup?done&fail#subscription` 分别模拟离线与导入失败，`/setup?done&x86` 模拟无无线设备。
 - `/dns` 试域名校验、解析与保存，`/overrides`、`/forwards`、`/whitelist` 验证长地址和列表。`/fan` 切手动、展开高级、调速、保存，`/fan?safety` 查看保护状态。`/mosdns` 切到高级页，`/passwall` 在手机展开行操作。
