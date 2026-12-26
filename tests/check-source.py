@@ -53,6 +53,9 @@ for target in ("mt3600be", "x86_64"):
     keys = re.findall(r"^(?:# )?(CONFIG_[A-Za-z0-9_.+-]+)(?:=| is not set)", text, re.M)
     assert len(keys) == len(set(keys)), f"Duplicate configuration for {target}"
     assert 'CONFIG_VERSION_DIST="XWRT"' in text
+    assert 'CONFIG_VERSION_HOME_URL="https://github.com/HenryHu888/XWRT"' in text
+    for build_only in ('vantage', 'video'):
+        assert f'# CONFIG_FEED_{build_only} is not set' in text
     assert not re.search(r"^CONFIG_PACKAGE_.*fullcone.*=y", text, re.M)
     board = "mediatek_filogic_DEVICE_glinet_gl-mt3600be" if target == "mt3600be" else "x86_64_DEVICE_generic"
     assert f"CONFIG_TARGET_{board}=y" in text

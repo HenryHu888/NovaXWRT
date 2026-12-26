@@ -19,10 +19,28 @@ roots=(build_dir/target-*/root-*)
 [[ ${#roots[@]} == 1 && -d "${roots[0]}" ]]
 root=${roots[0]}
 cmp "$out/revision" "$root/etc/xwrt_version"
+grep -Fxq "$(grep '^CONFIG_TARGET_OPTIMIZATION=' "$project/configs/$target.config")" "$out/build.config"
+grep -Fxq 'HOME_URL="https://github.com/HenryHu888/XWRT"' "$root/etc/os-release"
+repo=$(sed -n 's/^CONFIG_VERSION_REPO="\(.*\)"$/\1/p' "$project/configs/$target.config")
+arch=$(sed -n 's/^OPENWRT_ARCH="\(.*\)"$/\1/p' "$root/etc/os-release")
+board=$(sed -n 's/^OPENWRT_BOARD="\(.*\)"$/\1/p' "$root/etc/os-release")
+[[ "$repo" == https://* && -n "$arch" && -n "$board" ]]
+{
+	printf '%s/targets/%s/packages/packages.adb\n' "$repo" "$board"
+	for feed in base luci packages routing telephony; do
+		printf '%s/packages/%s/%s/packages.adb\n' "$repo" "$arch" "$feed"
+	done
+} | diff -u - "$root/etc/apk/repositories.d/distfeeds.list"
 test -x "$root/usr/share/passwall/xwrt-ifup"
 cmp files/usr/share/passwall/xwrt-ifup "$root/usr/share/passwall/xwrt-ifup"
 cmp package/luci-app-v6dns-policy/root/usr/sbin/v6dns-policy-apply "$root/usr/sbin/v6dns-policy-apply"
-cmp "$project/luci/brand/logo.svg" "$root/www/luci-static/vantage/logo.svg"
+for asset in "$project"/luci/brand/*; do
+	cmp "$asset" "$root/www/luci-static/vantage/${asset##*/}"
+done
+for file in "$project"/packages/*/root/usr/share/{rpcd/ucode/luci.*,ucode/novax/*.uc,v6dns-policy/gen-config.uc,onboarding/import.uc,novax-devices/apply.uc}; do
+	if [[ "$target" == x86_64 && "$file" == */luci-app-novax-fanctrl/* ]]; then continue; fi
+	cmp "$file" "$root/${file##*/root/}"
+done
 grep -q '^DISTRIB_ID=.XWRT.' "$root/etc/openwrt_release"
 cmp "$out/config.buildinfo" <(sed '1,/^$/d' "$root/etc/build.config")
 cmp "$out/feeds.buildinfo" "$root/etc/build.feeds"
@@ -47,6 +65,7 @@ for pkg in luci-app-novax-devices luci-app-vantage luci-theme-vantage luci-app-o
 	grep -q "^$pkg - " *.manifest
 done
 if [[ "$target" == x86_64 ]]; then
+	test ! -e "$root/usr/sbin/fanctrl-daemon"
 	require_one *-squashfs-combined-efi.img.gz
 	require_one *-squashfs-combined-efi.qcow2
 	gzip -dc *-efi.img.gz | dd bs=1M conv=sparse of="$out/verify.raw" status=none
@@ -56,6 +75,8 @@ if [[ "$target" == x86_64 ]]; then
 	rm "$out/verify.raw"
 	cp *-efi.img.gz *-efi.qcow2 "$out/"
 else
+	test -x "$root/usr/sbin/fanctrl-daemon"
+	cmp "$project/packages/luci-app-novax-fanctrl/root/usr/sbin/fanctrl-daemon" "$root/usr/sbin/fanctrl-daemon"
 	require_one *gl-mt3600be-initramfs-kernel.bin
 	require_one *gl-mt3600be-squashfs-sysupgrade.bin
 	grep -q '^kmod-mt_wifi7 - ' *.manifest

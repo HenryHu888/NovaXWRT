@@ -7,6 +7,7 @@ tests/run.sh source
 tests/run.sh native PATCHED_SRC
 tests/run.sh mosdns MOSDNS_DIR
 tests/run.sh sdk MT_SRC X86_SRC
+tests/run.sh feeds MT_SRC X86_SRC
 tests/run.sh mt MT_OUTPUT
 tests/run.sh x86 X86_OUTPUT OVMF [kvm|tcg]
 tests/run.sh ui NEW_DIRECTORY
@@ -54,6 +55,25 @@ case "${1:-help}" in
 		go test -mod=readonly -race -count=8 -run '^Test(Nova|XWRT)' \
 			./pkg/upstream ./pkg/upstream/doh ./plugin/executable/cache ./plugin/executable/forward
 		go test -mod=readonly -run '^$' -bench XWRT -benchmem ./plugin/executable/cache
+		;;
+	feeds)
+		# Opt-in network check, using the release keys installed into each root.
+		for tree in "${2:?MT source tree}" "${3:?x86 source tree}"; do
+			tree=$(realpath "$tree")
+			roots=("$tree"/build_dir/target-*/root-*)
+			[[ ${#roots[@]} == 1 && -d "${roots[0]}" ]]
+			etc=${roots[0]}/etc/apk
+			indices=0
+			while read -r url; do
+				[[ "$url" == https://*/packages.adb ]]
+				curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60 \
+					--retry 2 -o "$work/packages.adb" "$url"
+				"$tree/staging_dir/host/bin/apk" --no-network --keys-dir "$etc/keys" verify "$work/packages.adb"
+				echo "PASS $url"
+				((++indices))
+			done < "$etc/repositories.d/distfeeds.list"
+			[[ "$indices" == 6 ]]
+		done
 		;;
 	sdk)
 		mt=$(realpath "${2:?MT source tree}")

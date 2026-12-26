@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from wan_capture import verify_wan
 
 tests = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
@@ -151,10 +152,14 @@ exit 0
     for i in range(7 if args.profile == "devices" else 4):
         cmd.extend(["-netdev", f"hubport,id=n{i},hubid={i % 2 if i < 4 else 0}", "-device",
                     f"virtio-net-pci,netdev=n{i},mac=02:00:00:00:20:0{i}"])
+    # Independent of guest firewall state, from EFI until power-off.
+    cmd.extend(["-object", "filter-dump,id=wan,netdev=n1,file=wan.pcap,maxlen=128"])
     boots = (("first",), ("reboot",)) if args.power_cycle else (("first", "reboot"),)
     if one_boot:
         boots = (("first",),)
     for stages in boots:
+        capture = lab / "wan.pcap"
+        capture.unlink(missing_ok=True)
         with subprocess.Popen(cmd, cwd=lab, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
             try:
                 check_guest(vm, stages)
@@ -166,3 +171,4 @@ exit 0
                     except subprocess.TimeoutExpired:
                         vm.kill()
                         vm.wait()
+        verify_wan(capture)

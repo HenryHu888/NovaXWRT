@@ -146,10 +146,10 @@ ip netns exec isp dnsmasq -k -C /dev/null --interface=eth3 --no-resolv \
 	--address=/#/11.0.0.1 --address=/#/3fff:0:1::1 --enable-ra --dhcp-range=::100,::200,constructor:eth3,64,1h \
 	--pid-file=/tmp/lab.pid --dhcp-leasefile=/tmp/lab.leases --user=root >/tmp/lab-dnsmasq 2>&1 </dev/null &
 ip netns exec isp nft add table inet audit
-ip netns exec isp nft 'add chain inet audit input { type filter hook input priority filter; policy accept; }'
+ip netns exec isp nft 'add chain inet audit input { type filter hook prerouting priority raw; policy accept; }'
 ip netns exec isp nft 'add rule inet audit input iifname eth3 meta l4proto { tcp, udp } th dport { 53, 853 } counter'
 ip netns exec isp nft 'add rule inet audit input iifname lo ip daddr { 1.1.1.1, 8.8.8.8 } meta l4proto { tcp, udp } th dport { 53, 853 } counter'
-ip netns exec isp nft 'add rule inet audit input iifname eth3 ip daddr { 1.1.1.1, 8.8.8.8 } tcp dport 443 counter'
+ip netns exec isp nft 'add rule inet audit input iifname eth3 ip daddr { 1.1.1.1, 8.8.8.8 } meta l4proto { tcp, udp } th dport 443 counter'
 no_plaintext() {
 	test "$(ip netns exec isp nft list chain inet audit input | grep -c 'counter packets 0 bytes 0')" = 3
 }
