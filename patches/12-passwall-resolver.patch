@@ -1,17 +1,19 @@
 --- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_chinadns_add.lua
 +++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_chinadns_add.lua
-@@ -24,7 +24,9 @@
+@@ -24,7 +24,11 @@
  local datatypes = api.datatypes
  
  local TMP_PATH = api.TMP_PATH
 -local RULES_PATH = "/usr/share/passwall/rules"
 +local managed = FLAG == "default" and DNS_LOCAL == "127.0.0.1#5336" and
 +	(DNS_TRUST == "tcp://127.0.0.1#5337" or DNS_TRUST == "udp://127.0.0.1#5337")
++-- Follow the client transport on loopback. Both MosDNS listeners use encrypted upstreams.
++if managed then DNS_TRUST = "127.0.0.1#5337" end
 +local RULES_PATH = managed and "/var/etc/v6dns-policy/rules" or "/usr/share/passwall/rules"
  local USER_RULES_PATH = "/etc/passwall/rules"
  local CACHE_RULES_PATH = api.CACHE_PATH .. "/user_rules"
  local FLAG_PATH = TMP_PATH .. "/acl/" .. FLAG
-@@ -110,7 +112,7 @@
+@@ -110,7 +114,7 @@
  
  config_lines = {
  	LOG_FILE ~= "/dev/null" and "verbose" or "",
@@ -20,7 +22,7 @@
  	"bind-port " .. LISTEN_PORT,
  	"china-dns " .. DNS_LOCAL,
  	"trust-dns " .. DNS_TRUST,
-@@ -198,7 +200,9 @@
+@@ -198,7 +202,9 @@
  	end)
  	f_out:close()
  end
@@ -31,7 +33,7 @@
  	tmp_lines = {
  		"group vpslist",
  		"group-dnl " .. file_vpslist,
-@@ -553,6 +557,13 @@
+@@ -553,6 +559,13 @@
  
  if not DEFAULT_TAG or DEFAULT_TAG == "smart" or DEFAULT_TAG == "none_noip" then DEFAULT_TAG = "none" end
  
@@ -39,7 +41,7 @@
 +-- exactly one destination, without adding its address to psw_chn/psw_gfw.
 +if managed then
 +	table.insert(config_lines, "group novax")
-+	table.insert(config_lines, "group-upstream 127.0.0.1#5337")
++	table.insert(config_lines, "group-upstream " .. DNS_TRUST)
 +	DEFAULT_TAG = "novax"
 +end
  table.insert(config_lines, "default-tag " .. DEFAULT_TAG)

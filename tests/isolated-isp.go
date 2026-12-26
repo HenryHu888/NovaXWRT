@@ -82,6 +82,14 @@ func doh(w http.ResponseWriter, r *http.Request) {
 	clear(d[6:12])
 	switch binary.BigEndian.Uint16(q[i+1:]) {
 	case 1:
+		if host == "wide.wikimedia.org" {
+			// Exceed the advertised UDP payload to exercise TCP fallback.
+			d[7] = 160
+			for n := 1; n <= 160; n++ {
+				d = append(d, 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 11, 0, 4, byte(n))
+			}
+			break
+		}
 		d[7] = 1
 		var ttl uint32 = 5
 		last := byte(1)

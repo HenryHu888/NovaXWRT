@@ -154,6 +154,21 @@ for i in $(seq 1 24); do
 done
 test "$bad" = 0
 if [ "$scope" = split ]; then
+	if [ -e /etc/xwrt_version ]; then
+		step=transport
+		grep -qx 'trust-dns 127.0.0.1#5337' /tmp/china.conf
+		for proto in udp tcp; do
+			nft "add rule inet lab input ip daddr 127.0.0.1 $proto dport 5337 counter"
+		done
+		for mode in +notcp +tcp; do
+			dig +bufsize=512 +short +tries=1 +time=5 "$mode" @127.0.0.1 wide.wikimedia.org A >/tmp/wide
+			test "$(grep '^11[.]0[.]4[.]' /tmp/wide | sort -u | wc -l)" -eq 160
+		done
+		for proto in udp tcp; do
+			nft -n list chain inet lab input | grep -Eq "$proto dport 5337 counter packets [1-9]"
+		done
+		echo 'PASS loopback UDP, TCP and large replies'
+	fi
 	expect node.probe.audit.example.org "$cn"
 	expect child.node.probe.audit.example.org "$via"
 	expect download.probe.audit.example.org "$via"

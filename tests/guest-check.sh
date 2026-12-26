@@ -509,7 +509,7 @@ if [ "$(uci -q get passwall.@global[0].remote_dns)" = 127.0.0.1:5337 ]; then
 	file=/tmp/etc/passwall/acl/default/chinadns_ng.conf
 	grep -qx 'bind-addr 127.0.0.1' "$file"
 	grep -qx 'china-dns 127.0.0.1#5336' "$file"
-	grep -qx 'trust-dns tcp://127.0.0.1#5337' "$file"
+	grep -qx 'trust-dns 127.0.0.1#5337' "$file"
 	grep -qx 'default-tag novax' "$file"
 	for side in client router; do
 		for domain in aliyun.com google.com unlisted.example.org; do
@@ -521,6 +521,10 @@ if [ "$(uci -q get passwall.@global[0].remote_dns)" = 127.0.0.1:5337 ]; then
 				n++; if (($3=="223.5.5.5" || $3=="1.12.12.12") != (domain=="aliyun.com")) bad++
 			} END {exit !(n && !bad)}' /tmp/lab-https
 		done
+	done
+	for mode in +notcp +tcp; do
+		ip netns exec client dig +bufsize=512 +short +tries=1 +time=6 "$mode" @"$gw" wide.wikimedia.org A >/tmp/wide
+		test "$(grep '^11[.]0[.]4[.]' /tmp/wide | sort -u | wc -l)" -eq 160
 	done
 	passed encrypted-split
 	step dns-ports
