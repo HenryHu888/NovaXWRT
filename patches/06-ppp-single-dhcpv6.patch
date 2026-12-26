@@ -1,0 +1,19 @@
+--- a/package/network/services/ppp/files/ppp.sh
++++ b/package/network/services/ppp/files/ppp.sh
+@@ -101,6 +101,15 @@
+ 	elif [ -z "$ipv6" -o "$ipv6" = auto ]; then
+ 		ipv6=1
+-		autoipv6=1
++		# Do not create a second odhcp6c for an explicitly managed uplink.
++		if [ "$config" = wan ] &&
++		   [ "$(uci -q get network.wan6.proto)" = dhcpv6 ] &&
++		   [ "$(uci -q get network.wan6.device)" = '@wan' ] &&
++		   [ "$(uci -q get network.wan6.disabled)" != 1 ] &&
++		   [ "$(uci -q get network.wan6.auto)" != 0 ]; then
++			autoipv6=""
++		else
++			autoipv6=1
++		fi
+ 	fi
+ 
+ 	if [ "$autoipv6" != 1 ]; then

@@ -1,0 +1,214 @@
+#!/bin/sh
+# Sourced only after tests/guest-check.sh on the isolated seven-NIC QEMU guest.
+# The static client uses eth4 on hub 0. No external backend is attached.
+[ -b /dev/vdb ] && [ -f /tmp/novax-lab ] && [ -s /tmp/revision ] && [ -d /sys/class/net/eth4 ] || exit 1
+[ "$(cat /sys/class/net/eth4/address)" = 02:00:00:00:20:04 ] || exit 1
+step devices-boot
+ubus list | grep -qx 'luci.novax_devices'
+test -x /usr/sbin/bridge
+test -x /usr/sbin/novax-device-apply
+ip netns add manual
+ip link set eth4 netns manual
+ip -n manual link set lo up
+ip -n manual link set eth4 up
+ip -n manual addr add 10.0.0.99/24 dev eth4
+ip -n manual route add default via "$gw"
+for i in 5 6; do
+	test "$(cat /sys/class/net/eth$i/address)" = "02:00:00:00:20:0$i"
+	ip netns add "peer$i"
+	ip link set "eth$i" netns "peer$i"
+	ip -n "peer$i" link set lo up
+	ip -n "peer$i" link set "eth$i" up
+	ip -n "peer$i" addr add "10.0.0.9$i/24" dev "eth$i"
+	ip -n "peer$i" route add default via "$gw"
+done
+cat >/tmp/lab-node.json <<'EOF'
+{"inbounds":[{"type":"socks","listen":"198.51.100.1","listen_port":1081}],"outbounds":[{"type":"direct"}]}
+EOF
+ip netns exec isp sing-box run -c /tmp/lab-node.json >/tmp/lab-node.log 2>&1 </dev/null &
+ip netns exec isp dnsmasq -k -C /dev/null --port=1053 --no-resolv --address=/#/11.0.0.1 \
+	--pid-file=/tmp/lab-udp.pid --user=root >/tmp/lab-udp.log 2>&1 </dev/null &
+# All DNS answers share one address, including direct-list names. Use a
+# separate isolated target for forwarding so their set entries cannot leak
+# into the measurement. Count both the SOCKS entrance and final HTTPS hop.
+ip -n isp addr add 11.0.9.9/32 dev lo
+ip netns exec isp nft add table inet lab
+ip netns exec isp nft 'add chain inet lab input { type filter hook input priority filter; policy accept; }'
+ip netns exec isp nft 'add rule inet lab input iifname eth3 ip daddr 198.51.100.1 tcp dport 1081 counter comment "selected"'
+ip netns exec isp nft 'add rule inet lab input iifname eth3 ip daddr 11.0.9.9 tcp dport 443 counter comment "direct"'
+ip netns exec isp nft 'add rule inet lab input iifname lo ip daddr 11.0.9.9 tcp dport 443 counter comment "tunnel"'
+ip netns exec isp nft 'add rule inet lab input iifname eth3 ip daddr 198.51.100.1 tcp dport 1080 counter comment "default"'
+ip netns exec isp nft 'add rule inet lab input iifname eth3 ip daddr 11.0.9.9 udp dport 1053 counter comment "udp-direct"'
+ip netns exec isp nft 'add rule inet lab input iifname lo ip daddr 11.0.9.9 udp dport 1053 counter comment "udp-node"'
+count_flow() {
+	ip netns exec isp nft list chain inet lab input | awk -v rule="\"$1\"" '$NF==rule {for(i=1;i<=NF;i++) if($i=="packets") print $(i+1)}'
+}
+test_flow() {
+	local ns=$1 label=$2 count direct tunnel selected
+	step "flow-$ns-$label-dns"
+	ip netns exec "$ns" dig +short +tries=1 +time=5 @"$gw" "$label.example.org" A |grep -qx '11.0.0.1'
+	count=$(count_flow "$label")
+	direct=$(count_flow direct)
+	tunnel=$(count_flow tunnel)
+	selected=$(count_flow selected)
+	step "flow-$ns-$label-https"
+	test "$(ip netns exec "$ns" curl --noproxy '*' -4 -s -m6 -o /dev/null -w '%{http_code}' \
+		--resolve connect.rom.miui.com:443:11.0.9.9 https://connect.rom.miui.com/generate_204)" = 204
+	step "flow-$ns-$label-path"
+	test "$(count_flow "$label")" -gt "$count"
+	if [ "$label" = direct ]; then
+		test "$(count_flow tunnel)" -eq "$tunnel"
+	else
+		test "$(count_flow tunnel)" -gt "$tunnel"
+		test "$(count_flow direct)" -eq "$direct"
+	fi
+	if [ "$label" != selected ]; then test "$(count_flow selected)" -eq "$selected"; fi
+}
+see_both() {
+	for n in manual client; do ip netns exec "$n" ping -w3 -c1 "$gw"; done
+	ubus -t 10 call luci.novax_devices list > /tmp/clients.json
+	jsonfilter -i /tmp/clients.json -e '@.devices[@.mac="02:00:00:00:20:04"].can_target' |grep -qx true
+	jsonfilter -i /tmp/clients.json -e '@.devices[@.mac="02:00:00:00:20:02"].can_target' |grep -qx true
+	jsonfilter -i /tmp/clients.json -e '@.devices[@.mac="02:00:00:00:20:04"].addresses[*].ip' |grep -qx '10.0.0.99'
+}
+set_client() {
+	local m="02:00:00:00:20:$1" status
+	see_both
+	ubus call luci.novax_devices policy "{\"id\":\"br-lan/$m\",\"mac\":\"$m\",\"before\":\"$2\",\"choice\":\"$3\"}" |
+		jsonfilter -e '@.ok' |grep -qx true
+	for j in $(seq 1 160); do
+		status=$(ubus call luci.novax_devices progress | jsonfilter -e '@.phase')
+		[ "$status" = running ] || break
+		sleep 1
+	done
+	if [ "$status" != "$4" ]; then
+		case "$status" in restored|verify|concurrent|profile|storage|changed|stopped|conflict|running|busy|identity|missing)
+			step "policy-$1-$status";; esac
+		exit 1
+	fi
+}
+test_udp() {
+	local count
+	count=$(count_flow "$2")
+	step "flow-$1-$2"
+	ip netns exec "$1" dig +short +tries=1 +time=8 -p 1053 @11.0.9.9 fixture.example.org A | grep -qx '11.0.0.1'
+	test "$(count_flow "$2")" -gt "$count"
+}
+v6check() {
+	step v6-aaaa
+	ip netns exec client dig +short +tries=1 +time=8 @"$gw" dual.example.org AAAA |grep -qx '3fff:0:1::1'
+	step v6-dynamic
+	nft list set inet fw4 ipv6_allow_dyn |grep -q '3fff:0:1::1'
+	step v6-forward
+	ip netns exec client curl -6 -fsS -m8 -o /dev/null --resolve 'connect.rom.miui.com:443:[3fff:0:1::1]' https://connect.rom.miui.com/generate_204
+}
+if [ "$1" = first ]; then
+	step devices-add
+	uci set v6dns_policy.lab=whitelist_domain
+	uci set v6dns_policy.lab.domain='dual.example.org'
+	uci set v6dns_policy.lab.force_ipv6='0'
+	uci commit v6dns_policy
+	/usr/sbin/v6dns-policy-apply apply
+	uci set passwall.labnode=nodes
+	uci set passwall.labnode.type='sing-box'
+	uci set passwall.labnode.protocol='socks'
+	uci set passwall.labnode.address='198.51.100.1'
+	uci set passwall.labnode.port='1081'
+	uci set passwall.labnode.remarks='Lab'
+	uci set passwall.labshunt=nodes
+	uci set passwall.labshunt.type='sing-box'
+	uci set passwall.labshunt.protocol='_shunt'
+	uci set passwall.labshunt.remarks='LabRouting'
+	uci set passwall.labshunt.shunt_group='lab'
+	uci set passwall.labshunt.default_node='_direct'
+	uci set passwall.labshunt.labroute='labnode'
+	uci set passwall.labroute=shunt_rules
+	uci set passwall.labroute.group='lab'
+	uci set passwall.labroute.remarks='Fixture'
+	uci set passwall.labroute.network='tcp,udp'
+	uci set passwall.labroute.ip_list='11.0.9.9/32'
+	uci set passwall.@global[0].acl_enable='1'
+	uci set passwall.peer=acl_rule
+	uci set passwall.peer.enabled='1'
+	uci set passwall.peer.mode='0'
+	uci set passwall.peer.remarks='Peer'
+	uci set passwall.peer.interface='lan'
+	uci set passwall.peer.sources='02:00:00:00:20:06'
+	uci commit passwall
+	/etc/init.d/passwall restart
+	step devices-direct
+	see_both
+	set_client 02 inherit direct applied
+	step devices-node
+	set_client 04 inherit labnode applied
+	passed devices-add
+else
+	step devices-persistent
+	see_both
+	passed devices-persistent
+fi
+step devices-flow
+test "$(uci get passwall.nxdev_020000002002.mode)" = 0
+test "$(uci get passwall.nxdev_020000002004.node)" = labnode
+test "$(uci get passwall.@global[0].node)" = novax_auto
+test "$(uci get passwall.@global_forwarding[0].ipv6_tproxy)" = 0
+test_flow client direct
+test_flow manual selected
+test_flow peer5 default
+test_flow peer6 direct
+step devices-udp
+test_udp client udp-direct
+test_udp manual udp-node
+grep -q 'passwall_socks=1' /var/run/v6dns-policy.state
+if nft list chain inet passwall PSW_DNS |grep nxdev_; then exit 1; fi
+passed devices-flow
+if [ "$1" = first ]; then
+	step devices-v6
+	resolve dual.example.org
+	step v6-proxy-set
+	nft get element inet passwall psw_black '{ 11.0.0.1 }'
+	v6check
+	nft flush set inet fw4 ipv6_allow_dyn
+	v6check
+	uci set v6dns_policy.lab.force_ipv6='1'
+	uci commit v6dns_policy
+	/usr/sbin/v6dns-policy-apply apply
+	step v6-forced
+	ip netns exec client dig +tries=1 +time=5 @"$gw" dual.example.org A >/tmp/forced-a
+	grep -q 'status: NOERROR' /tmp/forced-a
+	grep -q 'ANSWER: 0,' /tmp/forced-a
+	v6check
+	passed devices-v6
+	step devices-shunt
+	set_client 04 labnode labshunt applied
+	nft add element inet passwall psw_chn '{ 11.0.9.9 }'
+	test_flow manual selected
+	test_udp manual udp-node
+	test_flow client direct
+	test_flow peer6 direct
+	nft delete element inet passwall psw_chn '{ 11.0.9.9 }'
+	set_client 04 labshunt labnode applied
+	test_flow peer5 default
+	passed devices-shunt
+	step devices-rollback
+	# Inject one failed postcondition in this disposable VM only.
+	cp /usr/share/novax-devices/apply.uc /tmp/verify-original
+	sed -i '/^function verify(m, choice, lan, expect_dns, prior) {/a\	if (choice == "direct" && m == "02:00:00:00:20:04") return false;' /usr/share/novax-devices/apply.uc
+	set_client 04 labnode direct restored
+	cp /tmp/verify-original /usr/share/novax-devices/apply.uc
+	test "$(uci get passwall.nxdev_020000002004.node)" = labnode
+	test_flow manual selected
+	test_flow client direct
+	passed devices-rollback
+else
+	step devices-inherit
+	set_client 04 labnode inherit applied
+	set_client 02 direct inherit applied
+	test "$(uci -q get passwall.@global[0].acl_enable)" = 1
+	test "$(uci -q get passwall.peer.sources)" = 02:00:00:00:20:06
+	test_flow peer6 direct
+	test_flow manual default
+	test -z "$(uci -q changes passwall)"
+	passed devices-inherit
+fi
+sync

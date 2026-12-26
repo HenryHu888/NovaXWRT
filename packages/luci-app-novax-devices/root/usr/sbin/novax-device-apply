@@ -1,0 +1,25 @@
+#!/bin/sh
+# Serialize with both locks used by PassWall 26.12.13. nixio uses fcntl
+# for subscription updates, whereas the service uses BSD flock.
+set -eu
+umask 077
+cd /var/run/novax-devices-job
+test -s request
+finish() {
+	test -s result || printf busy >result
+	mv result /var/run/novax-devices-state
+	rm -f request passwall delta/passwall
+	rmdir delta 2>/dev/null || true
+	rmdir /var/run/novax-devices-job
+}
+trap finish EXIT
+exec 9>/var/lock/passwall.lock
+flock -xn 9
+lua -e '
+	local n = require "nixio"
+	local f = assert(n.open("/var/lock/passwall_sub_rule.lock", "a"))
+	assert(f:lock("tlock"))
+	-- The parent holds the service lock. Do not pass it on to daemons.
+	os.execute("ucode /usr/share/novax-devices/apply.uc 9>&-")
+	f:close()
+'

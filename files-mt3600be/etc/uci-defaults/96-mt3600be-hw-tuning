@@ -4,7 +4,7 @@ uci -q batch <<-EOF
 	set system.@system[0].zram_comp_algo='zstd'
 	commit system
 
-	set network.globals.packet_steering='2'
+	set network.globals.packet_steering='0'
 	commit network
 
 	set firewall.@defaults[0].flow_offloading='0'
@@ -26,23 +26,15 @@ if [ -f /etc/config/v6dns_policy ]; then
 	uci -q commit v6dns_policy
 fi
 
-# Lock MT7987A CPU to full 2.0 GHz performance out of the box
-uci -q batch <<-EOF
-	set cpufreq.cpufreq=settings
-	set cpufreq.cpufreq.governor0='performance'
-	set cpufreq.cpufreq.minfreq0='2000000'
-	set cpufreq.cpufreq.maxfreq0='2000000'
-	commit cpufreq
-EOF
-
-CPUFREQ_P0="/sys/devices/system/cpu/cpufreq/policy0"
-if [ -d "$CPUFREQ_P0" ]; then
-	[ -w "$CPUFREQ_P0/scaling_governor" ] && printf '%s' 'performance' > "$CPUFREQ_P0/scaling_governor" 2>/dev/null || true
-	[ -w "$CPUFREQ_P0/scaling_max_freq" ] && printf '%s' '2000000' > "$CPUFREQ_P0/scaling_max_freq" 2>/dev/null || true
-	[ -w "$CPUFREQ_P0/scaling_min_freq" ] && printf '%s' '2000000' > "$CPUFREQ_P0/scaling_min_freq" 2>/dev/null || true
+# Let the cpufreq service and thermal driver use the hardware OPP range.
+policy=/sys/devices/system/cpu/cpufreq/policy0
+if grep -qw schedutil "$policy/scaling_available_governors" && [ -f /etc/config/cpufreq ]; then
+	uci -q set cpufreq.cpufreq.governor0='schedutil'
+	uci -q set cpufreq.cpufreq.minfreq0="$(cat "$policy/cpuinfo_min_freq")"
+	uci -q set cpufreq.cpufreq.maxfreq0="$(cat "$policy/cpuinfo_max_freq")"
+	uci -q commit cpufreq
 fi
 
-/etc/init.d/eth0-eee-off enable 2>/dev/null || true
 /etc/init.d/fanctrl enable 2>/dev/null || true
 
 exit 0

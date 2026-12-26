@@ -1,0 +1,7 @@
+{
+	"luci-app-novax-devices": {
+		"description": "View LAN clients and manage their NovaXWRT policies",
+		"read": { "ubus": { "luci.novax_devices": [ "list", "progress" ] } },
+		"write": { "ubus": { "luci.novax_devices": [ "rename", "policy" ] } }
+	}
+}

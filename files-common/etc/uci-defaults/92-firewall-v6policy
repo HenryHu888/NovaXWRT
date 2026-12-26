@@ -22,18 +22,11 @@ config_load firewall
 config_foreach find_wan_zone zone
 config_foreach find_lan_wan_fwd forwarding
 
-# Global SONiC FullCone gate (IPv4 only; fullcone6 stays disabled by default)
-uci -q set firewall.@defaults[0].fullcone='1'
-
 if [ -n "$WAN_ZONE" ]; then
 	uci -q batch <<-EOF
 		set firewall.${WAN_ZONE}.masq='1'
 		set firewall.${WAN_ZONE}.masq6='1'
 		set firewall.${WAN_ZONE}.mtu_fix='1'
-		set firewall.${WAN_ZONE}.fullcone='1'
-		set firewall.${WAN_ZONE}.fullcone6='0'
-		delete firewall.${WAN_ZONE}.fullcone_proto
-		add_list firewall.${WAN_ZONE}.fullcone_proto='udp'
 	EOF
 fi
 

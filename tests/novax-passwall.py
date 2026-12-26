@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Exercise PassWall 1's actual ACL generators with fake UCI, network and nft."""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+share = Path(sys.argv[1])
+app, nft = [(share / file).read_text() for file in ('app.sh', 'nftables.sh')]
+
+
+def function(source, key):
+    return re.search(rf'^{key}\(\) \{{.*?^\}}', source, re.S | re.M).group()
+
+
+script = function(app, 'acl_app') + '\n'
+for key in ('factor', 'REDIRECT', 'get_jump_nft', 'nft_rule_dual', 'load_acl'):
+    script += function(nft, key) + '\n'
+script += r"""
+sid_a=nxdev_020000000101
+sid_b=nxdev_020000000102
+CONFIG=passwall ENABLED_ACLS=1 ENABLED_DEFAULT_ACL=1 CLIENT_PROXY=1 USE_TABLES=nftables NODE=main
+PROXY_IPV6=0 TCP_PROXY_WAY=tproxy TCP_PROXY_MODE=proxy UDP_PROXY_MODE=proxy
+TCP_REDIR_PORTS=1:65535 UDP_REDIR_PORTS=1:65535 TCP_PROXY_DROP_PORTS=disable UDP_PROXY_DROP_PORTS=disable
+TCP_NO_REDIR_PORTS=53,853 UDP_NO_REDIR_PORTS=53,853 TMP_PATH=$PWD TMP_ACL_PATH=$PWD/acl
+NFTABLE_NAME="inet passwall" FWMARK=0x50005731 REDIR_PORT=1041 is_tproxy=1 nft_prerouting_chain=PSW_MANGLE
+DIRECT_DNSMASQ_PORT=11440 DNS_REDIRECT_PORT=11400 CHN_LIST=direct
+USE_PROXY_LIST=1 USE_GFW_LIST=1 USE_DIRECT_LIST=1 USE_BLOCK_LIST=1
+NFTSET_BLACK=psw_black NFTSET_BLACK_STATIC=psw_black_static NFTSET_GFW=psw_gfw
+NFTSET_WHITE=psw_white NFTSET_BLOCK=psw_block NFTSET_CHN=psw_chn
+uci() {
+    [ "$1" != -q ] || shift
+    [ "$1" = show ] || return 1
+    if [ "$2" = passwall ]; then
+        printf 'passwall.%s=acl_rule\n' "$sid_a" "$sid_b"
+        return
+    fi
+    local name mac ports mode
+    if [ "$2" = "passwall.$sid_a" ]; then
+        name=$sid_a mac=02:00:00:00:01:01 ports=1:65535 mode=0
+    else
+        name=$sid_b mac=02:00:00:00:01:02 ports=53,853 mode=1
+    fi
+    echo "$2=acl_rule"
+    for field in enabled=1 sources=$mac remarks=$name novax_owner=devices_v1 interface=lan mode=$mode \
+        use_global_config=0 tcp_no_redir_ports=$ports udp_no_redir_ports=$ports; do
+        echo "$2.$field"
+    done
+    [ "$mode" != 1 ] || echo "$2.node=$choice"
+}
+config_get_type() { [ "$1" != missing ] && echo nodes; }
+config_n_get() {
+    case "$2" in
+        enabled) echo 1 ;;
+        mode) [ "$1" = "$sid_a" ] && echo 0 || echo 1 ;;
+        node) echo "$choice" ;;
+        dns_redirect) echo 0 ;;
+        novax_owner) echo devices_v1 ;;
+        type) echo sing-box ;;
+        protocol) [ "$1" = shunt ] && echo _shunt || echo socks ;;
+        remarks) echo Lab ;;
+        *) echo "$3" ;;
+    esac
+}
+set_cache_var() { printf '%s' "$2" >"cache_$1"; }
+get_cache_var() { [ ! -f "cache_$1" ] || cat "cache_$1"; }
+set_cache_var ACL_GLOBAL_node main
+set_cache_var ACL_GLOBAL_redir_port 1041
+get_new_port() { echo "$1"; }
+lua_api() { case "$1" in ip_or_mac*) echo mac ;; *) echo false ;; esac; }
+network_get_device() { device=br-lan; }
+network_get_gateway() { gateway=; }
+has_1_65535() { [ "$1" = 1:65535 ]; }
+normalize_dns() { echo "$1"; }
+gen_nftset() { :; }
+echolog() { :; }
+run_singbox() { echo "singbox $*" >>calls; }
+nft() { echo "$*" >>rules; }
+choice=$1
+[ "$choice" != disabled ] || ENABLED_DEFAULT_ACL=0
+mkdir acl
+load_acl
+exit 0
+"""
+
+for choice in ('node', 'shunt', 'missing', 'disabled', 'main'):
+    with tempfile.TemporaryDirectory() as work:
+        path = Path(work)
+        for prog in 'sed grep cut awk tr ls mkdir expr cat md5sum head'.split():
+            (path / prog).symlink_to(shutil.which(prog))
+        (path / 'rules').touch()
+        (path / 'calls').touch()
+        run = subprocess.run(['/bin/bash', '--noprofile', '--norc', '-c', script, 'test', choice],
+                             env={'PATH': work, 'LC_ALL': 'C'}, cwd=work, text=True, capture_output=True, check=True)
+        assert not run.stderr, run.stderr
+        rules = (path / 'rules').read_text()
+        calls = (path / 'calls').read_text()
+        assert 'dns_listen_port=' not in calls
+        assert not re.search('PSW_DNS .*nxdev_', rules)
+        assert not re.search('PSW_MANGLE_V6 .*nxdev_', rules)
+        if choice == 'disabled':
+            assert not calls and 'nxdev_' not in rules
+            continue
+        direct = [line for line in rules.splitlines() if ' PSW_MANGLE ' in line and 'nxdev_020000000101' in line]
+        second = [line for line in rules.splitlines() if ' PSW_MANGLE ' in line and 'nxdev_020000000102' in line]
+        for proto in ('tcp', 'udp'):
+            assert any('ip protocol ' + proto in line and 'return' in line for line in direct), direct
+        assert all('iifname br-lan ether saddr {02:00:00:00:01:01}' in line and 'tproxy' not in line for line in direct)
+        if choice == 'missing':
+            assert not calls and not second
+            continue
+        assert all('iifname br-lan ether saddr {02:00:00:00:01:02}' in line for line in second)
+        port = '1041' if choice == 'main' else '11201'
+        if choice != 'main':
+            assert 'node=' + choice in calls and 'redir_port=' + port in calls, calls
+        for proto in ('tcp', 'udp'):
+            assert any('ip protocol ' + proto in line and 'tproxy' in line and 'to :' + port in line
+                       for line in second), second
+            flows = [line for line in second if 'ip protocol ' + proto in line]
+            assert any('@psw_black ' in line for line in flows), 'must use shared black set'
+            assert any('@psw_gfw ' in line for line in flows), 'must use shared gfw set'
+            assert not any('@psw_nxdev_' in line for line in flows)
+            assert any('@psw_chn ' in line for line in flows) == (choice != 'shunt')
+            white = next(line for line in second if '@psw_white ' in line and 'return' in line)
+            forward = next(line for line in flows if 'jump PSW_RULE' in line and 'daddr' not in line)
+            assert second.index(white) < second.index(forward)
+        default = next(line for line in rules.splitlines() if 'tproxy' in line and 'to :1041' in line and 'nxdev_' not in line)
+        assert rules.index(direct[0]) < rules.index(second[0]) < rules.index(default)
+print('PASS PassWall ACL generation, two MACs, direct/node/shunt/global, DNS, absent node, disabled service')

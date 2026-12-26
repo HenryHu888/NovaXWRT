@@ -1,131 +1,108 @@
-diff --git a/package/mtk/applications/mtwifi-cfg-ucode/files/lib/wifi/mtwifi.uc b/package/mtk/applications/mtwifi-cfg-ucode/files/lib/wifi/mtwifi.uc
-index 6e23fba..8921e97 100755
 --- a/package/mtk/applications/mtwifi-cfg-ucode/files/lib/wifi/mtwifi.uc
 +++ b/package/mtk/applications/mtwifi-cfg-ucode/files/lib/wifi/mtwifi.uc
-@@ -53,11 +53,11 @@ let all_devnames = l1.list();
+@@ -45,19 +45,19 @@
+ /**
+  * Return the first-boot UCI defaults for one band.
+  *
+- * The defaults intentionally create an open AP so users can connect first and
+- * change SSID/security from LuCI or UCI later.
++ * Keep APs disabled until the administrator sets the regional domain
++ * and a passphrase over Ethernet.
+  *
+  * @param {string} band - mtwifi band name: 2g, 5g, or 6g.
+- * @returns {Object} Default htmode, htbsscoex, and ssid values.
++ * @returns {Object} Default htmode, noscan, and ssid values.
   */
  function get_band_defaults(band) {
      if (band == "2g") {
 -        return { htmode: "EHT40", htbsscoex: 1, ssid: "ImmortalWrt-2.4G" };
-+        return { channel: "6", htmode: "EHT40", htbsscoex: 1, ssid: "NovaXWRT" };
++        return { htmode: "EHT20", noscan: 0, ssid: "NovaXWRT-2.4G" };
      } else if (band == "5g") {
 -        return { htmode: "EHT160", htbsscoex: 0, ssid: "ImmortalWrt-5G" };
-+        return { channel: "36", htmode: "EHT160", htbsscoex: 0, ssid: "NovaXWRT" };
++        return { htmode: "EHT80", noscan: 0, ssid: "NovaXWRT-5G" };
      } else {
 -        return { htmode: "EHT160", htbsscoex: 0, ssid: "ImmortalWrt-6G" };
-+        return { channel: "auto", htmode: "EHT160", htbsscoex: 0, ssid: "NovaXWRT" };
++        return { htmode: "EHT80", noscan: 0, ssid: "NovaXWRT-6G" };
      }
  }
  
-@@ -72,6 +72,7 @@ function set_section_options(config, section, values) {
- let need_commit = false;
- let mtwifi_phys = {};
- let mtwifi_paths = {};
-+let new_devnames = [];
- let board = json(fs.readfile("/etc/board.json") || "{}");
- 
- // iter by ordered devnames, preventing vif disorder in UCI cfgs
-@@ -108,29 +109,63 @@ for (let devname in all_devnames) {
-     set_section_options("wireless", devname, {
+@@ -109,11 +109,11 @@
          "type": "mtwifi",
          "band": band,
--        "channel": "auto",
-+        "channel": defs.channel,
-         "txpower": 100,
+         "channel": "auto",
+-        "txpower": 100,
++        "disabled": 1,
          "htmode": defs.htmode,
--        "country": "CN",
-+        "country": "AU",
+         "country": "CN",
          "mu_beamformer": 1,
-+        "twt": "3",
-         "noscan": defs.htbsscoex,
+-        "noscan": defs.htbsscoex,
++        "noscan": defs.noscan,
          "serialize": 1
      });
  
--    // create wifi-iface node
-+    push(new_devnames, devname);
-+    need_commit = true;
-+}
-+
-+if (length(new_devnames) >= 2 && !cursor.get("wireless", "default_mlo")) {
-+    // Full Wi-Fi 7 dual-band MLO AP (2.4G EHT40 + 5G EHT160)
-+    cursor.set("wireless", "default_mlo", "wifi-iface");
-+    set_section_options("wireless", "default_mlo", {
-+        "device": new_devnames,
-+        "network": "lan",
-+        "mode": "ap",
-+        "mlo": 1,
-+        "ifname": "ap-mld0",
-+        "ssid": "NovaXWRT",
-+        "encryption": "sae",
-+        "key": "12345678",
-+        "sae_pwe": 2,
-+        "ieee80211w": 2,
-+        "mumimo_dl": 1,
-+        "mumimo_ul": 1,
-+        "ofdma_dl": 1,
-+        "ofdma_ul": 1,
-+        "amsdu": 1,
-+        "autoba": 1,
-+        "uapsd": 1,
-+        "wmm": 1,
-+        "ieee80211k": 1,
-+        "rrm_neighbor_report": 1,
-+        "rrm_beacon_report": 1,
-+        "bss_transition": 1
-+    });
-+} else if (length(new_devnames) == 1) {
-+    let devname = new_devnames[0];
-     let iface_name = "default_" + devname;
-     cursor.set("wireless", iface_name, "wifi-iface");
--    
--    // call helper functions to batch set properties
-     set_section_options("wireless", iface_name, {
-         "device": devname,
+@@ -127,7 +127,10 @@
          "network": "lan",
          "mode": "ap",
--        "ssid": defs.ssid,
+         "ssid": defs.ssid,
 -        "encryption": "none"
-+        "ssid": "NovaXWRT",
-+        "encryption": "sae",
-+        "key": "12345678",
-+        "mumimo_dl": 1,
-+        "mumimo_ul": 1,
-+        "ofdma_dl": 1,
-+        "ofdma_ul": 1
++        "disabled": 1,
++        "encryption": band == "6g" ? "sae" : "sae-mixed",
++        "ieee80211w": band == "6g" ? 2 : 1,
++        "sae_pwe": 2
      });
--
--    need_commit = true;
- }
  
- let mac80211_devs = {};
-diff --git a/package/mtk/applications/mtwifi-cfg-ucode/files/usr/share/schema/mtwifi/dat-defs.json b/package/mtk/applications/mtwifi-cfg-ucode/files/usr/share/schema/mtwifi/dat-defs.json
-index 51e2859..7098b1f 100644
---- a/package/mtk/applications/mtwifi-cfg-ucode/files/usr/share/schema/mtwifi/dat-defs.json
-+++ b/package/mtk/applications/mtwifi-cfg-ucode/files/usr/share/schema/mtwifi/dat-defs.json
-@@ -45,8 +45,8 @@
- 		"VHT_LDPC": "1",
- 		"VHT_SGI": "1",
- 		"VHT_STBC": "1",
--		"MuMimoDlEnable": "0",
--		"MuMimoUlEnable": "0",
-+		"MuMimoDlEnable": "1",
-+		"MuMimoUlEnable": "1",
- 		"MuOfdmaDlEnable": "1",
- 		"MuOfdmaUlEnable": "1",
- 		"DLSCapable": "0",
-diff --git a/package/mtk/applications/mtwifi-cfg-ucode/files/usr/share/ucode/mtwifi/converter.uc b/package/mtk/applications/mtwifi-cfg-ucode/files/usr/share/ucode/mtwifi/converter.uc
-index 70856d6..5b7da27 100644
+     need_commit = true;
 --- a/package/mtk/applications/mtwifi-cfg-ucode/files/usr/share/ucode/mtwifi/converter.uc
 +++ b/package/mtk/applications/mtwifi-cfg-ucode/files/usr/share/ucode/mtwifi/converter.uc
-@@ -252,6 +252,11 @@ export function convert(uci_cfg) {
+@@ -252,6 +252,11 @@
  		dat.TxPower = "100";
  	}
  
-+	// Disable software SingleSKU & BF power backoff to unlock full hardware EEPROM TX power
-+	dat.SKUenable = "0";
-+	dat.PsuSkuEnable = "0";
-+	dat.BFBACKOFFenable = "0";
++	// Keep the SDK per-country power and beamforming limits.
++	dat.SKUenable = "1";
++	dat.PsuSkuEnable = "1";
++	dat.BFBACKOFFenable = "1";
 +
  	// Beamforming
  	if (conf.mu_beamformer) {
  		dat.ETxBfEnCond = "1";
+--- a/package/mtk/drivers/wifi-profile/files/mt7993/mt7993.b0.dat
++++ b/package/mtk/drivers/wifi-profile/files/mt7993/mt7993.b0.dat
+@@ -71,7 +71,7 @@
+ BandSteering=0
+ BasicRate=15
+ BeaconPeriod=100
+-BFBACKOFFenable=0
++BFBACKOFFenable=1
+ BgndScanSkipCh=
+ BGProtection=0
+ BndStrgBssIdx=
+@@ -284,7 +284,7 @@
+ session_timeout_interval=0
+ ShortSlot=1
+ SkuTableIdx=0
+-SKUenable=0
++SKUenable=1
+ SREnable=1
+ SRDPDEnable=0
+ SRMode=0
+--- a/package/mtk/drivers/wifi-profile/files/mt7993/mt7993.b1.dat
++++ b/package/mtk/drivers/wifi-profile/files/mt7993/mt7993.b1.dat
+@@ -71,7 +71,7 @@
+ BandSteering=0
+ BasicRate=15
+ BeaconPeriod=100
+-BFBACKOFFenable=0
++BFBACKOFFenable=1
+ BgndScanSkipCh=
+ BGProtection=0
+ BndStrgBssIdx=
+@@ -285,7 +285,7 @@
+ session_timeout_interval=0
+ ShortSlot=1
+ SkuTableIdx=0
+-SKUenable=0
++SKUenable=1
+ SREnable=1
+ SRDPDEnable=0
+ SRMode=0

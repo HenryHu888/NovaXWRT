@@ -1,11 +1,11 @@
 'use strict';
 'require view';
 'require form';
+'require novax as nx';
 
 return view.extend({
 	render: function() {
-		const m = new form.Map('v6dns_policy', _('Custom DNS Forwards'),
-			_('Route specific domains to a custom upstream DNS server, direct domestic DoH, or PassWall SOCKS5 proxy DNS.'));
+		const m = new form.Map('v6dns_policy', _('Custom DNS Forwards'));
 
 		const s = m.section(form.GridSection, 'forward', _('Custom Forwarding Rules'));
 		s.addremove = true;
@@ -19,6 +19,7 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.option(form.ListValue, 'match_type', _('Match Type'));
+		o.modalonly = true;
 		o.value('domain', _('Domain suffix (domain)'));
 		o.value('full', _('Exact domain (full)'));
 		o.value('keyword', _('Keyword (keyword)'));
@@ -42,26 +43,31 @@ return view.extend({
 		o.default = 'custom';
 		o.rmempty = false;
 
-		o = s.option(form.Value, 'upstream', _('Custom Upstream Address'),
-			_('Examples: 10.0.0.53:53, [fd00:3600:be::1]:53, https://223.5.5.5/dns-query'));
-		o.placeholder = '10.0.0.53:53';
+		o = s.option(form.Value, 'upstream', _('Custom Upstream Address'));
+		o.placeholder = '192.0.2.53:53';
 		o.depends('target_type', 'custom');
-		o.rmempty = true;
+		o.rmempty = false;
+		o.validate = function(sid, v) {
+			if (!/^(?:(?:udp|tcp|tls|quic|https):\/\/)?(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d{1,5})?(?:\/[^\s"'\\]*)?$/i.test(v))
+				return _('Invalid DNS upstream');
+			const port = v.match(/:(\d+)(?:\/|$)/);
+			return !port || (+port[1] > 0 && +port[1] < 65536) || _('Invalid port');
+		};
 
-		o = s.option(form.Flag, 'allow_aaaa', _('Allow IPv6 (AAAA)'),
-			_('Permit AAAA resolution for matched domains and dynamically add resolved IPv6 /128 addresses to @ipv6_allow_dyn.'));
+		o = s.option(form.Flag, 'allow_aaaa', _('Allow IPv6 (AAAA)'));
 		o.default = '0';
 		o.rmempty = false;
 
-		o = s.option(form.Flag, 'allow_private', _('Allow Private IP (Rebind Exempt)'),
-			_('Automatically sync domain to dnsmasq rebind_domain so private/WireGuard internal addresses are accepted.'));
+		o = s.option(form.Flag, 'allow_private', _('Allow Private IP (Rebind Exempt)'));
+		o.modalonly = true;
 		o.default = '0';
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'remark', _('Remark'));
 		o.placeholder = _('Optional note');
 		o.optional = true;
+		o.modalonly = true;
 
-		return m.render();
+		return m.render().then(node => nx.page('rules', [node]));
 	}
 });

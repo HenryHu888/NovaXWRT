@@ -1,8 +1,9 @@
 'use strict';
 
-import { popen, readfile, access } from 'fs';
+import { popen, readfile, access, mkdir, open, unlink, rmdir, stat } from 'fs';
 import { cursor } from 'uci';
-import { connect } from 'ubus';
+import { connect, STATUS_TIMEOUT } from 'ubus';
+import { task, timer } from 'uloop';
 
 function read_trim(path) {
 	let data = readfile(path);
@@ -34,52 +35,101 @@ function list_radios(cur) {
 			band: sec.band || '',
 			htmode: sec.htmode || '',
 			channel: sec.channel || 'auto',
-			country: sec.country || 'AU',
+			country: sec.country || '',
 			disabled: sec.disabled == '1'
 		});
 	});
 	return radios;
 }
 
+function valid_text(s, min, max) {
+	return type(s) == 'string' && length(s) >= min && length(s) <= max && !match(s, /[[:cntrl:]]/);
+}
+
+function member(sec, device) {
+	return type(sec.device) == 'array' ? device in sec.device : sec.device == device;
+}
+
+// Only exact first-boot profiles from patch 07 or unmodified wizard profiles
+// can be converted. A familiar name is not evidence of ownership.
+function ap_slot(sec, radios) {
+	let devices = map(radios, r => r.name);
+	let two = filter(radios, r => r.band == '2g')[0]?.name;
+	let id = sec['.name'], mlo = id == 'default_mlo', iot = id == 'novax_iot';
+	let dev = filter(radios, r => id == 'default_' + r.name)[0];
+	if (!mlo && !iot && !dev) return null;
+	if (mlo && length(devices) != 2 || iot && !two) return 'conflict';
+	let factory = !iot && !mlo && sec.disabled == '1' && !sec.novax_owner;
+	let expected = {
+		device: mlo ? devices : (iot ? two : dev.name), mode: 'ap', network: 'lan',
+		ssid: factory ? (dev.band == '2g' ? 'NovaXWRT-2.4G' : 'NovaXWRT-5G') : sec.ssid,
+		encryption: mlo ? 'sae' : (iot ? 'psk2' : 'sae-mixed'), ieee80211w: mlo ? '2' : '1'
+	};
+	if (!iot) expected.sae_pwe = '2';
+	if (factory) expected.disabled = '1';
+	else {
+		if (!valid_text(sec.key, 8, 63) || !valid_text(sec.ssid, 1, 32)) return 'conflict';
+		expected.novax_owner = 'onboarding_v1';
+		expected.key = sec.key;
+		for (let k in [ 'wmm', 'mumimo_dl', 'mumimo_ul', 'ofdma_dl', 'ofdma_ul' ]) expected[k] = '1';
+		if (mlo) { expected.mlo = '1'; expected.ifname = 'ap-mld0'; }
+	}
+	for (let k, v in expected)
+		if (sprintf('%J', sec[k]) !== sprintf('%J', v)) return 'conflict';
+	for (let k in sec)
+		if (substr(k, 0, 1) != '.' && expected[k] == null) return 'conflict';
+	return mlo ? 'mlo_ap' : (iot ? 'iot_ap' : 'ap_' + dev.band);
+}
+
 function find_ap_ifaces(cur, radios) {
-	let radio_band = {};
-	for (let r in radios)
-		radio_band[r.name] = r.band;
-
-	let mlo_ap = null;
-	let iot_ap = null;
-	let ap_2g = null;
-	let ap_5g = null;
-
+	let aps = {};
+	let mt = filter(radios, r => r.type == 'mtwifi' && r.band in [ '2g', '5g' ]);
 	cur.foreach('wireless', 'wifi-iface', function(sec) {
-		if ((sec.mode || 'ap') != 'ap')
-			return;
-		let is_mlo = (sec.mlo == '1' || sec.mlo === true);
-		let dev = (type(sec.device) == 'array') ? sec.device[0] : sec.device;
-		let band = radio_band[dev] || '';
-		let item = {
-			section: sec['.name'],
-			device: dev || '',
-			devices: (type(sec.device) == 'array') ? sec.device : (dev ? [ dev ] : []),
-			band: band,
-			mlo: is_mlo,
-			ssid: sec.ssid || '',
-			encryption: sec.encryption || 'none',
-			key: sec.key || '',
-			has_key: (type(sec.key) == 'string' && length(sec.key) > 0)
-		};
-		if (is_mlo && !mlo_ap) {
-			mlo_ap = item;
-		} else if (sec['.name'] == 'novax_iot') {
-			iot_ap = item;
-		} else if (band == '2g' && !ap_2g) {
-			ap_2g = item;
-		} else if (band == '5g' && !ap_5g) {
-			ap_5g = item;
+		let slot = ap_slot(sec, mt);
+		if (slot == 'conflict' || (slot && aps[slot])) aps.conflict = true;
+		else if (slot) aps[slot] = { section: sec['.name'], ssid: sec.ssid, has_key: !!sec.key };
+		else if (sec.disabled != '1' && sec.mode != 'sta') {
+			// Do not wake an unrelated AP when enabling a radio for the first time.
+			for (let r in mt)
+				if (r.disabled && member(sec, r.name)) aps.conflict = true;
 		}
 	});
+	for (let id in [ 'default_mlo', 'novax_iot', ...map(mt, r => 'default_' + r.name) ]) {
+		let kind = cur.get('wireless', id);
+		if (kind && kind != 'wifi-iface') aps.conflict = true;
+	}
+	return aps;
+}
 
-	return { mlo_ap, iot_ap, ap_2g, ap_5g };
+// Evaluate what will actually remain on each radio. In particular an
+// outgoing wizard STA must not constrain the replacement profile.
+function topology(cur, radios, a, aps) {
+	let shared = {}, mlo = a.wifi_profile == 'mlo', conflict = false;
+	let editing = a.wifi_profile != 'keep';
+	let leaving = cur.get('onboarding', 'config', 'wisp') == '1';
+	cur.foreach('wireless', 'wifi-iface', s => {
+		if (s.disabled == '1') return;
+		if (s.mode == 'sta') {
+			if (!a.tune && leaving && s['.name'] == 'onboarding_wisp') return;
+			for (let r in radios) if (member(s, r.name)) shared[r.name] = true;
+		} else if (s.mlo == '1' || type(s.device) == 'array' && length(s.device) > 1) {
+			if (editing && s['.name'] == aps.mlo_ap?.section) return;
+			if (length(filter(radios, r => member(s, r.name)))) mlo = true;
+		}
+	});
+	if (a.wan_mode == 'wisp') {
+		if (shared[a.wisp_radio]) conflict = true;
+		shared[a.wisp_radio] = true;
+	}
+	if (length(shared) && mlo) conflict = true;
+	return { shared, conflict };
+}
+
+function relay_conflict(r, choice) {
+	// WISP follows the upstream primary channel. Only Auto explicitly
+	// authorizes releasing a manually pinned channel.
+	return (r.channel != 'auto' && choice != 'auto') ||
+		(choice == 'keep' && !match(r.htmode, /^EHT(20|40|80)$/));
 }
 
 function find_wan_zone(cur) {
@@ -98,8 +148,6 @@ function ensure_wan_zone_integrity(cur, with_wwan) {
 	cur.set('firewall', zone, 'masq', '1');
 	cur.set('firewall', zone, 'masq6', '1');
 	cur.set('firewall', zone, 'mtu_fix', '1');
-	cur.set('firewall', zone, 'fullcone', '1');
-	cur.set('firewall', zone, 'fullcone6', '0');
 
 	let nets = cur.get('firewall', zone, 'network');
 	let net_list = [];
@@ -175,81 +223,10 @@ function get_wan_link_info(cur, ub) {
 	};
 }
 
-function get_passwall_info(cur) {
-	let installed = access('/etc/config/passwall') ? true : false;
-	if (!installed) {
-		return {
-			installed: false,
-			enabled: false,
-			sub_remark: '主订阅',
-			sub_url: '',
-			node_count: 0
-		};
-	}
-
-	cur.load('passwall');
-	let enabled = (cur.get('passwall', '@global[0]', 'enabled') == '1');
-	let sub_remark = '主订阅';
-	let sub_url = '';
-	let first_sub = null;
-
-	cur.foreach('passwall', 'subscribe_list', function(sec) {
-		if (sec['.name'] == 'sub_novax' || !first_sub) {
-			first_sub = sec;
-		}
-	});
-	if (first_sub) {
-		sub_remark = first_sub.remark || '主订阅';
-		sub_url = first_sub.url || '';
-	}
-
-	let node_count = 0;
-	cur.foreach('passwall', 'nodes', function(sec) {
-		let proto = sec.protocol || '';
-		if (proto != '_urltest' && proto != '_shunt' && proto != '_balancing' && proto != '_iface' &&
-			type(sec.address) == 'string' && length(sec.address) > 0) {
-			node_count++;
-		}
-	});
-
-	return {
-		installed: true,
-		enabled: enabled,
-		sub_remark: sub_remark,
-		sub_url: sub_url,
-		node_count: node_count
-	};
-}
-
-function save_passwall_sub(cur, remark, url) {
-	let r = trim(remark || '主订阅');
-	if (!length(r) || lc(r) == 'default')
-		r = '主订阅';
-
-	cur.load('passwall');
-	cur.set('passwall', 'sub_novax', 'subscribe_list');
-	cur.set('passwall', 'sub_novax', 'remark', r);
-	cur.set('passwall', 'sub_novax', 'url', trim(url));
-	cur.set('passwall', 'sub_novax', 'allowInsecure', '1');
-	cur.set('passwall', 'sub_novax', 'auto_update', '1');
-	cur.set('passwall', 'sub_novax', 'week_update', '7');
-	cur.set('passwall', 'sub_novax', 'time_update', '4');
-	cur.set('passwall', 'sub_novax', 'user_agent', 'v2rayN/7.0');
-	cur.set('passwall', 'sub_novax', 'filter_keyword_mode', 'global');
-	cur.set('passwall', 'sub_novax', 'ss_type', 'sing-box');
-	cur.set('passwall', 'sub_novax', 'trojan_type', 'sing-box');
-	cur.set('passwall', 'sub_novax', 'vmess_type', 'sing-box');
-	cur.set('passwall', 'sub_novax', 'vless_type', 'sing-box');
-	cur.set('passwall', 'sub_novax', 'hysteria2_type', 'sing-box');
-	cur.set('passwall', 'sub_novax', 'other_type', 'sing-box');
-	cur.delete('passwall', 'sub_novax', 'md5');
-	cur.commit('passwall');
-}
-
 function set_root_password(pwd) {
 	if (type(pwd) != 'string' || !length(pwd))
 		return { ok: true, changed: false };
-	if (match(pwd, /[\r\n\0]/))
+	if (match(pwd, /[[:cntrl:]]/))
 		return { ok: false, error: 'Password contains invalid control characters' };
 
 	let p = popen('/bin/busybox passwd root >/dev/null 2>&1', 'w');
@@ -282,18 +259,328 @@ function normalize_scan_enc(enc) {
 	return 'psk2';
 }
 
-function schedule_reload(reload_wifi, run_sub) {
-	let steps = [
-		'sleep 2',
-		'/etc/init.d/network reload',
-		'/etc/init.d/dnsmasq reload',
-		'/etc/init.d/firewall reload'
-	];
-	if (reload_wifi)
-		push(steps, '[ -x /sbin/wifi ] && wifi reload');
-	if (run_sub)
-		push(steps, 'sleep 3; [ -f /usr/share/passwall/subscribe.lua ] && /usr/bin/lua /usr/share/passwall/subscribe.lua start sub_novax manual');
-	system(`(${join('; ', steps)}) </dev/null >/dev/null 2>&1 &`);
+
+function regions() {
+	let data = readfile('/usr/share/schema/mtwifi/dat-defs.json');
+	if (!data) return [];
+	return sort(filter(keys(json(data).COUNTRY_REGIONS), c => c != 'DB' && !!match(c, /^[A-Z]{2}$/)));
+}
+
+function valid_net(addr, mask, peer) {
+	if (!is_ipv4(addr) || !is_ipv4(mask) || !is_ipv4(peer) || addr == peer)
+		return false;
+	let a = split(addr, '.'), b = split(peer, '.'), m = split(mask, '.');
+	let host = false, usable = false, broadcast = true, other = false, other_bcast = true;
+	for (let i = 0; i < 4; i++) {
+		let x = int(a[i]), y = int(b[i]), bits = int(m[i]);
+		if (!i && (!bits || !x || x == 127 || x >= 224 || !y || y == 127 || y >= 224))
+			return false;
+		for (let bit = 128; bit; bit >>= 1) {
+			if (bits & bit) {
+				if (host || ((x ^ y) & bit)) return false;
+			} else {
+				host = true;
+				if (x & bit) usable = true;
+				else broadcast = false;
+				if (y & bit) other = true;
+				else other_bcast = false;
+			}
+		}
+	}
+	return usable && !broadcast && other && !other_bcast;
+}
+
+function fail(code) { return { ok: false, error: code }; }
+
+function set_options(cur, config, section, options) {
+	for (let key, value in options) {
+		if (value == null) cur.delete(config, section, key);
+		else if (!cur.set(config, section, key, value)) die('UCI write');
+	}
+}
+
+// Read existing measurements only. No off-channel scan or periodic retune.
+function radio_sample(ub, radio) {
+	if (!ub || !radio || radio.disabled) return {};
+	try {
+		let wireless = ub.call('network.wireless', 'status', {}) || {};
+		for (let iface in wireless[radio.name]?.interfaces) {
+			if (!iface.ifname || iface.config?.mode != 'ap') continue;
+			let arg = { device: iface.ifname };
+			let info = ub.call('iwinfo', 'info', arg);
+			if (!(info?.frequency >= 5000 && info.frequency < 5925)) continue;
+			return {
+				mode: info.htmode, channel: info.channel, country: info.country,
+				modes: info.htmodes || [], mhz: info.frequency,
+				channels: ub.call('iwinfo', 'freqlist', arg)?.results || [],
+				survey: ub.call('iwinfo', 'survey', arg)?.results || []
+			};
+		}
+	} catch (e) {}
+	return {};
+}
+
+// Region numbers reference mt_wifi7 415824 common/rt_channel.c. These
+// regions have a complete 36..64 group. The SDK still owns ACS, DFS/CAC,
+// radar avoidance, the final channel and the actual negotiated bandwidth.
+function width_plan(choice, group, sample, relay, initial) {
+	function result(width, reason) { return { width, reason, choice }; }
+	if (choice == 'keep') return result(null, 'keep');
+	if (choice == '80') return result('EHT80', 'manual');
+	if (relay) return result('EHT80', 'relay');
+	if (!(group in [ 0, 1, 2, 7, 9, 11, 12, 13, 14 ])) return result('EHT80', 'region');
+	if (sample.channel) {
+		if (!('EHT160' in sample.modes)) return result('EHT80', 'capability');
+		let usable = {};
+		for (let ch in sample.channels) {
+			if (ch.mhz < 5000 || ch.mhz >= 5925 || ch.restricted) continue;
+			if (match(lc(join(' ', ch.flags || [])), /disabled|no.?ir|no.?160|unavailable/)) continue;
+			usable[ch.channel] = true;
+		}
+		for (let ch = 36; ch <= 64; ch += 4)
+			if (!usable[ch]) return result('EHT80', 'channels');
+		if (choice == 'auto') {
+			for (let m in sample.survey) {
+				if (m.mhz != sample.mhz || !(m.active_time >= 1000)) continue;
+				let noise = m.noise > 2147483647 ? m.noise - 4294967296 : m.noise;
+				// Exclude local transmit time. A negotiated 80 MHz client is
+				// not evidence that the AP cannot also serve wider clients.
+				if ((noise < 0 && noise >= -75) || (m.busy_time <= m.active_time &&
+				    (m.busy_time - (m.tx_time || 0)) * 100 >= 70 * m.active_time))
+					return result('EHT80', 'busy');
+			}
+		}
+	} else if (!initial) return result('EHT80', 'unknown');
+	return result('EHT160', choice == '160' ? 'manual' : (initial ? 'startup' : 'acs'));
+}
+
+function select_width(a, r, current, initial, relay) {
+	let data = readfile('/usr/share/schema/mtwifi/dat-defs.json');
+	let region = data ? json(data).COUNTRY_REGIONS[a.country] : null;
+	let same = !current.country || current.country == a.country;
+	let plan = width_plan(a.wifi_width, region?.[1], same ? current : {},
+		relay, initial);
+	plan.channel = 'auto';
+	if (plan.choice in [ '80', '160' ] && r.country == a.country && r.channel != 'auto') {
+		plan.channel = r.channel;
+		let primary = int(r.channel);
+		if (plan.width == 'EHT160' && (!(primary >= 36 && primary <= 64) || primary % 4)) {
+			plan.width = 'EHT80';
+			plan.reason = 'primary';
+		}
+	}
+	return plan;
+}
+
+function set_width(cur, r, choice, country) {
+	if (!choice.width) return;
+	set_options(cur, 'wireless', r.name, { channel: choice.channel, htmode: choice.width, noscan: '0' });
+	set_options(cur, 'onboarding', 'config', {
+		width_mode: choice.choice, width_reason: choice.reason, width_country: country,
+		width_channel: choice.channel, width_5g: choice.width
+	});
+}
+
+function width_status(cur, radios, actual) {
+	let r = filter(radios, v => v.type == 'mtwifi' && v.band == '5g')[0];
+	if (!r) return null;
+	actual ||= {};
+	let managed = r.channel == cur.get('onboarding', 'config', 'width_channel') &&
+		r.htmode == cur.get('onboarding', 'config', 'width_5g') &&
+		r.country == cur.get('onboarding', 'config', 'width_country');
+	return {
+		requested: r.htmode, channel: r.channel, actual: actual.mode || '', actual_channel: actual.channel,
+		mode: managed ? cur.get('onboarding', 'config', 'width_mode') : 'keep',
+		reason: managed ? cur.get('onboarding', 'config', 'width_reason') : 'keep',
+		disabled: r.disabled
+	};
+}
+
+function setup_ap(cur, a, radios, aps, plan) {
+	let devices = [], two;
+	for (let r in radios) {
+		if (r.type != 'mtwifi' || !(r.band in [ '2g', '5g' ])) continue;
+		push(devices, r.name);
+		if (r.band == '2g') two = r.name;
+		set_options(cur, 'wireless', r.name, { disabled: '0', country: a.country });
+		if (a.wifi_width != 'keep') {
+			if (r.band == '2g')
+				set_options(cur, 'wireless', r.name, { channel: 'auto', htmode: 'EHT20', noscan: '0' });
+			else set_width(cur, r, plan, a.country);
+		}
+	}
+	let mlo = a.wifi_profile == 'mlo';
+	let obsolete = mlo ? [ aps.ap_2g, aps.ap_5g ] : [ aps.mlo_ap ];
+	if (!a.wifi_iot_enabled) push(obsolete, aps.iot_ap);
+	for (let ap in obsolete)
+		if (ap && !cur.delete('wireless', ap.section)) die('UCI delete');
+	function add_ap(section, device, ssid, security, multilink) {
+		if (!cur.get('wireless', section) && !cur.set('wireless', section, 'wifi-iface')) die('UCI add');
+		set_options(cur, 'wireless', section, {
+			novax_owner: 'onboarding_v1', disabled: null,
+			device, ssid, mode: 'ap', network: 'lan', encryption: security, key: a.wifi_password,
+			mlo: multilink ? '1' : null, ifname: multilink ? 'ap-mld0' : null,
+			ieee80211w: multilink ? '2' : '1', sae_pwe: security == 'psk2' ? null : '2',
+			wmm: '1', mumimo_dl: '1', mumimo_ul: '1', ofdma_dl: '1', ofdma_ul: '1'
+		});
+	}
+	if (mlo) add_ap('default_mlo', devices, a.wifi_ssid, 'sae', true);
+	else {
+		for (let dev in devices)
+			add_ap('default_' + dev, dev, dev == two ? a.wifi_ssid_2g : a.wifi_ssid, 'sae-mixed', false);
+	}
+	if (a.wifi_iot_enabled) add_ap('novax_iot', two, a.wifi_iot_ssid, 'psk2', false);
+}
+
+function network_setup(cur, a) {
+	let mode = a.wan_mode, wisp = mode == 'wisp', bypass = mode == 'bypass';
+	let wan = cur.get('network', 'wan', 'device') || cur.get('onboarding', 'config', 'wan_device');
+	if (wan) cur.set('onboarding', 'config', 'wan_device', wan);
+	if (!wisp && cur.get('onboarding', 'config', 'wisp') == '1') {
+		cur.delete('wireless', 'onboarding_wisp');
+		cur.delete('network', 'wwan');
+		cur.delete('network', 'wwan6');
+	}
+	cur.set('onboarding', 'config', 'wisp', wisp ? '1' : '0');
+	if (bypass) {
+		if (cur.get('onboarding', 'config', 'mode') != 'bypass')
+			cur.set('onboarding', 'config', 'lan_ip', cur.get('network', 'lan', 'ipaddr'));
+		set_options(cur, 'network', 'lan', { ipaddr: a.bypass_ip, gateway: a.bypass_gateway, dns: [ a.bypass_gateway ] });
+		set_options(cur, 'dhcp', 'lan', { ignore: '1', ra: 'disabled', dhcpv6: 'disabled' });
+	} else {
+		if (cur.get('onboarding', 'config', 'mode') == 'bypass')
+			set_options(cur, 'network', 'lan', { ipaddr: cur.get('onboarding', 'config', 'lan_ip'), gateway: null, dns: null });
+		set_options(cur, 'dhcp', 'lan', { ignore: null, ra: 'server', dhcpv6: 'server', ra_slaac: '1' });
+	}
+	for (let name in [ 'wan', 'wan6' ]) {
+		if (!cur.get('network', name)) cur.set('network', name, 'interface');
+		set_options(cur, 'network', name, { disabled: bypass || wisp ? '1' : null });
+	}
+	if (wisp) {
+		cur.set('network', 'wwan', 'interface');
+		cur.set('network', 'wwan6', 'interface');
+		set_options(cur, 'network', 'wwan', { proto: 'dhcp', metric: '10' });
+		set_options(cur, 'network', 'wwan6', { proto: 'dhcpv6', device: '@wwan', reqaddress: 'try', reqprefix: 'auto', sourcefilter: '0' });
+		cur.set('wireless', 'onboarding_wisp', 'wifi-iface');
+		set_options(cur, 'wireless', 'onboarding_wisp', {
+			mode: 'sta', device: a.wisp_radio, network: 'wwan', ssid: a.wisp_ssid, key: a.wisp_key,
+			disabled: null, encryption: a.wisp_encryption, ieee80211w: a.wisp_encryption == 'sae' ? '2' : '1'
+		});
+	} else if (!bypass) {
+		let ppp = mode == 'pppoe', fixed = mode == 'static';
+		// PPP negotiates IPv6CP only. Exactly one explicit DHCPv6 client owns @wan.
+		set_options(cur, 'network', 'wan', {
+			proto: mode, device: wan, ipv6: ppp ? '1' : null,
+			username: ppp ? a.pppoe_user : null, password: ppp ? a.pppoe_pass : null,
+			ipaddr: fixed ? a.static_ip : null, netmask: fixed ? a.static_netmask : null,
+			gateway: fixed ? a.static_gateway : null
+		});
+		if (!fixed || !a.keep_static_dns)
+			set_options(cur, 'network', 'wan', { dns: fixed ? [ a.static_dns || a.static_gateway ] : null });
+		set_options(cur, 'network', 'wan6', { proto: 'dhcpv6', device: '@wan', sourcefilter: '0' });
+	}
+	cur.set('onboarding', 'config', 'mode', mode);
+	ensure_wan_zone_integrity(cur, wisp);
+}
+
+const job = '/var/run/novax-job';
+const state = '/var/run/novax-state';
+
+function progress() {
+	let fields = split(read_trim(state), ' ');
+	return { phase: access(job) ? 'running' : (fields[0] || 'idle'), count: int(fields[1] || 0) };
+}
+
+function launch(action, data) {
+	if (!mkdir(job, 0700)) return fail('busy');
+	if (data) {
+		let path = job + '/request', body = sprintf('%J', data);
+		let f = open(path, 'wx', 0600);
+		let ok = f && f.write(body) === length(body) && f.flush();
+		if (f) f.close();
+		if (!ok || readfile(path) !== body) {
+			unlink(path);
+			rmdir(job);
+			return fail('storage');
+		}
+	}
+	unlink(state);
+	// action is a constant selected by the handler. Credentials only enter a private tmpfs file.
+	if (system('/usr/sbin/novax-setup ' + action + ' </dev/null >/dev/null 2>&1 &') != 0) {
+		unlink(job + '/request');
+		rmdir(job);
+		return fail('storage');
+	}
+	return { ok: true };
+}
+
+let scanning;
+function scan_networks(radios) {
+	let ub = connect(null, 3);
+	if (!ub) return fail('scan_failed');
+	let error, seen = {};
+	let merged = [];
+
+	for (let r in radios) {
+		if (r.disabled) continue;
+		let scan_dev = r.name;
+		if (r.type == 'mtwifi') {
+			let res = ub.call('luci.mtwifi', 'getScanName', { device: r.name });
+			scan_dev = res?.device || '';
+		}
+		if (!length(scan_dev)) {
+			error = ub.error(true) == STATUS_TIMEOUT ? 'scan_timeout' : 'scan_failed';
+			continue;
+		}
+
+		let scan = ub.call('iwinfo', 'scan', { device: scan_dev });
+		let list = scan?.results;
+		if (type(list) != 'array') {
+			error = ub.error(true) == STATUS_TIMEOUT ? 'scan_timeout' : 'scan_failed';
+			continue;
+		}
+
+		for (let ap in list) {
+			let ssid = trim(ap.ssid || '');
+			if (!length(ssid))
+				continue;
+			let band = r.band || ((ap.channel && ap.channel > 14) ? '5g' : '2g');
+			let key = `${band}:${ssid}`;
+			let sig = int(ap.signal || -100);
+			let q = int(ap.quality || 0);
+			let qmax = int(ap.quality_max || 100);
+			let enc = normalize_scan_enc(ap.encryption);
+
+			if (enc in [ 'psk2', 'sae-mixed', 'sae' ] && (!seen[key] || sig > seen[key].signal)) {
+				seen[key] = {
+					ssid: ssid,
+
+					band: band,
+					radio: r.name,
+					channel: int(ap.channel || 0),
+					signal: sig,
+					quality: q,
+					quality_max: qmax,
+					encryption: enc,
+					secured: (enc != 'none')
+				};
+			}
+		}
+	}
+
+	ub.disconnect();
+
+	for (let k, v in seen)
+		push(merged, v);
+
+	sort(merged, function(a, b) {
+		if (b.signal != a.signal)
+			return b.signal - a.signal;
+		return (a.ssid < b.ssid) ? -1 : ((a.ssid > b.ssid) ? 1 : 0);
+	});
+
+	if (!length(merged) && error) return fail(error);
+	return { ok: true, results: slice(merged, 0, 40), partial: error };
 }
 
 const methods = {
@@ -320,7 +607,7 @@ const methods = {
 	},
 
 	get_state: {
-		call: function() {
+		call: function(req, radio_reading) {
 			let cur = cursor();
 			cur.load('onboarding');
 			cur.load('network');
@@ -331,7 +618,7 @@ const methods = {
 			let model = read_trim('/tmp/sysinfo/model') || 'NovaXWRT';
 			let board_name = read_trim('/tmp/sysinfo/board_name') || '';
 			let radios = list_radios(cur);
-			let has_wifi = (length(radios) > 0);
+			let has_wifi = length(filter(radios, r => r.type == 'mtwifi' && r.band in [ '2g', '5g' ])) > 0;
 			let is_mt3600be = (index(lc(board_name), 'mt3600be') >= 0 || index(lc(model), 'mt3600be') >= 0);
 
 			let wan_proto = cur.get('network', 'wan', 'proto') || 'dhcp';
@@ -340,14 +627,10 @@ const methods = {
 			let lan_gw = cur.get('network', 'lan', 'gateway') || '';
 			let dhcp_ignore = (cur.get('dhcp', 'lan', 'ignore') == '1');
 
-			let wisp_sec = null;
-			cur.foreach('wireless', 'wifi-iface', function(sec) {
-				if (sec.mode == 'sta' && sec.disabled != '1' && !wisp_sec)
-					wisp_sec = sec;
-			});
+			let wisp_sec = cur.get_all('wireless', 'onboarding_wisp');
 
 			let active_mode = wan_proto;
-			if (has_wifi && wisp_sec && cur.get('network', 'wwan', 'proto') == 'dhcp') {
+			if (has_wifi && wisp_sec?.mode == 'sta' && cur.get('network', 'wwan', 'proto') == 'dhcp') {
 				active_mode = 'wisp';
 			} else if (!has_wifi && length(lan_gw) && dhcp_ignore) {
 				active_mode = 'bypass';
@@ -363,10 +646,11 @@ const methods = {
 				(aps.ap_5g && aps.ap_5g.has_key) ||
 				(aps.ap_2g && aps.ap_2g.has_key)
 			);
-			let is_default_key = !!(aps.mlo_ap && aps.mlo_ap.key == '12345678');
+			let country_list = is_mt3600be ? regions() : [];
 
+			let width = width_status(cur, radios, radio_reading);
 			let link = get_wan_link_info(cur, ub);
-			let passwall = get_passwall_info(cur);
+			let passwall = { installed: access('/etc/config/passwall'), enabled: cur.get('passwall', '@global[0]', 'enabled') == '1' };
 			if (ub) ub.disconnect();
 
 			return {
@@ -380,10 +664,11 @@ const methods = {
 				wan: {
 					mode: active_mode,
 					proto: wan_proto,
-					pppoe_user: cur.get('network', 'wan', 'username') || '',
+
 					static_ip: cur.get('network', 'wan', 'ipaddr') || '',
 					static_netmask: cur.get('network', 'wan', 'netmask') || '255.255.255.0',
 					static_gateway: cur.get('network', 'wan', 'gateway') || '',
+					static_dns: cur.get('network', 'wan', 'dns') || [],
 					lan_ip: lan_ip,
 					lan_netmask: lan_netmask,
 					lan_gateway: lan_gw,
@@ -395,453 +680,270 @@ const methods = {
 					mlo_enabled: mlo_enabled,
 					ssid: mlo_ssid,
 					has_key: has_wifi_key,
-					is_default_key: is_default_key,
+					countries: country_list, width,
+					ssid_2g: aps.ap_2g?.ssid || 'NovaXWRT-2.4G',
 					iot_enabled: !!aps.iot_ap,
 					iot_ssid: aps.iot_ap ? aps.iot_ap.ssid : 'NovaXWRT-IoT',
 					wisp_radio: wisp_sec ? (wisp_sec.device || '') : '',
-					wisp_ssid: wisp_sec ? (wisp_sec.ssid || '') : ''
+					wisp_ssid: wisp_sec ? (wisp_sec.ssid || '') : '',
+					wisp_encryption: wisp_sec?.encryption || '',
+					wisp_saved: !!(wisp_sec?.key && cur.get('onboarding', 'config', 'wisp') == '1')
 				},
 				passwall: passwall
 			};
 		}
 	},
 
-	scan_wifi: {
-		call: function() {
+	tune_wifi: {
+		args: { width: '' },
+		call: function(req, radio_reading) {
+			if (access(job) || access('/var/run/novax-devices-job')) return fail('busy');
 			let cur = cursor();
-			cur.load('wireless');
-			let radios = list_radios(cur);
-			if (!length(radios))
-				return { ok: true, results: [] };
+			if (cur.get('onboarding', 'config', 'completed') != '1' ||
+			    !(req.args.width in [ 'auto', '80', '160' ])) return fail('wifi');
+			if (length(cur.changes('wireless')) || length(cur.changes('onboarding'))) return fail('busy');
+			let r = filter(list_radios(cur), v => v.type == 'mtwifi' && v.band == '5g')[0];
+			if (!r || r.disabled || !(r.country in regions()) || !match(r.htmode, /^EHT(20|40|80|160)$/))
+				return fail('wifi');
+			let topo = topology(cur, list_radios(cur), { wifi_profile: 'keep', tune: true }, {});
+			let relay = topo.shared[r.name];
+			if (topo.conflict || relay && relay_conflict(r, req.args.width)) return fail('relay');
+			let plan = select_width({ wifi_width: req.args.width, country: r.country },
+				r, radio_reading || {}, false, relay);
+			let changed = r.htmode != plan.width || r.channel != plan.channel;
+			try {
+				set_width(cur, r, plan, r.country);
+				if (!cur.commit('wireless') || !cur.commit('onboarding')) return fail('storage');
+			} catch (e) { return fail('storage'); }
+			if (changed && !launch('radio').ok) return fail('storage');
+			return { ok: true, changed, ...plan };
+		}
+	},
 
-			let ub = connect();
-			if (!ub)
-				return { ok: false, error: 'ubus unavailable', results: [] };
-
-			let seen = {};
-			let merged = [];
-
-			for (let r in radios) {
-				if (r.disabled)
-					continue;
-				let scan_dev = r.name;
-				if (r.type == 'mtwifi') {
-					let res = ub.call('luci.mtwifi', 'getScanName', { device: r.name });
-					scan_dev = res?.device || '';
-				}
-				if (!length(scan_dev))
-					continue;
-
-				let scan = ub.call('iwinfo', 'scan', { device: scan_dev });
-				let list = scan?.results;
-				if (type(list) != 'array')
-					continue;
-
-				for (let ap in list) {
-					let ssid = trim(ap.ssid || '');
-					if (!length(ssid))
-						continue;
-					let band = r.band || ((ap.channel && ap.channel > 14) ? '5g' : '2g');
-					let key = `${band}:${ssid}`;
-					let sig = int(ap.signal || -100);
-					let q = int(ap.quality || 0);
-					let qmax = int(ap.quality_max || 100);
-					let enc = normalize_scan_enc(ap.encryption);
-
-					if (!seen[key] || sig > seen[key].signal) {
-						seen[key] = {
-							ssid: ssid,
-							bssid: ap.bssid || '',
-							band: band,
-							radio: r.name,
-							channel: int(ap.channel || 0),
-							signal: sig,
-							quality: q,
-							quality_max: qmax,
-							encryption: enc,
-							secured: (enc != 'none')
-						};
-					}
-				}
+	scan_wifi: {
+		call: function(req) {
+			let radios = filter(list_radios(cursor()), r => r.type == 'mtwifi' && !r.disabled);
+			if (!length(radios)) return fail('radio_off');
+			if (scanning) return fail('busy');
+			// iwinfo and luci.mtwifi are served by this rpcd. Never wait here.
+			if (!req?.defer) return fail('scan_failed');
+			let deadline, replied = false;
+			function finish(res) {
+				if (replied) return;
+				replied = true;
+				if (deadline) deadline.cancel();
+				scanning = null;
+				req.reply(res || fail('scan_failed'));
 			}
-
-			ub.disconnect();
-
-			for (let k, v in seen)
-				push(merged, v);
-
-			sort(merged, function(a, b) {
-				if (b.signal != a.signal)
-					return b.signal - a.signal;
-				return (a.ssid < b.ssid) ? -1 : ((a.ssid > b.ssid) ? 1 : 0);
+			scanning = task(() => {
+				try { return scan_networks(radios); }
+				catch (e) { return fail('scan_failed'); }
+			}, finish);
+			if (!scanning) return fail('scan_failed');
+			deadline = timer(7000, () => {
+				if (!replied) {
+					scanning.kill();
+					finish(fail('scan_timeout'));
+				}
 			});
+			if (!deadline) {
+				scanning.kill();
+				scanning = null;
+				return fail('scan_failed');
+			}
+			return req.defer();
+		}
+	},
 
-			return { ok: true, results: slice(merged, 0, 40) };
+	overview: {
+		call: function() {
+			let ub = connect(), info = ub?.call('system', 'info', {}) || {};
+			let board = ub?.call('system', 'board', {}) || {};
+			let cur = cursor();
+			let mode = cur.get('onboarding', 'config', 'mode');
+			let name = mode == 'wisp' ? 'wwan' : (mode == 'bypass' ? 'lan' : 'wan');
+			let wan = ub?.call('network.interface.' + name, 'status', {}) || {};
+			let v6 = ub?.call('network.interface.' + name + '6', 'status', {}) || {};
+			if (ub) ub.disconnect();
+			let ticks = split(split(read_trim('/proc/stat'), '\n')[0], /\s+/);
+			let busy = 0;
+			for (let i in [ 1, 2, 3, 6, 7, 8 ]) busy += int(ticks[i] || 0);
+			let total = busy + int(ticks[4] || 0) + int(ticks[5] || 0);
+			let ppe = [];
+			for (let line in split(read_trim('/sys/kernel/debug/hnat/hnat_stats'), '\n')) {
+				let m = match(line, /^PPE[0-9]+:.*BIND state num=(\d+)/);
+				if (m) push(ppe, int(m[1]));
+			}
+			let leases = read_trim('/tmp/dhcp.leases');
+			let policy = read_trim('/var/run/v6dns-policy.state');
+			return {
+				model: board.model, release: board.release?.version, kernel: board.kernel,
+				uptime: info.uptime, memory: info.memory, load: info.load,
+				busy, total, ppe, frequency: int(read_trim('/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq') || 0),
+				leases: leases ? length(split(leases, '\n')) : 0,
+				connections: int(read_trim('/proc/sys/net/netfilter/nf_conntrack_count') || 0),
+				wan: !!wan.up && length(wan['ipv4-address']) > 0, protocol: wan.proto || '',
+				ipv6: !!v6.up && (length(v6['ipv6-address']) > 0 || length(v6['ipv6-prefix']) > 0),
+				wifi: access('/usr/share/schema/mtwifi/dat-defs.json'),
+				dns: index(policy, 'ok ') == 0, proxy: index(policy, 'passwall_socks=1') >= 0
+			};
+		}
+	},
+
+	progress: { call: progress },
+
+	check_network: {
+		call: function() {
+			if (cursor().get('onboarding', 'config', 'completed') != '1') return fail('setup');
+			return launch('check');
 		}
 	},
 
 	subscribe_passwall: {
-		args: {
-			remark: '主订阅',
-			url: ''
-		},
+		args: { remark: '', url: '' },
 		call: function(req) {
-			if (!access('/etc/config/passwall') || !access('/usr/share/passwall/subscribe.lua'))
-				return { ok: false, error: 'PassWall is not installed' };
-
-			let url = trim(req.args?.url || '');
-			let remark = trim(req.args?.remark || '主订阅');
-			if (!match(url, /^https?:\/\/[^\s"'<>]+$/))
-				return { ok: false, error: 'Please enter a valid HTTP/HTTPS subscription URL' };
-
 			let cur = cursor();
-			save_passwall_sub(cur, remark, url);
-
-			let p = popen('/usr/bin/lua /usr/share/passwall/subscribe.lua start sub_novax manual 2>&1', 'r');
-			if (!p)
-				return { ok: false, error: 'Failed to launch PassWall subscriber' };
-			p.read('all');
-			p.close();
-
-			let cur2 = cursor();
-			let pw = get_passwall_info(cur2);
-			if (pw.node_count > 0) {
-				return {
-					ok: true,
-					count: pw.node_count,
-					enabled: pw.enabled
-				};
-			}
-
-			return {
-				ok: false,
-				count: 0,
-				error: 'No valid proxy nodes were imported from this subscription URL. Please check WAN connectivity and URL.'
-			};
+			if (cur.get('onboarding', 'config', 'completed') != '1') return fail('setup');
+			if (progress().phase != 'ready' || time() - (stat(state)?.mtime || 0) > 180) return fail('offline');
+			if (access('/var/run/novax-devices-job') || length(cur.changes('passwall'))) return fail('busy');
+			if (cur.get('passwall', '@global[0]', 'enabled') == '1') return fail('active');
+			let url = trim(req.args.url || ''), remark = trim(req.args.remark || '') || '主订阅';
+			if (!valid_text(url, 10, 2048) || !match(url, /^https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?([\/?][^[:space:]"'<>\\$`]*)?$/) ||
+			    !valid_text(remark, 1, 48) || match(remark, /[\\'"$`]/) || lc(remark) == 'default')
+				return fail('url');
+			return launch('import', { url, remark });
 		}
 	},
 
 	apply: {
 		args: {
-			wan_mode: 'dhcp',
-			pppoe_user: '',
-			pppoe_pass: '',
-			static_ip: '',
-			static_netmask: '',
-			static_gateway: '',
-			wisp_radio: '',
-			wisp_ssid: '',
-			wisp_key: '',
-			wisp_encryption: '',
-			bypass_ip: '',
-			bypass_gateway: '',
-			wifi_ssid: '',
-			wifi_password: '',
-			wifi_iot_enabled: false,
-			wifi_iot_ssid: '',
-			passwall_remark: '',
-			passwall_url: '',
-			admin_password: ''
+			wan_mode: '', pppoe_user: '', pppoe_pass: '',
+			static_ip: '', static_netmask: '', static_gateway: '', static_dns: '', keep_static_dns: false,
+			wisp_radio: '', wisp_ssid: '', wisp_key: '', wisp_encryption: '',
+			bypass_ip: '', bypass_gateway: '', country: '', wifi_profile: '', wifi_width: '',
+			wifi_ssid: '', wifi_ssid_2g: '', wifi_password: '',
+			wifi_iot_enabled: false, wifi_iot_ssid: '', admin_password: ''
 		},
-		call: function(req) {
-			let a = req.args || {};
-			let mode = a.wan_mode || 'dhcp';
-			if (!(mode in [ 'dhcp', 'pppoe', 'static', 'wisp', 'bypass' ]))
-				return { ok: false, error: 'Unsupported WAN mode' };
-
+		call: function(req, radio_reading) {
+			if (access(job) || access('/var/run/novax-devices-job')) return fail('busy');
+			let a = req.args, mode = a.wan_mode;
 			let cur = cursor();
-			cur.load('onboarding');
-			cur.load('network');
-			cur.load('dhcp');
-			cur.load('firewall');
+			for (let conf in [ 'network', 'dhcp', 'firewall', 'onboarding' ])
+				if (!cur.load(conf)) return fail('storage');
 			cur.load('wireless');
-
-			let radios = list_radios(cur);
-			let has_wifi = (length(radios) > 0);
-
-			if (mode == 'pppoe') {
-				if (!length(trim(a.pppoe_user || '')) || !length(a.pppoe_pass || ''))
-					return { ok: false, error: 'PPPoE username and password are required' };
-			} else if (mode == 'static') {
-				if (!is_ipv4(a.static_ip) || !is_ipv4(a.static_netmask || '255.255.255.0') || !is_ipv4(a.static_gateway))
-					return { ok: false, error: 'Please enter valid IPv4 address, netmask, and gateway' };
-			} else if (mode == 'wisp') {
-				if (!has_wifi)
-					return { ok: false, error: 'Wireless hardware not detected' };
-				if (!length(trim(a.wisp_ssid || '')))
-					return { ok: false, error: 'Please select or enter an upstream Wi-Fi SSID' };
-				if (length(a.wisp_key || '') > 0 && length(a.wisp_key || '') < 8)
-					return { ok: false, error: 'Upstream Wi-Fi password must be at least 8 characters' };
-			} else if (mode == 'bypass') {
-				if (!is_ipv4(a.bypass_ip) || !is_ipv4(a.bypass_gateway))
-					return { ok: false, error: 'Please enter valid side-router IP and main router gateway' };
+			let radios = filter(list_radios(cur), r => r.type == 'mtwifi' && r.band in [ '2g', '5g' ]);
+			let aps = find_ap_ifaces(cur, radios);
+			if (!(mode in [ 'pppoe', 'dhcp', 'static', 'wisp', 'bypass' ])) return fail('wan');
+			if (mode == 'pppoe' && (!valid_text(trim(a.pppoe_user || ''), 1, 128) || !valid_text(a.pppoe_pass, 1, 128)))
+				return fail('pppoe');
+			if (mode == 'static') {
+				let original = cur.get('network', 'wan', 'dns');
+				let text = type(original) == 'array' ? join(' ', original) : (original || '');
+				a.keep_static_dns = cur.get('network', 'wan', 'proto') == 'static' &&
+					(a.keep_static_dns || (a.static_dns || '') === text);
 			}
-
-			let wifi_pwd = a.wifi_password || '';
-			if (has_wifi && length(wifi_pwd) > 0 && length(wifi_pwd) < 8)
-				return { ok: false, error: 'Wi-Fi password must be at least 8 characters' };
-
-			let pw_url = trim(a.passwall_url || '');
-			if (length(pw_url) > 0 && !match(pw_url, /^https?:\/\/[^\s"'<>]+$/))
-				return { ok: false, error: 'Please enter a valid HTTP/HTTPS PassWall subscription URL' };
-
-			// Update root password first so any error aborts cleanly
-			let admin_pwd = a.admin_password || '';
-			if (length(admin_pwd) > 0) {
-				let pw_res = set_root_password(admin_pwd);
-				if (!pw_res.ok)
-					return { ok: false, error: pw_res.error };
-			}
-
-			let orig_wan_dev = cur.get('onboarding', 'config', 'wan_device') ||
-				cur.get('network', 'wan', 'device') || '';
-			if (length(orig_wan_dev)) {
-				cur.set('onboarding', 'config', 'onboarding');
-				cur.set('onboarding', 'config', 'wan_device', orig_wan_dev);
-			}
-
-			if (mode != 'wisp') {
-				if (cur.get('wireless', 'onboarding_wisp'))
-					cur.delete('wireless', 'onboarding_wisp');
-				if (cur.get('network', 'wwan'))
-					cur.delete('network', 'wwan');
-				if (cur.get('network', 'wwan6'))
-					cur.delete('network', 'wwan6');
-			}
-
-			if (mode != 'bypass') {
-				cur.delete('network', 'lan', 'gateway');
-				cur.delete('network', 'lan', 'dns');
-				cur.delete('dhcp', 'lan', 'ignore');
-				cur.set('dhcp', 'lan', 'ra', 'server');
-				cur.set('dhcp', 'lan', 'dhcpv6', 'server');
-				cur.set('dhcp', 'lan', 'ra_slaac', '1');
-				cur.set('dhcp', 'lan', 'ra_default', '1');
-			}
-
-			let target_ip = cur.get('network', 'lan', 'ipaddr') || '10.0.0.1';
-			let reload_wifi = false;
-
-			if (mode == 'dhcp') {
-				cur.set('network', 'wan', 'proto', 'dhcp');
-				if (length(orig_wan_dev))
-					cur.set('network', 'wan', 'device', orig_wan_dev);
-				cur.delete('network', 'wan', 'username');
-				cur.delete('network', 'wan', 'password');
-				cur.delete('network', 'wan', 'ipaddr');
-				cur.delete('network', 'wan', 'netmask');
-				cur.delete('network', 'wan', 'gateway');
-				cur.delete('network', 'wan', 'dns');
-				cur.delete('network', 'wan', 'disabled');
-
-				cur.set('network', 'wan6', 'proto', 'dhcpv6');
-				cur.set('network', 'wan6', 'device', length(orig_wan_dev) ? orig_wan_dev : '@wan');
-				cur.set('network', 'wan6', 'reqaddress', 'try');
-				cur.set('network', 'wan6', 'reqprefix', 'auto');
-				cur.set('network', 'wan6', 'sourcefilter', '0');
-				ensure_wan_zone_integrity(cur, false);
-			} else if (mode == 'pppoe') {
-				cur.set('network', 'wan', 'proto', 'pppoe');
-				if (length(orig_wan_dev))
-					cur.set('network', 'wan', 'device', orig_wan_dev);
-				cur.set('network', 'wan', 'username', trim(a.pppoe_user));
-				cur.set('network', 'wan', 'password', a.pppoe_pass);
-				cur.set('network', 'wan', 'ipv6', 'auto');
-				cur.delete('network', 'wan', 'ipaddr');
-				cur.delete('network', 'wan', 'netmask');
-				cur.delete('network', 'wan', 'gateway');
-				cur.delete('network', 'wan', 'dns');
-				cur.delete('network', 'wan', 'disabled');
-
-				cur.set('network', 'wan6', 'proto', 'dhcpv6');
-				cur.set('network', 'wan6', 'device', '@wan');
-				cur.set('network', 'wan6', 'reqaddress', 'try');
-				cur.set('network', 'wan6', 'reqprefix', 'auto');
-				cur.set('network', 'wan6', 'sourcefilter', '0');
-				ensure_wan_zone_integrity(cur, false);
-			} else if (mode == 'static') {
-				cur.set('network', 'wan', 'proto', 'static');
-				if (length(orig_wan_dev))
-					cur.set('network', 'wan', 'device', orig_wan_dev);
-				cur.set('network', 'wan', 'ipaddr', trim(a.static_ip));
-				cur.set('network', 'wan', 'netmask', trim(a.static_netmask || '255.255.255.0'));
-				cur.set('network', 'wan', 'gateway', trim(a.static_gateway));
-				cur.set('network', 'wan', 'dns', [ '223.5.5.5', '119.29.29.29' ]);
-				cur.delete('network', 'wan', 'username');
-				cur.delete('network', 'wan', 'password');
-				cur.delete('network', 'wan', 'disabled');
-
-				cur.set('network', 'wan6', 'proto', 'dhcpv6');
-				cur.set('network', 'wan6', 'sourcefilter', '0');
-				ensure_wan_zone_integrity(cur, false);
-			} else if (mode == 'wisp') {
-				let chosen_radio = trim(a.wisp_radio || '');
-				let valid_radio = false;
-				for (let r in radios) {
-					if (r.name == chosen_radio)
-						valid_radio = true;
+			if (mode == 'static' && (!valid_net(a.static_ip, a.static_netmask, a.static_gateway) ||
+			    (!a.keep_static_dns && a.static_dns && !is_ipv4(a.static_dns)))) return fail('address');
+			if (mode == 'bypass' && (length(radios) || !valid_net(a.bypass_ip, cur.get('network', 'lan', 'netmask') || '255.255.255.0', a.bypass_gateway)))
+				return fail('address');
+			let managed = cur.get('onboarding', 'config', 'wisp') == '1';
+			let sta = cur.get('wireless', 'onboarding_wisp', 'mode');
+			if (managed && (sta != 'sta' || cur.get('wireless', 'onboarding_wisp', 'network') != 'wwan' ||
+			    cur.get('network', 'wwan', 'proto') != 'dhcp' || cur.get('network', 'wwan6', 'device') != '@wwan') ||
+			    !managed && (cur.get('wireless', 'onboarding_wisp') || cur.get('network', 'wwan') || cur.get('network', 'wwan6')) ||
+			    cur.get('onboarding', 'config', 'mode') == 'bypass' && !cur.get('onboarding', 'config', 'lan_ip') ||
+			    cur.get('onboarding', 'config', 'mode') != 'bypass' && cur.get('network', 'lan', 'gateway') &&
+			    cur.get('dhcp', 'lan', 'ignore') == '1') return fail('existing');
+			if (mode == 'wisp' && managed && !a.wisp_key &&
+			    a.wisp_ssid == cur.get('wireless', 'onboarding_wisp', 'ssid') &&
+			    a.wisp_encryption == cur.get('wireless', 'onboarding_wisp', 'encryption'))
+				a.wisp_key = cur.get('wireless', 'onboarding_wisp', 'key');
+			if (mode == 'wisp' && (!length(filter(radios, r => r.name == a.wisp_radio)) ||
+			    !valid_text(a.wisp_ssid, 1, 32) || !valid_text(a.wisp_key, 8, 63) ||
+			    !(a.wisp_encryption in [ 'psk2', 'sae', 'sae-mixed' ])))
+				return fail('wisp');
+			let topo = topology(cur, radios, a, aps);
+			if (topo.conflict) return fail('relay');
+			let change_wifi = length(radios) && a.wifi_profile != 'keep', plan;
+			let five = filter(radios, r => r.band == '5g')[0];
+			let tune_only = !change_wifi && length(radios) && a.wifi_width && a.wifi_width != 'keep';
+			if (change_wifi) {
+				if (aps.conflict) return fail('ap_conflict');
+				let mlo = a.wifi_profile == 'mlo';
+				if (!(a.wifi_profile in [ 'split', 'mlo' ]) || !(a.country in regions()) ||
+				    (mlo && length(radios) != 2) || !valid_text(a.wifi_ssid, 1, 32) || !valid_text(a.wifi_password, 8, 63) ||
+				    (!mlo && (!valid_text(a.wifi_ssid_2g, 1, 32) || a.wifi_ssid == a.wifi_ssid_2g)) ||
+				    (a.wifi_iot_enabled && (!valid_text(a.wifi_iot_ssid, 1, 32) || a.wifi_iot_ssid in [ a.wifi_ssid, a.wifi_ssid_2g ])))
+					return fail('wifi');
+				a.wifi_width ||= five?.disabled ? 'auto' : 'keep';
+				if (!(a.wifi_width in [ 'auto', '80', '160', 'keep' ]) ||
+				    (a.wifi_width == 'keep' && length(filter(radios, r => r.country != a.country ||
+				        (mlo && !match(r.htmode, /^EHT/)))))) return fail('wifi');
+				if (five) {
+					plan = select_width(a, five, radio_reading || {}, five.disabled, topo.shared[five.name]);
 				}
-				if (!valid_radio) {
-					for (let r in radios) {
-						if (r.band == '5g') {
-							chosen_radio = r.name;
-							break;
-						}
-					}
-					if (!length(chosen_radio))
-						chosen_radio = radios[0].name;
+			} else {
+				if (mode == 'wisp' && !length(filter(radios, r => r.name == a.wisp_radio && !r.disabled)))
+					return fail('wifi');
+				if (tune_only) {
+					if (!five || five.disabled || !(five.country in regions()) ||
+					    !(a.wifi_width in [ 'auto', '80', '160' ]) ||
+					    !match(five.htmode, /^EHT(20|40|80|160)$/)) return fail('wifi');
+					plan = select_width({ ...a, country: five.country }, five, radio_reading || {}, false, topo.shared[five.name]);
 				}
-
-				cur.set('network', 'wwan', 'interface');
-				cur.set('network', 'wwan', 'proto', 'dhcp');
-				cur.set('network', 'wwan', 'metric', '10');
-
-				cur.set('network', 'wwan6', 'interface');
-				cur.set('network', 'wwan6', 'proto', 'dhcpv6');
-				cur.set('network', 'wwan6', 'device', '@wwan');
-				cur.set('network', 'wwan6', 'reqaddress', 'try');
-				cur.set('network', 'wwan6', 'reqprefix', 'auto');
-				cur.set('network', 'wwan6', 'sourcefilter', '0');
-
-				let wisp_key = a.wisp_key || '';
-				let wisp_enc = length(wisp_key) ? (a.wisp_encryption || 'psk2') : 'none';
-				if (!(wisp_enc in [ 'none', 'psk', 'psk2', 'sae', 'sae-mixed', 'psk-mixed' ]))
-					wisp_enc = length(wisp_key) ? 'psk2' : 'none';
-
-				cur.set('wireless', 'onboarding_wisp', 'wifi-iface');
-				cur.set('wireless', 'onboarding_wisp', 'device', chosen_radio);
-				cur.set('wireless', 'onboarding_wisp', 'mode', 'sta');
-				cur.set('wireless', 'onboarding_wisp', 'network', 'wwan');
-				cur.set('wireless', 'onboarding_wisp', 'ssid', trim(a.wisp_ssid));
-				cur.set('wireless', 'onboarding_wisp', 'encryption', wisp_enc);
-				if (length(wisp_key)) {
-					cur.set('wireless', 'onboarding_wisp', 'key', wisp_key);
-					if (wisp_enc == 'sae' || wisp_enc == 'sae-mixed')
-						cur.set('wireless', 'onboarding_wisp', 'ieee80211w', '1');
-				} else {
-					cur.delete('wireless', 'onboarding_wisp', 'key');
-				}
-				cur.delete('wireless', 'onboarding_wisp', 'disabled');
-
-				ensure_wan_zone_integrity(cur, true);
-				reload_wifi = true;
-			} else if (mode == 'bypass') {
-				target_ip = trim(a.bypass_ip);
-				cur.set('network', 'lan', 'ipaddr', target_ip);
-				cur.set('network', 'lan', 'gateway', trim(a.bypass_gateway));
-				cur.set('network', 'lan', 'dns', trim(a.bypass_gateway));
-				cur.set('dhcp', 'lan', 'ignore', '1');
-				cur.set('dhcp', 'lan', 'ra', 'disabled');
-				cur.set('dhcp', 'lan', 'dhcpv6', 'disabled');
 			}
-
-			// Configure Wi-Fi 7 MLO AP + optional IoT BSS while keeping AU full power & EHT160/EHT40 intact
-			let wifi_changed = false;
-			if (has_wifi) {
-				let aps = find_ap_ifaces(cur, radios);
-				let desired_ssid = trim(a.wifi_ssid || 'NovaXWRT') || 'NovaXWRT';
-				let radio_2g = null;
-				for (let r in radios) {
-					cur.set('wireless', r.name, 'country', 'AU');
-					cur.set('wireless', r.name, 'txpower', '100');
-					if (r.band == '2g' && !radio_2g)
-						radio_2g = r.name;
+			if (five && topo.shared[five.name] && relay_conflict(five, a.wifi_width || 'keep'))
+				return fail('relay');
+			if ((cur.get('onboarding', 'config', 'completed') != '1' || a.admin_password) && !valid_text(a.admin_password, 8, 128))
+				return fail('admin');
+			let reload_wifi = !!change_wifi || mode == 'wisp' || cur.get('onboarding', 'config', 'wisp') == '1' ||
+				!!(tune_only && (five.htmode != plan.width || five.channel != plan.channel));
+			for (let name in [ 'network', 'dhcp', 'firewall', 'onboarding', 'wireless' ])
+				if (length(cur.changes(name))) return fail('busy');
+			try {
+				network_setup(cur, a);
+				if (change_wifi) setup_ap(cur, a, radios, aps, plan);
+				else if (tune_only) set_width(cur, five, plan, five.country);
+				cur.set('onboarding', 'config', 'completed', '1');
+				if (!set_root_password(a.admin_password).ok) return fail('password');
+				for (let config in [ 'network', 'dhcp', 'firewall', 'wireless', 'onboarding' ]) {
+					if (config == 'wireless' && !reload_wifi && !tune_only) continue;
+					if (!cur.commit(config)) return fail('storage');
 				}
-
-				let effective_key = length(wifi_pwd) >= 8
-					? wifi_pwd
-					: (aps.mlo_ap?.key || aps.ap_5g?.key || aps.ap_2g?.key || '12345678');
-
-				if (aps.mlo_ap) {
-					let sec = aps.mlo_ap.section;
-					if (aps.mlo_ap.ssid != desired_ssid || (length(wifi_pwd) >= 8 && aps.mlo_ap.key != wifi_pwd))
-						wifi_changed = true;
-					cur.set('wireless', sec, 'ssid', desired_ssid);
-					cur.set('wireless', sec, 'mlo', '1');
-					cur.set('wireless', sec, 'ifname', 'ap-mld0');
-					cur.set('wireless', sec, 'encryption', 'sae');
-					cur.set('wireless', sec, 'key', effective_key);
-					cur.set('wireless', sec, 'sae_pwe', '2');
-					cur.set('wireless', sec, 'ieee80211w', '2');
-					cur.set('wireless', sec, 'mumimo_dl', '1');
-					cur.set('wireless', sec, 'mumimo_ul', '1');
-					cur.set('wireless', sec, 'ofdma_dl', '1');
-					cur.set('wireless', sec, 'ofdma_ul', '1');
-					cur.set('wireless', sec, 'amsdu', '1');
-					cur.set('wireless', sec, 'autoba', '1');
-					cur.set('wireless', sec, 'uapsd', '1');
-					cur.set('wireless', sec, 'wmm', '1');
-					cur.set('wireless', sec, 'ieee80211k', '1');
-					cur.set('wireless', sec, 'rrm_neighbor_report', '1');
-					cur.set('wireless', sec, 'rrm_beacon_report', '1');
-					cur.set('wireless', sec, 'bss_transition', '1');
-				} else {
-					for (let ap_item in [ aps.ap_5g, aps.ap_2g ]) {
-						if (!ap_item) continue;
-						if (ap_item.ssid != desired_ssid || (length(wifi_pwd) >= 8 && ap_item.key != wifi_pwd))
-							wifi_changed = true;
-						cur.set('wireless', ap_item.section, 'ssid', desired_ssid);
-						if (length(wifi_pwd) >= 8) {
-							cur.set('wireless', ap_item.section, 'encryption', 'sae-mixed');
-							cur.set('wireless', ap_item.section, 'key', wifi_pwd);
-							cur.set('wireless', ap_item.section, 'ieee80211w', '1');
-						}
-					}
-				}
-
-				let want_iot = !!(a.wifi_iot_enabled === true || a.wifi_iot_enabled === 1 || a.wifi_iot_enabled === '1');
-				if (want_iot && radio_2g) {
-					let iot_ssid = trim(a.wifi_iot_ssid || 'NovaXWRT-IoT') || 'NovaXWRT-IoT';
-					if (!aps.iot_ap || aps.iot_ap.ssid != iot_ssid || aps.iot_ap.key != effective_key)
-						wifi_changed = true;
-					cur.set('wireless', 'novax_iot', 'wifi-iface');
-					cur.set('wireless', 'novax_iot', 'device', radio_2g);
-					cur.set('wireless', 'novax_iot', 'network', 'lan');
-					cur.set('wireless', 'novax_iot', 'mode', 'ap');
-					cur.set('wireless', 'novax_iot', 'ssid', iot_ssid);
-					cur.set('wireless', 'novax_iot', 'encryption', 'sae-mixed');
-					cur.set('wireless', 'novax_iot', 'key', effective_key);
-					cur.set('wireless', 'novax_iot', 'ieee80211w', '1');
-					cur.set('wireless', 'novax_iot', 'mumimo_dl', '1');
-					cur.set('wireless', 'novax_iot', 'mumimo_ul', '1');
-					cur.set('wireless', 'novax_iot', 'ofdma_dl', '1');
-					cur.set('wireless', 'novax_iot', 'ofdma_ul', '1');
-				} else if (aps.iot_ap) {
-					cur.delete('wireless', 'novax_iot');
-					wifi_changed = true;
-				}
-
-				if (wifi_changed)
-					reload_wifi = true;
-			}
-
-			// Optional PassWall subscription save if user entered a URL and hit main CTA
-			let run_sub = false;
-			if (length(pw_url) > 0 && access('/etc/config/passwall')) {
-				save_passwall_sub(cur, a.passwall_remark || '主订阅', pw_url);
-				run_sub = true;
-			}
-
-			cur.set('onboarding', 'config', 'onboarding');
-			cur.set('onboarding', 'config', 'completed', '1');
-
-			cur.commit('network');
-			cur.commit('dhcp');
-			cur.commit('firewall');
-			if (has_wifi)
-				cur.commit('wireless');
-			cur.commit('onboarding');
-
-			schedule_reload(reload_wifi, run_sub);
-
-			return {
-				ok: true,
-				mode: mode,
-				wifi_changed: wifi_changed,
-				redirect_ip: target_ip
-			};
+			} catch (e) { return fail('storage'); }
+			let result = launch(reload_wifi ? 'wifi' : 'apply');
+			if (!result.ok) return result;
+			return { ok: true, mode, width: plan, wifi_changed: reload_wifi, redirect_ip: cur.get('network', 'lan', 'ipaddr') };
 		}
 	}
 };
+
+let measurement;
+// A synchronous call from a rpcd plugin into the same daemon's iwinfo
+// object would block it. Only the passive measurements run in the child.
+function with_measurement(method, handler) {
+	return function(req) {
+		let args = req.args;
+		if (!req.defer || (method == 'apply' && (!args.wifi_width || args.wifi_width == 'keep'))) return handler(req);
+		let five = filter(list_radios(cursor()), r => r.type == 'mtwifi' && r.band == '5g')[0];
+		if (!five || five.disabled) return handler(req);
+		if (measurement && !measurement.finished()) return fail('busy');
+		let started = time();
+		measurement = task(() => {
+			let ub = connect(null, 1), sample = radio_sample(ub, five);
+			if (ub) ub.disconnect();
+			return sample;
+		}, sample => {
+			measurement = null;
+			try {
+				req.reply(time() - started > 4 ? fail('busy') : handler({ args }, sample));
+			} catch (e) {}
+		});
+		return measurement ? req.defer() : handler(req);
+	};
+}
+
+for (let key in [ 'get_state', 'tune_wifi', 'apply' ])
+	methods[key].call = with_measurement(key, methods[key].call);
 
 return { 'luci.onboarding': methods };

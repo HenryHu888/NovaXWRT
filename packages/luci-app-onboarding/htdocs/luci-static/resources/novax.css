@@ -1,0 +1,362 @@
+/* Shared only by views importing novax.js. Vantage supplies the design
+   contract. The local defaults keep the same components usable on LuCI's
+   other themes, without changing their menus, page controls or dialogs. */
+.nx-app {
+	--nx-paper: var(--v-surface, #fff);
+	--nx-low: var(--v-surface-2, #f3f1fa);
+	--nx-field: var(--v-surface-3, #eae8f5);
+	--nx-hover: var(--v-surface-4, #dcd9ee);
+	--nx-ink: var(--v-text, #1c1b29);
+	--nx-muted: var(--v-text-2, #514e67);
+	--nx-accent: var(--v-accent-text, #4833ac);
+	--nx-tonal: var(--v-accent-soft, #e6e1ff);
+	--nx-fill: var(--v-accent-fill, #5441bd);
+	--nx-on-fill: var(--v-accent-fill-ink, #fff);
+	--nx-good: var(--v-ok-text, #005a49);
+	--nx-good-bg: var(--v-ok-soft, #d1f6e8);
+	--nx-bad: var(--v-err-text, #a21b30);
+	--nx-bad-bg: var(--v-err-soft, #ffe2e6);
+	--nx-key: var(--v-key, #14365e);
+	--nx-on-key: var(--v-key-ink, #fff);
+	--nx-space: var(--v-sp-4, 1rem);
+	--nx-gap: var(--v-sp-3, .75rem);
+	--nx-step: var(--v-sp-2, .5rem);
+	--nx-pad: var(--v-card-px, clamp(1.25rem, 2vw, 2rem));
+	--nx-py: var(--v-card-py, 1.375rem);
+	--nx-h: var(--v-ctl-h, 2.5rem);
+	--nx-r: var(--v-r, .75rem);
+	--nx-card: var(--v-r-xl, 1.75rem);
+	--nx-pill: var(--v-pill, 50rem);
+	--nx-small: var(--v-fs-base, .8125rem);
+	--nx-body: var(--v-fs-md, .875rem);
+	--nx-medium: var(--v-fw-medium, 500);
+	--nx-strong: var(--v-fw-semibold, 600);
+	--nx-title: var(--v-title, 1.75rem);
+	--nx-time: var(--v-duration, 180ms);
+	--nx-ease: var(--v-enter, cubic-bezier(.2,.8,.2,1));
+	color: var(--nx-ink);
+	font: var(--v-fw-regular, 400) var(--nx-body)/var(--v-body-leading, 1.5) var(--v-font, system-ui, sans-serif);
+	overflow-wrap: anywhere;
+	font-variant-numeric: tabular-nums;
+}
+@media (pointer: coarse) {
+	.nx-app { --nx-h: var(--v-ctl-h, max(44px, 2.5rem)); }
+}
+@media (prefers-color-scheme: dark) {
+	html:not([data-darkmode="false"]) .nx-app {
+		--nx-paper: var(--v-surface, #20202c);
+		--nx-low: var(--v-surface-2, #292938);
+		--nx-field: var(--v-surface-3, #323244);
+		--nx-hover: var(--v-surface-4, #404056);
+		--nx-ink: var(--v-text, #f5f4fb);
+		--nx-muted: var(--v-text-2, #cbc9dc);
+		--nx-accent: var(--v-accent-text, #d1caff);
+		--nx-tonal: var(--v-accent-soft, #413573);
+		--nx-fill: var(--v-accent-fill, #c6bdff);
+		--nx-on-fill: var(--v-accent-fill-ink, #25116d);
+		--nx-good: var(--v-ok-text, #77e7c7);
+		--nx-good-bg: var(--v-ok-soft, #133937);
+		--nx-bad: var(--v-err-text, #ff909e);
+		--nx-bad-bg: var(--v-err-soft, #4f2433);
+	}
+}
+.nx-app *, .nx-app *::before, .nx-app *::after { box-sizing: border-box; }
+.nx-app [hidden], .nx-app .nx-notice:empty, .nx-app .nx-actions:empty { display: none !important; }
+.nx-app :is(.nx-title, .nx-heading, .nx-actions, .nx-tools, .nx-launch a, .nx-state) {
+	display: flex;
+	align-items: center;
+	gap: var(--nx-step);
+}
+.nx-app :is(.nx-title, .nx-heading) { justify-content: space-between; flex-wrap: wrap; margin-block-end: var(--nx-space); }
+.nx-app .nx-title:has(h2:is([hidden], .vt-repeat)):not(:has(.nx-actions > :not([hidden]))) { min-height: 0; margin: 0; }
+.nx-app .nx-title { min-height: var(--nx-h); margin-block-end: var(--v-sp-5, 1.25rem); }
+.nx-app .nx-actions { flex-wrap: wrap; }
+.nx-app .nx-title h2, .nx-app .nx-heading h3 {
+	display: flex;
+	align-items: center;
+	gap: var(--nx-gap);
+	margin: 0;
+	padding: 0;
+	background: none;
+	color: inherit;
+	font-size: var(--nx-title);
+	font-weight: var(--v-fw-bold, 700);
+	letter-spacing: -.025em;
+	line-height: var(--v-heading-leading, 1.25);
+}
+.nx-app .nx-heading h3 { font-size: var(--v-subtitle, 1.125rem); font-weight: var(--nx-strong); letter-spacing: normal; }
+.nx-app .nx-icon { flex: none; width: var(--v-icon, 1.25rem); height: var(--v-icon, 1.25rem); }
+.nx-app .nx-title .nx-icon { width: 1em; height: 1em; color: var(--nx-fill); }
+.nx-app .nx-section {
+	min-width: 0;
+	background: var(--nx-paper);
+	padding: var(--nx-py) var(--nx-pad);
+	border-radius: var(--nx-card);
+}
+.nx-app :is(.nx-summary, .nx-short) {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--nx-space);
+}
+.nx-app :is(.nx-muted, small) { margin: 0; color: var(--nx-muted); font-size: var(--nx-small); }
+.nx-app .nx-notice {
+	margin-block: var(--nx-gap);
+	padding: var(--nx-gap) var(--nx-space);
+	background: var(--nx-tonal);
+	color: var(--nx-accent);
+	font-weight: var(--nx-medium);
+	border-radius: var(--nx-r);
+}
+.nx-app .nx-error { color: var(--nx-bad); background: var(--nx-bad-bg); }
+.nx-app .nx-facts {
+	display: grid;
+	grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+	align-items: baseline;
+	gap: var(--nx-gap) var(--nx-step);
+	margin: 0;
+}
+.nx-app .nx-facts :is(dt, dd) { padding: 0; margin: 0; font-weight: var(--nx-medium); }
+.nx-app .nx-facts dt { color: var(--nx-muted); font-weight: var(--v-fw-regular, 400); }
+.nx-app .nx-facts dd { text-align: end; white-space: pre-wrap; min-width: 0; }
+.nx-app .nx-row {
+	display: grid;
+	align-items: center;
+	grid-template-columns: minmax(7rem, 2fr) minmax(0, 4fr);
+	gap: var(--nx-step);
+	margin: 0;
+	padding: var(--v-sp-1-5, .375rem) 0;
+}
+.nx-app .nx-row > label { display: flex; align-items: center; min-height: var(--nx-h); margin: 0; width: auto; font-size: var(--nx-body); font-weight: var(--nx-medium); }
+.nx-app :is(.nx-field, .nx-row .cbi-value-field) { padding: 0; margin: 0; width: 100%; min-width: 0; }
+/* On narrow screens Vantage uses display: contents on the checkbox field. */
+.nx-app .nx-toggle { display: flex; }
+.nx-app .nx-toggle > label { flex: 1; cursor: pointer; }
+.nx-app .nx-toggle > .cbi-value-field { width: auto; display: flex; align-items: center; }
+.nx-app :is(.nx-field, .nx-tools) > :is(input:not([type=range]), select) {
+	display: block;
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+	max-width: none;
+	height: auto;
+	min-height: var(--nx-h);
+	margin: 0;
+	padding: var(--nx-step) var(--v-field-px, .8125rem);
+	border: 0;
+	border-radius: var(--nx-r);
+	background-color: var(--nx-field);
+	color: var(--nx-ink);
+	box-shadow: none;
+	font: inherit;
+	font-size: var(--v-field-size, var(--nx-body));
+	line-height: var(--v-field-leading, 1.25rem);
+}
+.nx-app .nx-field > select { padding-inline-end: 1.875rem; }
+.nx-app :is(.nx-field, .nx-tools) > :is(input, select):enabled:hover { background-color: var(--nx-hover); }
+.nx-app :is(.nx-field, .nx-tools) > :is(input, select):disabled { opacity: .55; cursor: not-allowed; }
+.nx-app :is(.nx-actions a, .nx-heading a, .nx-launch a, .nx-section .btn, .nx-actions .btn) {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-height: var(--nx-h);
+	margin: 0;
+	padding: var(--v-sp-1-5, .375rem) var(--v-ctl-px, 1rem);
+	border: 0;
+	border-radius: var(--nx-pill);
+	background: var(--nx-field);
+	color: var(--nx-ink);
+	cursor: pointer;
+	box-shadow: none;
+	text-shadow: none;
+	text-decoration: none;
+	font: var(--nx-medium) var(--v-control-size, var(--nx-body))/var(--v-control-leading, 1.3) var(--v-font, system-ui, sans-serif);
+	white-space: normal;
+}
+.nx-app .nx-section .nx-heading a { background: var(--nx-low); color: var(--nx-accent); }
+.nx-app .nx-title .nx-actions a { background: var(--nx-tonal); color: var(--nx-accent); }
+.nx-app :is(.nx-actions a, .nx-heading a, .nx-launch a, .nx-actions button.btn, .nx-section button.btn):hover { background: var(--nx-hover); }
+.nx-app :is(.nx-section, .nx-actions) button.btn.nx-primary { font-weight: var(--nx-strong); background: var(--nx-fill); color: var(--nx-on-fill); }
+.nx-app :is(.nx-section, .nx-actions) button.btn.nx-primary:enabled:hover { background: var(--v-accent-fill-hover, #4632a7); }
+.nx-app .nx-actions .btn:disabled, .nx-app .nx-section .btn:disabled { opacity: .55; cursor: wait; }
+.nx-app :is(.nx-field, .nx-tools) [aria-invalid=true] { background-color: var(--nx-bad-bg) !important; color: var(--nx-bad) !important; }
+.nx-app :is(input, select, button, a, summary):focus-visible {
+	color: var(--nx-on-key) !important;
+	background-color: var(--nx-key) !important;
+	outline: none;
+}
+.nx-app :is(.nx-field, .nx-tools) [aria-invalid=true]:focus-visible { background-color: var(--nx-bad) !important; color: var(--v-err-ink, #fff) !important; }
+.nx-app :is(.nx-section, .nx-field) details { margin-top: var(--nx-step); }
+.nx-app .nx-section summary {
+	cursor: pointer;
+	padding: var(--nx-gap) var(--nx-space);
+	min-height: var(--nx-h);
+	border-radius: var(--nx-r);
+	background: var(--nx-low);
+	color: var(--nx-accent);
+	font-weight: var(--nx-medium);
+}
+.nx-app .nx-section details[open] > summary { background: var(--nx-tonal); }
+.nx-app .nx-section details > :not(summary) { margin-block: var(--nx-step); }
+.nx-app .nx-section summary:hover { background: var(--nx-hover); }
+.nx-app .nx-section pre {
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+	color: var(--nx-ink);
+	background: var(--nx-low);
+	padding: var(--nx-space);
+	border-radius: var(--nx-r);
+	max-height: 18rem;
+	overflow-y: auto;
+}
+@media (prefers-reduced-motion: no-preference) {
+	html:not([data-vt-power=low]) .nx-app .nx-section details { interpolate-size: allow-keywords; }
+	html:not([data-vt-power=low]) .nx-app .nx-section details::details-content {
+		block-size: 0;
+		overflow: clip;
+		transition: block-size var(--nx-time) var(--nx-ease), content-visibility var(--nx-time) allow-discrete;
+	}
+	html:not([data-vt-power=low]) .nx-app .nx-section details[open]::details-content { block-size: auto; }
+}
+
+/* Overview. Quick actions stay mounted while the 15 s sample changes. */
+.nx-app .nx-launch {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(40%, 12rem), 1fr));
+	gap: var(--nx-step);
+	margin-bottom: var(--nx-space);
+}
+.nx-app.nx-home .nx-launch a { background: var(--nx-tonal); color: var(--nx-accent); min-height: calc(var(--nx-h) + var(--nx-space)); border-radius: var(--v-r-lg, 1.25rem); }
+.nx-app .nx-uplink .nx-facts, .nx-app .nx-readings .nx-facts:last-child {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--nx-step);
+}
+.nx-app .nx-uplink .nx-facts :is(dt, dd), .nx-app .nx-readings .nx-facts:last-child :is(dt, dd) {
+	background: var(--nx-low);
+	border-radius: var(--nx-r) var(--nx-r) 0 0;
+	padding: var(--nx-gap) var(--nx-space) 0;
+	align-self: stretch;
+	text-align: start;
+}
+.nx-app .nx-uplink .nx-facts dd, .nx-app .nx-readings .nx-facts:last-child dd {
+	border-radius: 0 0 var(--nx-r) var(--nx-r);
+	padding: var(--v-sp-1, .25rem) var(--nx-space) var(--nx-gap);
+	margin-top: calc(-1 * var(--nx-step));
+	font-size: var(--v-fs-xl, 1.25rem);
+	font-weight: var(--nx-strong);
+}
+.nx-app .nx-uplink dt:nth-of-type(-n+2), .nx-app .nx-readings .nx-facts:last-child dt { grid-row: 1; }
+.nx-app .nx-uplink dt:nth-of-type(n+3) { grid-row: 3; }
+.nx-app .nx-state { font-size: var(--v-fs-lg, 1rem); color: var(--nx-good); }
+.nx-app .nx-state.down { color: var(--nx-bad); }
+.nx-app progress {
+	display: block;
+	width: 100%;
+	height: var(--nx-step);
+	overflow: hidden;
+	background: var(--nx-field);
+	color: var(--nx-fill);
+	border: 0;
+	border-radius: var(--nx-pill);
+	appearance: none;
+}
+.nx-app progress::-webkit-progress-bar { background: var(--nx-field); }
+.nx-app progress::-webkit-progress-value { background: var(--nx-fill); border-radius: var(--nx-pill); }
+.nx-app progress::-moz-progress-bar { background: var(--nx-fill); border-radius: var(--nx-pill); }
+.nx-app .nx-meter { display: flex; flex-direction: row-reverse; gap: var(--nx-gap); align-items: center; white-space: nowrap; }
+
+/* Setup steps share a full-width position across validation, reconnect and
+   the optional subscription. The two form columns can grow independently. */
+.nx-app .nx-steps {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--v-sp-1, .25rem);
+	grid-column: 1 / -1;
+	list-style: none;
+	padding: 0;
+	margin: 0;
+}
+.nx-app .nx-steps > * {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--nx-step);
+	min-height: var(--nx-h);
+	padding: var(--nx-step);
+	text-align: center;
+	border-radius: var(--nx-r);
+	background: var(--nx-field);
+	color: var(--nx-muted);
+	font-weight: var(--nx-medium);
+}
+.nx-app .nx-steps [aria-current=step] { background: var(--nx-fill); color: var(--nx-on-fill); font-weight: var(--nx-strong); }
+.nx-app .nx-short { align-items: start; }
+.nx-app .nx-basics { display: grid; gap: var(--nx-space); min-width: 0; }
+.nx-app .nx-short > :is(.nx-notice, .nx-foot, .nx-section:only-of-type:not(.nx-wireless)) { grid-column: 1 / -1; margin: 0; }
+.nx-app .nx-short .nx-section:only-of-type:not(.nx-wireless) { width: min(100%, 42rem); margin-inline: auto; }
+.nx-app .nx-submit, .nx-app .nx-foot { justify-content: end; }
+.nx-app .nx-short .nx-section:only-of-type:not(.nx-wireless) .nx-actions, .nx-app .nx-short .nx-section button { margin-top: var(--nx-gap); }
+.nx-app .nx-short .nx-section .nx-actions button { margin-top: 0; }
+.nx-app .nx-width { align-items: start; }
+.nx-app .nx-width .nx-field { display: grid; gap: var(--nx-step); }
+.nx-app .nx-width small:empty, .nx-app .nx-width .nx-actions:has(> button:only-child[hidden]) { display: none; }
+.nx-app .nx-band-state {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: var(--nx-step) var(--nx-space);
+	color: var(--nx-accent);
+	font-weight: var(--nx-medium);
+}
+.nx-app .nx-band-state > span { display: grid; }
+.nx-app .nx-band-state strong { font-size: var(--v-fs-lg, 1rem); font-weight: var(--nx-strong); }
+.nx-app .nx-band-state small { font-weight: var(--v-fw-regular, 400); }
+
+/* Cooling. Keep telemetry steady as the curve or manual control grows. */
+.nx-app.nx-fan .nx-summary { grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); align-items: start; }
+.nx-app .nx-readings .nx-facts:first-child dd:nth-of-type(2) { font-size: var(--nx-title); color: var(--nx-accent); font-weight: var(--nx-strong); }
+.nx-app .nx-readings.nx-critical .nx-facts:first-child dd:first-of-type { color: var(--nx-bad); font-weight: var(--nx-strong); }
+.nx-app .nx-readings progress { height: var(--nx-space); margin: var(--nx-gap) 0 var(--v-sp-6, 1.5rem); }
+.nx-app .nx-readings .nx-facts:last-child, .nx-app .nx-curve { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.nx-app .nx-readings .nx-facts:last-child :is(dt, dd) { padding-inline: var(--nx-gap); }
+.nx-app .nx-curve { display: grid; gap: var(--nx-step); }
+.nx-app .nx-curve .nx-row { display: flex; flex-direction: column; align-items: stretch; justify-content: end; }
+.nx-app .nx-curve label { font-size: var(--nx-small); min-height: auto; }
+.nx-app .nx-slider input { width: 100%; min-height: var(--nx-h); accent-color: var(--nx-fill); }
+.nx-app .nx-slider output { font-size: var(--v-fs-xl, 1.25rem); font-weight: var(--nx-strong); }
+.nx-app .nx-slider .nx-actions { justify-content: space-between; }
+.nx-app .nx-submit { margin-top: var(--nx-space); }
+
+/* Policy. Keep the form.Map and its dependencies in LuCI's DOM. */
+.nx-app.nx-dns .cbi-section-node { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: var(--nx-step); }
+.nx-app.nx-dns .cbi-section-node > .cbi-value:not(.hidden, [hidden]) {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--nx-step);
+	margin: 0;
+	padding: var(--nx-gap) var(--nx-space);
+	background: var(--nx-low);
+	border-radius: var(--nx-r);
+}
+.nx-app.nx-dns .cbi-section-node > .cbi-value > :is(.cbi-value-title, .cbi-value-field) { width: auto; padding: 0; margin: 0; }
+.nx-app.nx-dns .nx-summary { margin-block: var(--nx-space); align-items: start; }
+.nx-app .nx-services { margin-bottom: var(--nx-space); }
+.nx-app .nx-tools input { flex: 1 1 10rem; }
+.nx-app .nx-tools .btn { flex: none; }
+@media (max-width: 960px) {
+	.nx-app .nx-summary, .nx-app .nx-short, .nx-app.nx-fan .nx-summary { grid-template-columns: minmax(0, 1fr); }
+	.nx-app .nx-launch { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+	.nx-app { --nx-space: var(--v-sp-3, .75rem); }
+	.nx-app .nx-title { gap: var(--nx-gap); margin-bottom: var(--nx-space); }
+	.nx-app .nx-title .nx-actions { gap: var(--v-sp-1, .25rem); }
+	.nx-app.nx-home .nx-title .nx-actions { width: 100%; }
+	.nx-app .nx-title .nx-muted { margin-inline-end: auto; }
+	.nx-app .nx-row:not(.nx-toggle) { grid-template-columns: minmax(0, 1fr); gap: var(--v-sp-1, .25rem); }
+	.nx-app .nx-row:not(.nx-toggle) label { min-height: auto; }
+	.nx-app .nx-steps > * { font-size: var(--nx-small); padding-inline: var(--v-sp-1, .25rem); }
+	.nx-app .nx-readings .nx-facts:last-child dd { font-size: var(--v-fs-lg, 1rem); }
+	.nx-app .nx-readings .nx-facts:last-child :is(dt, dd) { padding-inline: var(--nx-step); }
+	.nx-app .nx-curve .nx-row { display: flex; }
+}

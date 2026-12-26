@@ -26,7 +26,9 @@ ensure_run_dir() {
 
 read_first_line() {
 	[ -r "$1" ] || return 1
-	sed -n '1p' "$1" 2>/dev/null
+	local value
+	IFS= read -r value < "$1" || [ -n "$value" ] || return 1
+	printf '%s\n' "$value"
 }
 
 is_uint() {
@@ -211,10 +213,6 @@ get_hwmon_dir() {
 				;;
 		esac
 	done
-	for d in /sys/class/hwmon/hwmon*; do
-		[ -d "$d" ] || continue
-		[ -w "$d/pwm1" ] && { printf '%s\n' "$d"; return 0; }
-	done
 	return 1
 }
 
@@ -234,7 +232,7 @@ get_cooling_device() {
 
 read_pwm_percent() {
 	local cooling="$1" hwmon state max
-	hwmon="$(get_hwmon_dir || true)"
+	hwmon="${FAN_HWMON:-$(get_hwmon_dir || true)}"
 	if [ -n "$hwmon" ] && [ -r "$hwmon/pwm1" ]; then
 		state="$(read_first_line "$hwmon/pwm1" 2>/dev/null || echo 0)"
 		is_uint "$state" || state=0
@@ -282,9 +280,8 @@ read_rpm() {
 write_pwm_percent() {
 	local cooling="$1" percent="$2" hwmon state max_state
 	percent="$(clamp_int "$percent" 0 100)"
-	hwmon="$(get_hwmon_dir || true)"
+	hwmon="${FAN_HWMON:-$(get_hwmon_dir || true)}"
 	if [ -n "$hwmon" ] && [ -w "$hwmon/pwm1" ]; then
-		[ -w "$hwmon/pwm1_enable" ] && printf '1\n' > "$hwmon/pwm1_enable" 2>/dev/null || true
 		state=$((percent * 255 / 100))
 		[ "$percent" -gt 0 ] && [ "$state" -lt 1 ] && state=1
 		printf '%s\n' "$state" > "$hwmon/pwm1" 2>/dev/null && return 0
@@ -306,62 +303,6 @@ write_pwm_percent() {
 }
 
 status_write() {
-	ensure_run_dir
+	[ -d "$RUN_DIR" ] || ensure_run_dir
 	printf '%s\n' "$1" > "$STATE_FILE"
-}
-
-_zone_is_fan_only() {
-	local zone="$1" cdev typ has_fan=0 has_cpu=0
-	for cdev in "$zone"/cdev*; do
-		[ -d "$cdev" ] || continue
-		typ="$(read_first_line "$cdev/type" 2>/dev/null || true)"
-		case "$typ" in
-			*cpufreq*|*cpu*|*processor*) has_cpu=1 ;;
-			pwm-fan|pwmfan|*fan*) has_fan=1 ;;
-		esac
-	done
-	[ "$has_fan" -eq 1 ] && [ "$has_cpu" -eq 0 ]
-}
-
-stop_thermal_governor() {
-	local zone hwmon pol saved_file="$RUN_DIR/saved_policies"
-	ensure_run_dir
-	# NEVER set CPU thermal_zone to user_space; preserve kernel 117C hardware throttle!
-	hwmon="$(get_hwmon_dir || true)"
-	if [ -n "$hwmon" ] && [ -w "$hwmon/pwm1_enable" ]; then
-		if [ ! -f "$RUN_DIR/saved_pwm1_enable" ] && [ -r "$hwmon/pwm1_enable" ]; then
-			read_first_line "$hwmon/pwm1_enable" > "$RUN_DIR/saved_pwm1_enable" 2>/dev/null || true
-		fi
-		printf '1\n' > "$hwmon/pwm1_enable" 2>/dev/null || true
-	fi
-	for zone in /sys/class/thermal/thermal_zone*; do
-		[ -d "$zone" ] || continue
-		_zone_is_fan_only "$zone" || continue
-		if [ -w "$zone/policy" ]; then
-			pol="$(read_first_line "$zone/policy" 2>/dev/null || true)"
-			if [ -n "$pol" ] && [ "$pol" != "user_space" ]; then
-				grep -q "^${zone}=" "$saved_file" 2>/dev/null || printf '%s=%s\n' "$zone" "$pol" >> "$saved_file"
-			fi
-			printf 'user_space\n' > "$zone/policy" 2>/dev/null || true
-		fi
-	done
-}
-
-restore_thermal_governor() {
-	local zone hwmon pol saved_file="$RUN_DIR/saved_policies"
-	if [ -f "$saved_file" ]; then
-		while IFS='=' read -r zone pol; do
-			[ -n "$zone" ] && [ -n "$pol" ] && [ -w "$zone/policy" ] && \
-				printf '%s\n' "$pol" > "$zone/policy" 2>/dev/null || true
-		done < "$saved_file"
-		rm -f "$saved_file"
-	fi
-	hwmon="$(get_hwmon_dir || true)"
-	if [ -n "$hwmon" ] && [ -w "$hwmon/pwm1_enable" ]; then
-		pol="2"
-		[ -r "$RUN_DIR/saved_pwm1_enable" ] && pol="$(read_first_line "$RUN_DIR/saved_pwm1_enable" 2>/dev/null || echo 2)"
-		is_uint "$pol" || pol="2"
-		printf '%s\n' "$pol" > "$hwmon/pwm1_enable" 2>/dev/null || true
-		rm -f "$RUN_DIR/saved_pwm1_enable"
-	fi
 }

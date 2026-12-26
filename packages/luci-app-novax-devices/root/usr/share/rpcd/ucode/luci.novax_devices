@@ -1,0 +1,104 @@
+'use strict';
+
+import { readfile, writefile, access, mkdir, unlink, rmdir } from 'fs';
+import { cursor } from 'uci';
+import { task } from 'uloop';
+import { mac } from 'novax.inventory';
+import { collect } from 'novax.collect';
+import { read_policy, section, describe, plan } from 'novax.policy';
+
+const job = '/var/run/novax-devices-job';
+const state = '/var/run/novax-devices-state';
+let cached, prior, last, pending;
+
+function fail(error) { return { ok: false, error }; }
+
+function progress() {
+	let current = trim(readfile(state, 96) || '');
+	return { phase: access(job) ? 'running' : (current || 'idle') };
+}
+
+// iwinfo and this object are hosted by the same rpcd. Yield the bus
+// before querying iwinfo. One bounded read task is shared per cache period.
+function snapshot(req) {
+	let now = time(), phase = progress().phase;
+	if (cached && last == phase && now >= cached.now && now - cached.now < 12)
+		return cached;
+	if (pending && !pending.finished()) return cached || fail('busy');
+	pending = task(() => {
+		try {
+			let c = cursor(), p = read_policy(c);
+			let snap = collect(c, keys(p.ours), cached && now >= cached.now && now - cached.now < 90 ? prior : null);
+			for (let r in snap.devices) {
+				r.policy = describe(r, p, snap.lan);
+				if (r.mac && r.dev == snap.lan)
+					r.alias = c.get('novax_devices', section(r.mac), 'alias') || '';
+			}
+			return {
+				ok: true, phase, devices: snap.devices, now, errors: snap.errors, lan: snap.lan, counters: snap.counters,
+				proxy: { issue: p.issue, nodes: values(p.nodes), installed: p.installed, active: p.active }
+			};
+		} catch (e) { return fail('read'); }
+	}, result => {
+		pending = null;
+		if (result?.ok) {
+			prior = result.counters;
+			delete result.counters;
+			last = result.phase;
+			cached = result;
+		}
+		try { req.reply(result || fail('read')); } catch (e) {}
+	});
+	return pending ? req.defer() : fail('read');
+}
+
+function rename(req) {
+	if (pending && !pending.finished()) return fail('busy');
+	let a = req.args, m = mac(a.mac), value = trim(a.value || '');
+	if (!m || m != a.mac || length(value) > 72 || match(value, /[[:cntrl:]<>]/)) return fail('name');
+	let snap = cached;
+	if (!snap?.ok || !length(filter(snap.devices, r => r.id == a.id && r.dev == snap.lan && r.mac == m)))
+		return fail('identity');
+	let c = cursor(), key = section(m);
+	if (!c.load('novax_devices') || length(c.changes('novax_devices'))) return fail('busy');
+	if ((c.get('novax_devices', key, 'alias') || '') !== a.before) return fail('changed');
+	if (value) {
+		if (!c.set('novax_devices', key, 'client') || !c.set('novax_devices', key, 'alias', value))
+			return fail('storage');
+	} else if (c.get('novax_devices', key)) c.delete('novax_devices', key);
+	if (!c.commit('novax_devices')) return fail('storage');
+	cached = null;
+	return { ok: true };
+}
+
+function policy(req) {
+	let a = req.args;
+	if (access(job) || access('/var/run/novax-job') || (pending && !pending.finished())) return fail('busy');
+	if (!mac(a.mac) || length(a.id) > 50 || length(a.choice) > 64 || length(a.before) > 64) return fail('identity');
+	let snap = cached;
+	if (!snap?.ok) return fail('changed');
+	let r = filter(snap.devices, d => d.id == a.id)[0], c = cursor();
+	let issue = plan(c, read_policy(c), r, snap.lan, a);
+	if (issue) return fail(issue);
+	if (!mkdir(job, 0700)) return fail('busy');
+	unlink(state);
+	if (writefile(job + '/request', sprintf('%J', {
+		mac: a.mac, id: a.id, before: a.before, choice: a.choice
+	})) &&
+	    system('/usr/sbin/novax-device-apply </dev/null >/dev/null 2>&1 &') == 0) {
+		cached = null;
+		return { ok: true };
+	}
+	unlink(job + '/request');
+	rmdir(job);
+	return fail('storage');
+}
+
+return {
+	'luci.novax_devices': {
+		list: { call: snapshot },
+		progress: { call: progress },
+		rename: { args: { id: '', mac: '', before: '', value: '' }, call: rename },
+		policy: { args: { id: '', mac: '', before: '', choice: '' }, call: policy }
+	}
+};

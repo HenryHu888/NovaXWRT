@@ -1,7 +1,7 @@
 #!/usr/bin/ucode
 'use strict';
 
-import { writefile, mkdir, stat } from 'fs';
+import { readfile, writefile, mkdir, stat } from 'fs';
 import { cursor } from 'uci';
 
 let stage_dir = ARGV[0] || '/tmp/v6dns-policy.stage';
@@ -301,8 +301,17 @@ push(y, '    type: forward');
 push(y, '    args:');
 push(y, '      concurrent: 2');
 push(y, '      upstreams:');
-push(y, '        - addr: "udp://223.5.5.5:53"');
-push(y, '        - addr: "udp://119.29.29.29:53"');
+// Prefer provider resolvers once available. Never forward back to loopback.
+let resolvers = [];
+for (let line in split(readfile('/tmp/resolv.conf.d/resolv.conf.auto') || '', '\n')) {
+	let m = match(line, /^nameserver\s+([0-9.]+)\s*$/);
+	if (m && is_ipv4(m[1]) && !match(m[1], /^(127\.|0\.)/) && index(resolvers, m[1]) < 0)
+		push(resolvers, m[1]);
+}
+if (!length(resolvers))
+	resolvers = [ '223.5.5.5', '119.29.29.29' ];
+for (let addr in slice(resolvers, 0, 3))
+	push(y, '        - addr: "udp://' + addr + ':53"');
 push(y, '');
 
 // Domestic encrypted DoH with explicit dial_addr IPs (zero bootstrap deadlock)
@@ -336,14 +345,14 @@ if (passwall_active) {
 	push(y, '');
 }
 
-// Reusable overseas query sequence (zero leak when PassWall is offline)
+// Reusable overseas query sequence (use the direct resolver until SOCKS is ready)
 push(y, '  - tag: query_overseas');
 push(y, '    type: sequence');
 push(y, '    args:');
 if (passwall_active) {
 	push(y, '      - exec: $upstream_overseas_proxy');
 } else {
-	push(y, '      - exec: reject 2');
+	push(y, '      - exec: $upstream_domestic_udp');
 }
 push(y, '');
 
@@ -415,7 +424,7 @@ push(y, '        exec: accept');
 
 // Step 6: Custom DNS forward rules (Tab 3)
 for (let fw in forwards) {
-	let target_exec = '$upstream_domestic_doh';
+	let target_exec = passwall_active ? '$upstream_domestic_doh' : '$upstream_domestic_udp';
 	if (fw.target_type === 'custom')
 		target_exec = `$fwd_up_${fw.idx}`;
 	else if (fw.target_type === 'passwall_proxy')
@@ -441,7 +450,12 @@ push(y, '        exec: $record_ipv6_allow_dyn');
 push(y, '      - matches: has_resp');
 push(y, '        exec: accept');
 
-// Step 8: Domestic vs Overseas zero-leak split
+// Without a live proxy, all ordinary queries use the same direct resolver.
+// Keep the policy checks, local overrides and per-domain forwards above.
+if (!passwall_active) {
+	push(y, '      - exec: $upstream_domestic_udp');
+	push(y, '      - exec: $record_ipv6_allow_dyn');
+} else {
 push(y, '      - matches: qname $geosite_cn');
 push(y, '        exec: $upstream_domestic_doh');
 push(y, '      - matches:');
@@ -464,7 +478,7 @@ push(y, '          - qname $geosite_no_cn');
 push(y, '          - has_resp');
 push(y, '        exec: accept');
 
-// Fallback for unclassified domains: domestic only if resp_ip is CN, else overseas (or SERVFAIL when offline)
+// Fallback for unclassified domains: domestic only if resp_ip is CN, else overseas
 push(y, '      - exec: $upstream_domestic_doh');
 push(y, '      - matches:');
 push(y, '          - has_resp');
@@ -477,6 +491,8 @@ push(y, '        exec: accept');
 push(y, '      - exec: $query_overseas');
 push(y, '      - exec: $record_ipv6_allow_dyn');
 push(y, '');
+
+}
 
 // Local UDP + TCP listeners on 127.0.0.1:5335
 push(y, '  - tag: udp_server');

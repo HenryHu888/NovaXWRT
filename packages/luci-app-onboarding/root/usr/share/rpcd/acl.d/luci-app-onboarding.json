@@ -3,15 +3,33 @@
 		"description": "Grant access to NovaXWRT Quick Setup Wizard",
 		"read": {
 			"ubus": {
-				"luci.onboarding": [ "check", "get_state", "scan_wifi" ]
-			},
-			"uci": [ "onboarding", "passwall" ]
+				"luci.onboarding": [
+					"check",
+					"get_state",
+					"scan_wifi",
+					"progress"
+				]
+			}
 		},
 		"write": {
 			"ubus": {
-				"luci.onboarding": [ "skip", "apply", "subscribe_passwall" ]
-			},
-			"uci": [ "onboarding", "passwall" ]
+				"luci.onboarding": [
+					"skip",
+					"apply",
+					"tune_wifi",
+					"subscribe_passwall",
+					"check_network"
+				]
+			}
+		}
+	},
+	"luci-mod-status-index": {
+		"read": {
+			"ubus": {
+				"luci.onboarding": [
+					"overview"
+				]
+			}
 		}
 	}
 }

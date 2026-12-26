@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-Hans" data-darkmode="false">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NovaXWRT · 模拟预览</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/cascade.css">
+<link rel="stylesheet" media="only screen and (max-device-width: 854px)" href="/mobile.css">
+<link rel="stylesheet" href="/novax.css">
+<style>
+body{margin:0} header .nav{display:flex;list-style:none;padding:0;margin:0}header .nav a,.brand{text-decoration:none;display:block}header #indicators{font-size:12px} .nx button {cursor:pointer} @media(max-width:780px){header .nav{flex-wrap:wrap}}
+</style>
+<body class="lang_zh_Hans">
+<header>
+<a class="brand" href="/">NovaXWRT</a>
+<ul class="nav" id="topmenu"><li><a href="/">状态</a></li><li><a href="/?view=setup">快速设置</a></li><li><a href="/?view=dns">IPv6 与 DNS</a></li><li><a href="/?view=fan">风扇控制</a></li></ul>
+<div id="indicators">模拟数据</div>
+</header>
+<div id="maincontent" class="container"><div id="view"></div></div>
+<script>
+'use strict';
+const q = new URLSearchParams(location.search);
+const page = q.get('view') || 'overview', wifi = !q.has('x86'), ready = q.has('done');
+const selected = ['overview','setup','dns','fan'].indexOf(page);
+document.querySelectorAll('#topmenu li')[selected].className='active';
+const calls = [];
+let phase = 'idle', samples = 0, mode = 'dhcp';
+const response = method => {
+	calls.push(method);
+	if (method === 'overview') {
+		samples++;
+		return { model:wifi?'GL.iNet GL-MT3600BE':'Generic x86_64',release:'25.12-SNAPSHOT', kernel:'6.12.118',
+			uptime:198000, memory:{total:536870912,available:316669952},load:[16900,14500,13620],
+			busy:97000+39*samples,total:480000+400*samples,frequency:wifi?1300000:0,leases:12,connections:438,
+			wan:true,ipv6:true,protocol:mode,wifi,dns:true,proxy:false,ppe:wifi?[41,23]:[] };
+	}
+	if (method === 'get_state') return {completed:ready,platform:{has_wifi:wifi},wan:{mode},passwall:{installed:true,enabled:phase==='enabled'},
+		wifi:{ssid:'Home-5G',ssid_2g:'Home-2G',countries:['AU','CN','DE','FR','GB','JP','US'],radios:wifi?[{name:'radio0',band:'2g'},{name:'radio1',band:'5g'}]:[]}};
+	if (method === 'scan_wifi') return {ok:true,results:[{ssid:'Lab',band:'5g',radio:'radio1',signal:-53,encryption:'sae-mixed'}]};
+	if (method === 'apply') { phase='applied'; return {ok:true,wifi_changed:wifi}; }
+	if (method === 'check_network') { phase=q.has('offline')?'offline':'ready'; return {ok:true}; }
+	if (method === 'subscribe_passwall') { phase=q.has('fail')?'import_failed':'enabled'; return {ok:true}; }
+	if (method === 'progress') return {phase,count:phase==='enabled'?3:0};
+	if (method === 'status') return {status:'auto',cpu_temp:56,wifi_temp:62,phy_temp:55,pwm_percent:36,target_percent:36,rpm:1640,
+		config:{enabled:true,mode:'auto',start_temp:55,mid_temp:65,wall_temp:76,critical_temp:85,hysteresis:3,start_percent:20,mid_percent:45,max_percent:100,manual_percent:40,poll_interval:2},
+		mosdns_running:true,mosdns_listening:true,mosdns_port:5335,static_set:{count:1,entries:['2001:db8::/32']},dyn_set:{count:0},last_apply:'14:26'};
+	if(method==='dig_test') return {ok:true,port53:{A:['192.0.2.4']},port5335:{A:['192.0.2.4']}};
+	return {ok:true};
+};
+const rpc = {declare: spec => async (...args) => {if(spec.method==='apply')mode=args[0];return response(spec.method)}};
+const poll = {add: f => setTimeout(f, 80)}, uci = {load: async () => ({})};
+const E = (tag, attrs={}, children=[]) => {
+	const el = document.createElement(tag);
+	for (const [k,v] of Object.entries(attrs)) {
+		if (typeof v==='function') el.addEventListener(k,v);
+		else if(v!=null) el.setAttribute(k,v);
+	}
+	for(const c of [].concat(children)) el.append(c);
+	return el;
+};
+const L={resource:name=>'/'+name,url:path=>path.endsWith('onboarding')?'/?view=setup&done':path.endsWith('v6dns_policy')?'/?view=dns':path.endsWith('fanctrl')?'/?view=fan':'/'};
+const form={Map:class {
+	constructor(id,title) { this.node=E('div',{},[E('h2',{},[title])]); }
+	section(a,b,c,title) {
+		const section=E('div',{'class':'cbi-section'},[E('h3',{},[title])]);this.node.append(section);
+		return {option:(type,id,label)=>{section.append(nx.line(label,nx.input(id,true,'checkbox')));return {depends(){}};}};
+	}
+	render(){return this.node}
+}};
+const baseclass={extend:o=>o},view=baseclass;
+let nx;
+async function load(path) {
+	const code = await (await fetch(path)).text();
+	return new Function('baseclass','view','nx','rpc','poll','uci','form','L','E',code)(baseclass,view,nx,rpc,poll,uci,form,L,E);
+}
+(async()=>{
+	nx = await load('/novax.js');
+	const mod = await load('/'+page+'.js');
+	document.querySelector('#view').append(await mod.render(await mod.load()));
+})().catch(err=>{document.querySelector('#view').textContent=err.message;console.error(err)});
+</script>
+</body></html>

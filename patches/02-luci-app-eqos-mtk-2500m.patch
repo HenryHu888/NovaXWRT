@@ -1,8 +1,12 @@
 --- a/package/mtk/applications/luci-app-eqos-mtk/root/usr/sbin/eqos
 +++ b/package/mtk/applications/luci-app-eqos-mtk/root/usr/sbin/eqos
-@@ -16,8 +16,8 @@ HNAT_BIND_THRESHOLD=5
- HNAT_RESTART_DELAY=3
- 
+@@ -12,12 +12,9 @@
+ MARK_CLEAR_MASK="0xffffffc0"
+ # HNAT tests bit 7 rather than an exact mark value.
+ HNAT_EXCEPTION_BIT="0x80"
+-HNAT_BIND_THRESHOLD=5
+-HNAT_RESTART_DELAY=3
+-
  QDMA_QUEUE_COUNT=64
 -QDMA_RATE_MAX=1000000
 -TOTAL_RATE_MAX=1000
@@ -11,10 +15,56 @@
  UP_SCH=2
  DL_SCH=3
  UP_QID_BASE=1
+@@ -208,39 +205,12 @@
+ }
+ 
+ enable_hnat() {
+-	local fastpath bind_rate hook_state
+-
++	# TurboACC owns hook_toggle and binding policy. Never force acceleration
++	# back on or flush unrelated flows when applying a queue configuration.
+ 	need_hnat
+-	hook_state="$(cat "$HNAT_DIR/hook_toggle")"
+-	case "$hook_state" in
+-		enabled)
+-			write_hnat "hook_toggle" "0"
+-			[ "$(cat "$HNAT_DIR/hook_toggle")" = "disabled" ] ||
+-				die "failed to disable HNAT hooks"
+-			# hnat_disable_hook() restores PPE build mode on a three-second timer.
+-			sleep "$HNAT_RESTART_DELAY"
+-			;;
+-		disabled) ;;
+-		*) die "invalid HNAT hook state: $hook_state" ;;
+-	esac
+-
+-	write_hnat "hook_toggle" "1"
+-	[ "$(cat "$HNAT_DIR/hook_toggle")" = "enabled" ] ||
+-		die "failed to enable HNAT hooks"
+-	write_hnat "hnat_setting" "1 $HNAT_BIND_THRESHOLD"
+-
+-	[ -f /etc/config/turboacc ] || return 0
+-
+-	fastpath="$(uci -q get turboacc.config.fastpath)"
+-	bind_rate="$(uci -q get turboacc.config.fastpath_mh_bind_rate)"
+-	[ "$fastpath" = "mediatek_hnat" ] &&
+-		[ "$bind_rate" = "$HNAT_BIND_THRESHOLD" ] && return 0
+-
+-	if ! uci -q set "turboacc.config.fastpath=mediatek_hnat" ||
+-	   ! uci -q set "turboacc.config.fastpath_mh_bind_rate=$HNAT_BIND_THRESHOLD" ||
+-	   ! uci -q commit turboacc; then
+-		die "failed to synchronize turboacc HNAT settings"
+-	fi
++	[ "$(uci -q get turboacc.config.fastpath)" = mediatek_hnat ] &&
++		[ "$(cat "$HNAT_DIR/hook_toggle")" = enabled ] ||
++		die "enable MediaTek HNAT before applying EQoS"
+ }
+ 
+ queue_from_slot() {
 --- a/package/mtk/applications/luci-app-eqos-mtk/root/etc/init.d/eqos
 +++ b/package/mtk/applications/luci-app-eqos-mtk/root/etc/init.d/eqos
 @@ -4,8 +4,8 @@
- START=50
+-START=50
++START=95
  USE_PROCD=1
  
 -QDMA_RATE_MAX=1000000

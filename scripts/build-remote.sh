@@ -1,72 +1,74 @@
 #!/usr/bin/env bash
+# Each invocation builds a committed snapshot in a fresh container mount.
 set -euo pipefail
-
-# Remote container-isolated build driver for dual-platform ImmortalWrt 25.12.
-# Configure your build server via environment variables or an untracked .env.local file.
-#
-# Example:
-#   BUILD_HOST=my-builder REMOTE_DIR='$HOME/immortalwrt-dual-build' ./scripts/build-remote.sh mt3600be
-
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [ -f "$REPO_ROOT/.env.local" ]; then
-	# shellcheck source=/dev/null
-	. "$REPO_ROOT/.env.local"
-fi
-
-TARGET="${1:-all}"
-BUILD_HOST="${BUILD_HOST:-your-build-server}"
-REMOTE_DIR="${REMOTE_DIR:-\$HOME/immortalwrt-dual-build}"
-CONTAINER_IMG="${CONTAINER_IMG:-localhost/openwrt-builder:ubuntu2404}"
-BUILD_JOBS="${BUILD_JOBS:-$(nproc 2>/dev/null || echo 16)}"
-
-if [ "$BUILD_HOST" = "your-build-server" ]; then
-	echo "ERROR: Please set BUILD_HOST (e.g. BUILD_HOST=my-linux-host ./scripts/build-remote.sh mt3600be)" >&2
-	exit 1
-fi
-
-run_target() {
-	local tgt="$1"
-	echo "==> Syncing customization project to ${BUILD_HOST}:${REMOTE_DIR}/custom ..."
-	rsync -avz --delete \
-		--exclude='.git' \
-		--exclude='output' \
-		--exclude='.env' \
-		--exclude='.env.local' \
-		"$REPO_ROOT/" "${BUILD_HOST}:${REMOTE_DIR}/custom/"
-
-	echo "==> Building target '${tgt}' inside Ubuntu 24.04 container on ${BUILD_HOST} ..."
-	ssh "$BUILD_HOST" "REMOTE_DIR=${REMOTE_DIR} TARGET=${tgt} CONTAINER_IMG=${CONTAINER_IMG} BUILD_JOBS=${BUILD_JOBS} bash -s" <<'REMOTE_EOF'
-set -euo pipefail
-eval "WORK_DIR=${REMOTE_DIR}"
-mkdir -p "$WORK_DIR/ccache"
-
-podman run --rm --userns=keep-id --security-opt label=disable \
-	-v "$WORK_DIR:/work:Z" \
-	-e CCACHE_DIR=/work/ccache \
-	-e FORCE_UNSAFE_CONFIGURE=0 \
-	"$CONTAINER_IMG" \
-	bash -euo pipefail -c "
-		cd /work/src
-		/work/custom/scripts/apply-patches.sh /work/src /work/ext
-		/work/custom/scripts/prepare-files.sh ${TARGET} /work/src
-		cp -f /work/custom/configs/${TARGET}.config /work/src/.config
-		make defconfig
-		make download -j16
-		make -j${BUILD_JOBS}
-	"
-REMOTE_EOF
-}
-
-case "$TARGET" in
-	mt3600be|x86_64)
-		run_target "$TARGET"
-		;;
-	all)
-		run_target mt3600be
-		run_target x86_64
-		;;
-	*)
-		echo "Usage: $0 [mt3600be|x86_64|all]" >&2
-		exit 1
-		;;
+cd "$(dirname "$0")/.."
+case "${1:-all}" in
+	mt3600be|x86_64) targets=("$1") ;;
+	all) targets=(mt3600be x86_64) ;;
+	*) printf 'Usage: %s [all|mt3600be|x86_64]\n' "$0" >&2; exit 2 ;;
 esac
+# Keep the SSH destination in the caller's environment, outside the source archive.
+if [[ ! "${NOVAXWRT_BUILD_HOST:-}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
+	printf '%s\n' 'Set NOVAXWRT_BUILD_HOST to the SSH alias of your Linux build host.' >&2
+	exit 2
+fi
+remote=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ClearAllForwardings=yes "$NOVAXWRT_BUILD_HOST")
+rev=$(git rev-parse HEAD)
+for target in "${targets[@]}"; do
+	tag=$("${remote[@]}" 'umask 077; cd "$HOME"; mktemp -d novax-build.XXXXXXXX')
+	[[ "$tag" =~ ^novax-build\.[[:alnum:]]{8}$ ]]
+	echo "$tag $rev $target"
+	git archive "$rev" | "${remote[@]}" "cd '$tag' && mkdir custom && tar xf - -C custom"
+	"${remote[@]}" "cd '$tag' && podman run --pull=never --rm --userns=keep-id --security-opt label=disable \
+		-v \"\$PWD:/work\" -w /work -i -e TARGET='$target' -e REV='$rev' \
+		localhost/openwrt-builder:ubuntu2404 bash -se" <<'BUILD'
+set -euo pipefail
+. /etc/os-release
+[[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]]
+/work/custom/scripts/sources.sh "/work/$TARGET"
+cd "/work/$TARGET/src"
+/work/custom/scripts/apply-patches.sh "$PWD" ../ext
+/work/custom/scripts/prepare-files.sh "$TARGET" "$PWD"
+cp /work/custom/configs/"$TARGET".config .config
+printf '%s\n' "$REV" > files/etc/novaxwrt_version
+make defconfig
+! grep -Eq '^CONFIG_PACKAGE_.*fullcone.*=y' .config || exit 1
+make -j12 download
+make -j16
+mkdir -p ../output
+cp -a bin/targets/*/*/. ../output/
+cp .config ../output/build.config
+printf '%s\n' "$REV" > ../output/revision
+cmp ../output/revision build_dir/target-*/root-*/etc/novaxwrt_version
+cd ../output
+sha256sum -c sha256sums
+shopt -s nullglob
+require_one() { [[ $# == 1 && -s "$1" ]]; }
+require_one *.manifest
+for pkg in luci-app-novax-devices luci-app-vantage luci-theme-vantage luci-app-onboarding \
+	luci-app-v6dns-policy luci-app-passwall ip-bridge mosdns sing-box firewall4; do
+	grep -q "^$pkg - " *.manifest
+done
+if [[ "$TARGET" == x86_64 ]]; then
+	require_one *-squashfs-combined-efi.img.gz
+	require_one *-squashfs-combined-efi.qcow2
+	gzip -dc *-efi.img.gz | dd bs=1M conv=sparse of=../verify.raw status=none
+	python3 /work/custom/tests/check-gpt.py ../verify.raw
+	qemu-img check *-efi.qcow2
+	qemu-img compare -f raw -F qcow2 ../verify.raw *-efi.qcow2
+	rm ../verify.raw
+else
+	require_one *gl-mt3600be-initramfs-kernel.bin
+	require_one *gl-mt3600be-squashfs-sysupgrade.bin
+	grep -q '^kmod-mt_wifi7 - ' *.manifest
+	../src/staging_dir/host/bin/fwtool -i image.json *-sysupgrade.bin
+	grep -q '"glinet,gl-mt3600be"' image.json
+fi
+artifacts=(*.{bin,img.gz,qcow2,qcow2.gz,manifest})
+(( ${#artifacts[@]} > 1 ))
+sha256sum revision "${artifacts[@]}" > checksums.tmp
+test -s checksums.tmp
+mv checksums.tmp SHA256SUMS
+sha256sum -c SHA256SUMS
+BUILD
+done

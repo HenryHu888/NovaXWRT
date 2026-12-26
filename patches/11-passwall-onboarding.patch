@@ -1,0 +1,214 @@
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/subscribe.lua
+@@ -37,5 +37,5 @@
+ 	if arg[3] ~= "cron" then
+ 		api.log("订阅或规则更新正在运行，本次请求跳过。")
+-		os.exit(0)
++		os.exit(arg[3] == "novax" and 75 or 0)
+ 	end
+ 	local running = ({s = "订阅", r = "规则更新"})[update_lock:read(1)] or "订阅/规则更新"
+@@ -50,5 +50,27 @@
+ update_lock:write("s")
+ update_lock:seek(0)
+-api.uci:revert(c_config)
++local wizard = arg[1] == "start" and arg[2] == "sub_novax" and arg[3] == "novax"
++local imported = 0
++if wizard then
++	-- LuCI's ubus cursor ignores confdir. The native cursor and a distinct
++	-- package name isolate both the working file and any pending CLI deltas.
++	local dir = "/var/run/novax-job"
++	c_config = "novax_import"
++	uci = require("uci").cursor(dir, dir .. "/delta")
++	assert(uci:set_conf2dir(""))
++	assert(uci:load(c_config))
++	api.uci, api.c_config = uci, c_config
++	uci_set = function(id, key, value)
++		if not key then return assert(uci:set(c_config, id, value)) end
++		if type(value) == "number" then value = tostring(value) end
++		if #value == 0 then return uci_del(id, key) end
++		return assert(uci:set(c_config, id, key, value))
++	end
++	uci_save = function()
++		assert(uci:commit(c_config))
++	end
++else
++	api.uci:revert(c_config)
++end
+ math.randomseed(os.time() + math.floor(os.clock() * 1000))
+ local restart_required = false
+@@ -135,4 +157,5 @@
+ 
+ local log = function(...)
++	if wizard then return end
+ 	if log_buffer then
+ 		local n = select("#", ...)
+@@ -1898,5 +1921,5 @@
+ 	if not url or url == "" then return 22, 404 end
+ 	local curl_args = {
+-		"-fskL",
++		"-fsL",
+ 		"--retry 3",
+ 		"--connect-timeout 3",
+@@ -2246,5 +2269,12 @@
+ 			end
+ 			-- 整个节点创建时只传一次字段表；ubus UCI 合并为一次请求，原生 UCI 也支持此接口。
+-			uci:section(c_config, "nodes", api.gen_random_char(), values)
++			if wizard then
++				local id = api.gen_random_char()
++				assert(not uci_get(id))
++				uci_set(id, nil, "nodes")
++				for k, v in pairs(values) do uci_set(id, k, v) end
++			else
++				uci:section(c_config, "nodes", api.gen_random_char(), values)
++			end
+ 		end
+ 	end
+@@ -2377,5 +2407,21 @@
+ 		local subscribe_list = {}
+ 		local fail_list = {}
+-		if arg[2] ~= "all" then
++		if wizard then
++			local req = assert(jsonParse(fs.readfile("/var/run/novax-job/request")))
++			local previous = uci_get("sub_novax")
++			assert(not previous or previous[".type"] == "subscribe_list")
++			local sub = {
++				[".name"] = "sub_novax", remark = req.remark, url = req.url,
++				allowInsecure = "0", auto_update = "1", week_update = "7", time_update = "4",
++				user_agent = "v2rayN/7.0", access_mode = "direct", filter_keyword_mode = "global"
++			}
++			-- Do not overwrite another subscription sharing a group name.
++			uci_foreach("subscribe_list", function(other)
++				if other[".name"] ~= "sub_novax" and (other.remark or ""):lower() == sub.remark:lower() then
++					error("duplicate group")
++				end
++			end)
++			subscribe_list[1] = sub
++		elseif arg[2] ~= "all" then
+ 			string.gsub(arg[2], '[^' .. "," .. ']+', function(w)
+ 				subscribe_list[#subscribe_list + 1] = uci_get(w) or {}
+@@ -2396,7 +2442,10 @@
+ 
+ 			local url_is_local
+-			if fs.access(url) then
++			if wizard then
++				-- The helper downloads via verified HTTPS, outside rpcd and before this lock.
++				tmp_file = "/var/run/novax-job/subscription"
++			elseif fs.access(url) then
+ 				-- debug, reads local files.
+-				log('正在订阅:【' .. remark .. '】' .. url)
++				log('正在订阅:【' .. remark .. '】')
+ 				url_is_local = true
+ 				tmp_file = url
+@@ -2405,5 +2454,5 @@
+ 				local access_mode = value.access_mode
+ 				local result = (not access_mode) and "自动" or (access_mode == "direct" and "直连" or (access_mode == "proxy" and "代理" or "自动"))
+-				log('正在订阅:【' .. remark .. '】' .. url .. ' [' .. result .. ']')
++				log('正在订阅:【' .. remark .. '】' .. ' [' .. result .. ']')
+ 				tmp_file = "/tmp/" .. cfgid
+ 				local return_code
+@@ -2485,5 +2534,23 @@
+ 			end
+ 		end
++		if wizard then
++			local result = nodeResult[1]
++			if not result or not result.md5 or result.md5 == "" then return end
++			local sub = result.sub_cfg
++			uci_set("sub_novax", nil, "subscribe_list")
++			for key, val in pairs(sub) do
++				if key ~= ".name" and type(val) == "string" then uci_set("sub_novax", key, val) end
++			end
++		end
+ 		local nodes_changed = update_node(0)
++		if wizard and nodes_changed then
++			local result = nodeResult[1]
++			assert(uci_get("novax_auto", "protocol") == "_urltest")
++			uci_set("novax_auto", "node_group", UrlEncode(result.remark))
++			uci_set("novax_auto", "node_add_mode", "batch")
++			uci_set("@global[0]", "node", "novax_auto")
++			uci_set("@global[0]", "enabled", "1")
++			imported = #result.list
++		end
+ 		local info_changed = update_subscribe_info()
+ 		-- 节点、引用关系和 MD5 必须在同一次提交中保存。
+@@ -2505,5 +2572,5 @@
+ if arg[1] == "start" then
+ 	log('开始订阅...')
+-	xpcall(execute, function(e)
++	local completed = xpcall(execute, function(e)
+ 		flush_log_buffer()
+ 		log(e)
+@@ -2513,4 +2580,12 @@
+ 		log('订阅发生错误。')
+ 	end)
++	if wizard then
++		if not completed or not restart_required or imported < 1 then os.exit(1) end
++		-- Keep the fcntl lock through publication, activation and recovery.
++		-- novax-setup holds the service flock and closes its fd in this child.
++		local rc = os.execute("ucode /usr/share/onboarding/import.uc " .. imported)
++		update_lock:close()
++		os.exit(rc == 0 and 0 or 76)
++	end
+ 	log('订阅完毕...\n')
+ elseif arg[1] == "add" then
+--- a/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
++++ b/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
+@@ -2,4 +2,9 @@
+ 
+ START=99
++# Only rebuild the DNS chain when its actual SOCKS availability changes.
++sync_novax_dns() {
++	[ -x /usr/sbin/v6dns-policy-apply ] || return 0
++	/usr/sbin/v6dns-policy-apply sync >/dev/null 2>&1 || true
++}
+ STOP=15
+ 
+@@ -45,4 +50,5 @@
+ 	"$APP_FILE" start "$2" 9>&-
+ 	unset_lock
++	sync_novax_dns
+ }
+ 
+@@ -51,4 +57,5 @@
+ 	"$APP_FILE" stop "$2" 9>&-
+ 	unset_lock
++	sync_novax_dns
+ }
+ 
+@@ -78,4 +85,5 @@
+ 	"$APP_FILE" start "$action" 9>&-
+ 	unset_lock
++	sync_novax_dns
+ }
+ 
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_dnsmasq.lua
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/helper_dnsmasq.lua
+@@ -20,7 +20,13 @@
+ end
+ 
++-- The wizard publishes a single verified PassWall file. During this
++-- restart keep the round-trip inside logic_restart() in the same process,
++-- without committing the administrator's pending changes in PassWall.
++local setup = os.getenv("NOVAX_SETUP") == "1"
++local saved_servers
+ local function backup_servers()
+ 	local DNSMASQ_DNS = api.uci_get("dhcp", "@dnsmasq[0]", "server")
+ 	if DNSMASQ_DNS and #DNSMASQ_DNS > 0 then
++		if setup then saved_servers = DNSMASQ_DNS; return end
+ 		api.uci_set_c("@global[0]", "dnsmasq_servers", DNSMASQ_DNS)
+ 		api.uci_save_c(true)
+@@ -37,10 +43,13 @@
+ 	end
+ 	local OLD_SERVER = api.uci_get(api.c_config, "@global[0]", "dnsmasq_servers")
++	if setup then OLD_SERVER = saved_servers end
+ 	if OLD_SERVER and #OLD_SERVER > 0 then
+ 		for k, v in ipairs(OLD_SERVER) do
+ 			tinsert(dns_table, v)
+ 		end
+-		api.uci_del_c("@global[0]", "dnsmasq_servers")
+-		api.uci_save_c(true)
++		if not setup then
++			api.uci_del_c("@global[0]", "dnsmasq_servers")
++			api.uci_save_c(true)
++		end
+ 	end
+ 	if dns_table and #dns_table > 0 then

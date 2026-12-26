@@ -1,0 +1,8 @@
+base https://github.com/chasey-dev/immortalwrt-mt798x-rebase.git c98177b34b330217b1a32b2cb693e44e93dd0a35
+mosdns https://github.com/sbwml/luci-app-mosdns.git a8a6caffe04167dbb17407a63463eb4ce7243873
+packages https://github.com/immortalwrt/packages.git d9d90fbce5d96da98e82d631cdc9601fca70882b
+luci https://github.com/immortalwrt/luci.git 5dac2a419ba34bf1c300a7aa54e0afc09489515d
+routing https://github.com/openwrt/routing.git 18ad6f336f51da1734102d361dd3fddb0f1b4822
+telephony https://github.com/openwrt/telephony.git c58ec5a6703966dcccb53d0919698c8aba3a9ef5
+video https://github.com/openwrt/video.git 094bf58da6682f895255a35a84349a79dab4bf95
+vantage https://github.com/anothaDev/luci-theme-vantage.git ddccdf3108eebf44edc9e320734b8a24f5a98160

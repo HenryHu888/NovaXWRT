@@ -1,12 +1,12 @@
 'use strict';
 'require view';
 'require form';
+'require novax as nx';
 'require validation';
 
 return view.extend({
 	render: function() {
-		const m = new form.Map('v6dns_policy', _('Forced DNS Records'),
-			_('Define custom static A or AAAA record overrides. Each rule is isolated by query type (qtype 1 / qtype 28) so normal records of the other address family are preserved unless explicitly blocked.'));
+		const m = new form.Map('v6dns_policy', _('Forced DNS Records'));
 
 		const s = m.section(form.GridSection, 'override', _('Forced A / AAAA Override Rules'));
 		s.addremove = true;
@@ -20,6 +20,7 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.option(form.ListValue, 'match_type', _('Match Type'));
+		o.modalonly = true;
 		o.value('full', _('Exact domain (full)'));
 		o.value('domain', _('Domain suffix (domain)'));
 		o.default = 'full';
@@ -53,13 +54,13 @@ return view.extend({
 			return true;
 		};
 
-		o = s.option(form.Flag, 'block_other_family', _('Block Other Family'),
-			_('When checked, returns RCODE 0 empty answer for the opposite record type (e.g. blocks A when forcing AAAA so clients use IPv6 100%).'));
+		o = s.option(form.Flag, 'block_other_family', _('Block Other Family'));
+		o.modalonly = true;
 		o.default = '0';
 		o.rmempty = false;
 
-		o = s.option(form.Flag, 'allow_fw_ipv6', _('Sync to Firewall IPv6 Allowlist'),
-			_('Automatically add this IPv6 /128 address to @ipv6_allow_static (effective for AAAA records).'));
+		o = s.option(form.Flag, 'allow_fw_ipv6', _('Sync to Firewall IPv6 Allowlist'));
+		o.modalonly = true;
 		o.default = '1';
 		o.depends('record_type', 'AAAA');
 		o.rmempty = false;
@@ -67,7 +68,8 @@ return view.extend({
 		o = s.option(form.Value, 'remark', _('Remark'));
 		o.placeholder = _('Optional note');
 		o.optional = true;
+		o.modalonly = true;
 
-		return m.render();
+		return m.render().then(node => nx.page('rules', [node]));
 	}
 });

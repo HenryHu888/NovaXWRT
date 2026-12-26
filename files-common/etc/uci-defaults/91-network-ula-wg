@@ -1,5 +1,16 @@
 #!/bin/sh
 
+# Reconcile the r3 PPPoE defaults without changing explicit IPv6 opt-outs.
+if [ "$(uci -q get network.wan.proto)" = pppoe ] &&
+   [ "$(uci -q get network.wan6.proto)" = dhcpv6 ] &&
+   [ "$(uci -q get network.wan6.device)" = '@wan' ] &&
+   [ "$(uci -q get network.wan6.disabled)" != 1 ] &&
+   [ "$(uci -q get network.wan6.auto)" != 0 ]; then
+	case "$(uci -q get network.wan.ipv6)" in
+		auto|'') uci -q set network.wan.ipv6='1' ;;
+	esac
+fi
+
 uci -q batch <<-EOF
 	set network.lan.ipaddr='10.0.0.1'
 	set network.lan.netmask='255.255.255.0'

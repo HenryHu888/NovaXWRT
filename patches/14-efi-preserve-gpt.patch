@@ -1,0 +1,35 @@
+--- a/scripts/gen_image_generic.sh
++++ b/scripts/gen_image_generic.sh
+@@ -9,7 +9,12 @@
+ OUTPUT="$1"
+ KERNELSIZE="$2"
+ KERNELDIR="$3"
+-KERNELPARTTYPE=${KERNELPARTTYPE:-83}
++# ptgen maps 0xef to the EFI System Partition GUID.
++if [ -n "$GUID" ]; then
++    KERNELPARTTYPE=${KERNELPARTTYPE:-ef}
++else
++    KERNELPARTTYPE=${KERNELPARTTYPE:-83}
++fi
+ ROOTFSSIZE="$4"
+ ROOTFSIMAGE="$5"
+ ROOTFSPARTTYPE=${ROOTFSPARTTYPE:-83}
+@@ -20,8 +25,8 @@
+ head=16
+ sect=63
+ 
+-# create partition table
+-set $(ptgen -o "$OUTPUT" -h $head -s $sect ${GUID:+-g} -t "${KERNELPARTTYPE}" -p "${KERNELSIZE}m${PARTOFFSET:+@$PARTOFFSET}" -t "${ROOTFSPARTTYPE}" -p "${ROOTFSSIZE}m" ${ALIGN:+-l $ALIGN} ${SIGNATURE:+-S 0x$SIGNATURE} ${GUID:+-G $GUID})
++# -d 0 writes the alternate GPT immediately after the final partition.
++set $(ptgen -o "$OUTPUT" -h $head -s $sect ${GUID:+-g -d 0} -t "${KERNELPARTTYPE}" -p "${KERNELSIZE}m${PARTOFFSET:+@$PARTOFFSET}" -t "${ROOTFSPARTTYPE}" -p "${ROOTFSSIZE}m" ${ALIGN:+-l $ALIGN} ${SIGNATURE:+-S 0x$SIGNATURE} ${GUID:+-G $GUID})
+ 
+ KERNELOFFSET="$(($1 / 512))"
+ KERNELSIZE="$2"
+@@ -50,7 +55,6 @@
+ dd if="$ROOTFSIMAGE" of="$OUTPUT" bs=512 seek="$ROOTFSOFFSET" conv=notrunc
+ 
+ if [ -n "$GUID" ]; then
+-    [ -n "$PADDING" ] && dd if=/dev/zero of="$OUTPUT" bs=512 seek="$((ROOTFSOFFSET + ROOTFSSIZE))" conv=notrunc count="$sect"
+     mkfs.fat --invariant -n kernel -C "$OUTPUT.kernel" -S 512 "$((KERNELSIZE / 1024))"
+     LC_ALL=C dos_dircopy "$KERNELDIR" /
+ else

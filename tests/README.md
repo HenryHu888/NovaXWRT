@@ -1,0 +1,104 @@
+# 测试说明
+
+构建环境为 Ubuntu 24.04。本版 x86_64 网络回归使用 QEMU TCG 和隔离网络。请只在专用测试环境中使用可信固件和合成输入。
+
+| 变量 | 内容 |
+| --- | --- |
+| `PROJECT` | 含 tests 的仓库副本 |
+| `MT`、`X86` | 两个已完成构建的底层源码目录 |
+| `NATIVE` | 测试专用原生 ucode、UCI、ubus、libubox 安装前缀 |
+| `OUT` | x86_64 交付目录，含 revision 文件和两种 EFI 镜像 |
+
+## 版本及完整性
+
+在源码根目录运行第一条命令。第二条用于在已下载完整发布附件的目录核对文件。仅下载某个平台时可使用对应的 `sha256sums-mt3600be.txt` 或 `sha256sums-x86_64.txt`。
+
+```sh
+sha256sum -c docs/build-inputs.sha256
+(cd "$RELEASE" && sha256sum -c sha256sums.txt)
+```
+
+[check-gpt.py](check-gpt.py) 接受解压后的磁盘。构建脚本会校验分区表，再用 qemu-img 检查 QCOW2 并比较两份磁盘。
+
+## UCI、PPP 和 SDK
+
+测试容器中的原生解释器、库和 datconf 取自本次构建树的同版源码。原生库应提供 fs、uci 和 ubus 模块。执行以下命令只需已有成品树和原生测试前缀。
+
+```sh
+set -eu
+export PATH="$NATIVE/bin:$NATIVE/sbin:$PATH"
+export LD_LIBRARY_PATH="$NATIVE/lib:$NATIVE/lib64"
+export UCODE_LIB="$NATIVE/lib/ucode"
+python3 "$PROJECT/tests/check-uci.py"
+for tree in "$MT" "$X86"; do
+    sh "$PROJECT/tests/check-ppp.sh" "$tree"/build_dir/target-*/root-*/lib/netifd/proto/ppp.sh
+done
+```
+
+UCI 使用临时配置和真实解析器，替换改密、重载与网络操作。PPP 测试抽取成品脚本中的 ppp_generic_setup，替换 netifd 输入、UCI 读取及 pppd 启动，断言实际拼出的 IPv6 与 AUTOIPV6 参数。它不会发起拨号。
+
+用成品目录中的 converter.uc、配置模式和同源 C 模块测试 DAT 转换。仅为测试副本重定位模式文件目录。
+
+```sh
+set -eu
+work=$(mktemp -d)
+mkdir "$work/mtwifi"
+root=$(echo "$MT"/build_dir/target-*/root-mediatek)
+d=$(echo "$MT"/build_dir/target-*/datconf/datconf)
+k="$d/../kvcutil"
+cp "$root/usr/share/ucode/mtwifi/converter.uc" "$work/mtwifi/"
+sed "s@/usr/share/schema/mtwifi@$root/usr/share/schema/mtwifi@g" \
+    "$root/usr/share/ucode/mtwifi/defaults.uc" >"$work/mtwifi/defaults.uc"
+gcc '-DL1PROFILE_PATH="/etc/wireless/l1profile.dat"' -DMAX_VALUE_INDEX=64 -shared -fPIC \
+    -I"$NATIVE/include" -I"$d" -I"$k" "$d/ucode/datconf.c" "$d/libdatconf.c" \
+    "$k/libkvcutil.c" -L"$NATIVE/lib" -lucode -o "$work/datconf.so"
+ucode -L "$UCODE_LIB/*.so" -L "$work/*.so" -L "$work/*.uc" "$PROJECT/tests/check-mtwifi.uc"
+```
+
+## 隔离启动
+
+[isolated-x86.py](isolated-x86.py) 每次生成随机管理密码、临时证书和磁盘副本。只连接两个 QEMU 内部 hub，无外部网卡后端。固件内的两个额外网卡分别交给模拟客户端和 ISP 网络命名空间。测试根证书只加入该虚拟机副本。测试脚本只返回步骤和结果，进程退出后清除临时数据。
+
+在 Ubuntu 24.04 容器中用已有 Go 工具链编译仅依赖标准库的 [模拟服务](isolated-isp.go)。将输出放在本次专用目录中，再从同一开发机上启动测试。
+
+```sh
+CGO_ENABLED=0 GOPROXY=off GO111MODULE=off go build -trimpath -ldflags '-s -w' \
+    -o mock-isp "$PROJECT/tests/isolated-isp.go"
+```
+
+```sh
+python3 "$PROJECT/tests/isolated-x86.py" "$OUT"/*-efi.qcow2 ./mock-isp "$(cat "$OUT/revision")"
+```
+
+需要 qemu-system-x86_64、OpenSSL 和同一套 OVMF_CODE.fd、OVMF_VARS.fd 或对应的 _4M 版本，可用 `--ovmf` 指定固件所在目录。默认使用 KVM。在 ARM64 Linux 或没有 x86 KVM 的机器上，使用 `GOOS=linux GOARCH=amd64` 交叉编译上面的模拟服务，给两个启动脚本传入 `--accel tcg`。TCG 模式只放宽宿主等待时间，保持原有网络隔离和检查条件。
+
+```sh
+python3 "$PROJECT/tests/isolated-x86.py" "$OUT"/*-efi.qcow2 ./mock-isp "$(cat "$OUT/revision")" \
+    --ovmf /usr/share/OVMF --accel tcg
+python3 "$PROJECT/tests/novax-devices-qemu.py" "$OUT"/*-efi.qcow2 ./mock-isp "$(cat "$OUT/revision")" \
+    --ovmf /usr/share/OVMF --accel tcg
+```
+
+启动时 QEMU 会提示两个 hub 与宿主网络断开，这是预期状态。[guest-check.sh](guest-check.sh) 由虚拟机从只读夹具盘载入，切勿在路由器或开发机上直接执行。
+
+默认发出系统 reboot。若需验证正常关机再启动后的持久性，增加 `--power-cycle`，来宾正常关机后用同一磁盘副本和 EFI 变量重新启动 QEMU。两种路径都在第二次启动后等待 PassWall 启动和 WAN 上线触发的异步重载完成，再核验真实转发。TCG 的引导等待与业务检查有独立的超时，控制台仅记录已知的阶段名。
+
+两个脚本默认用 `--scenario full` 依次注入格式错误、代理断连和 DoH 503，再恢复同一模拟订阅并重启。用 `--scenario fresh` 验证正常首导，`--scenario proxy` 或 `--scenario doh` 分别只注入一次故障。`--scenario hot` 先让两个探测域收到 TTL 300 的直连 A，确认 503 触发回滚且直连可用，再验证恢复后获得不同的 DoH 应答。模拟 ISP 的端点自检与路由器业务请求分开计数。额外客户端的转发探针使用单独的环回目标，避免直连域和分流域共用应答地址干扰出口计数。
+
+模拟 ISP 通过 DHCP、RA、DNS、HTTPS、DoH 和 SOCKS 服务覆盖成功及故障场景。部分地址用公有地址形式以保留 dnsmasq 重绑定防护，均只存在于无出口虚拟机的模拟 ISP 上。测试用 HTTPS 服务返回无效内容、不可达的代理端口和可用节点三种结果。DoH 起初返回错误，单独开启后模拟恢复。重启后再次检查登录、代理和客户端网络。
+
+## 本机 LuCI 预览
+
+成品主题的预览和移动开关回归见 [Vantage](../docs/vantage.md#本地复现)。以下简化页面可用于单独调试表单。
+
+```sh
+python3 tests/preview.py --bootstrap "$BOOTSTRAP"
+```
+
+`BOOTSTRAP` 指向已锁定 LuCI 主题中的 `htdocs/luci-static/bootstrap` 目录。服务只绑定回环地址，允许访问指定页面、资源和模拟数据。可省略主题参数预览交互，此时不加载上游样式。
+
+- [首页](http://127.0.0.1:18642/) · [快速设置](http://127.0.0.1:18642/?view=setup) · [x86 界面](http://127.0.0.1:18642/?view=setup&x86)
+- [离线](http://127.0.0.1:18642/?view=setup&done&offline#subscription) · [导入失败](http://127.0.0.1:18642/?view=setup&done&fail#subscription) · [导入成功](http://127.0.0.1:18642/?view=setup&done#subscription)
+- [IPv6 与 DNS](http://127.0.0.1:18642/?view=dns) · [风扇控制](http://127.0.0.1:18642/?view=fan)
+
+只填写模拟数据。浏览器测试示例使用 `https://example.invalid/fixture`。预览页不会请求该地址，也不保存输入。

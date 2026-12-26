@@ -1,0 +1,72 @@
+--- a/feeds/luci/collections/luci-light/Makefile
++++ b/feeds/luci/collections/luci-light/Makefile
+@@ -11,5 +11,5 @@
+ 
+ LUCI_TITLE:=LuCI interface with Uhttpd as Webserver (light)
+-LUCI_DESCRIPTION:=Light OpenWrt set including admin support and the default Bootstrap theme
++LUCI_DESCRIPTION:=Light OpenWrt set including admin support and the default Vantage theme
+ LUCI_DEPENDS:= \
+ 	+IPV6:luci-proto-ipv6 \
+@@ -17,5 +17,5 @@
+ 	+luci-mod-admin-full \
+ 	+luci-proto-ppp \
+-	+luci-theme-bootstrap \
++	+luci-theme-vantage \
+ 	+rpcd-mod-rrdns \
+ 	+uhttpd \
+--- a/feeds/luci/collections/luci-layer2/Makefile
++++ b/feeds/luci/collections/luci-layer2/Makefile
+@@ -11,8 +11,8 @@
+ 
+ LUCI_TITLE:=LuCI interface for layer-2 devices, using Uhttpd (layer-2)
+-LUCI_DESCRIPTION:=Layer-2 OpenWrt set including admin support and the default Bootstrap theme
++LUCI_DESCRIPTION:=Layer-2 OpenWrt set including admin support and the default Vantage theme
+ LUCI_DEPENDS:= \
+ 	+luci-mod-admin-full \
+-	+luci-theme-bootstrap \
++	+luci-theme-vantage \
+ 	+rpcd-mod-rrdns \
+ 	+uhttpd \
+--- a/feeds/luci/collections/luci-nginx/Makefile
++++ b/feeds/luci/collections/luci-nginx/Makefile
+@@ -11,5 +11,5 @@
+ 
+ LUCI_TITLE:=LuCI interface with Nginx as Webserver
+-LUCI_DESCRIPTION:=Standard OpenWrt set including full admin with ppp support and the default Bootstrap theme
++LUCI_DESCRIPTION:=Standard OpenWrt set including full admin with ppp support and the default Vantage theme
+ LUCI_DEPENDS:= \
+ 	+IPV6:luci-proto-ipv6 \
+@@ -18,5 +18,5 @@
+ 	+luci-mod-admin-full \
+ 	+luci-proto-ppp \
+-	+luci-theme-bootstrap \
++	+luci-theme-vantage \
+ 	+nginx \
+ 	+nginx-mod-luci \
+--- a/feeds/luci/modules/luci-base/root/etc/config/luci
++++ b/feeds/luci/modules/luci-base/root/etc/config/luci
+@@ -1,5 +1,5 @@
+ config core main
+ 	option lang auto
+-	option mediaurlbase /luci-static/bootstrap
++	option mediaurlbase /luci-static/vantage
+ 	option resourcebase /luci-static/resources
+ 	option ubuspath /ubus/
+--- a/feeds/luci/modules/luci-base/ucode/template/header.ut
++++ b/feeds/luci/modules/luci-base/ucode/template/header.ut
+@@ -6,4 +6,6 @@
+ {%
+ 	include(`themes/${theme}/header`);
++	if (theme == 'vantage' && ctx.authsession)
++		include('novax-notices');
+ -%}
+ 
+--- a/feeds/vantage/luci-app-vantage/root/usr/share/luci/menu.d/zz-luci-app-vantage.json
++++ b/feeds/vantage/luci-app-vantage/root/usr/share/luci/menu.d/zz-luci-app-vantage.json
+@@ -2,5 +2,5 @@
+ 	"admin/dashboard": {
+ 		"title": "Dashboard",
+-		"order": 1,
++		"order": 15,
+ 		"action": {
+ 			"type": "view",

@@ -1,0 +1,94 @@
+#!/bin/sh
+# rpcd never waits for network changes, reachability tests or a download.
+set -eu
+umask 077
+job=/var/run/novax-job
+state=/var/run/novax-state
+cd "$job"
+phase=failed
+count=0
+finish() {
+	trap - EXIT INT TERM
+	set +e
+	printf '%s %s\n' "$phase" "$count" > "$state"
+	rm -f request curl.conf subscription previous novax_import delta/novax_import result
+	rmdir delta 2>/dev/null || :
+	rmdir "$job"
+}
+trap finish EXIT
+trap 'exit 1' INT TERM
+
+resolves() {
+	dig +short +tries=1 +time=3 @127.0.0.1 "$1" A | grep -Eq '^[0-9.]+$'
+}
+
+probe() {
+	phase=offline
+	case "$(uci -q get onboarding.config.mode || :)" in
+		wisp) iface=wwan ;;
+		bypass) iface=lan ;;
+		*) iface=wan ;;
+	esac
+	[ "$(ubus call "network.interface.$iface" status | jsonfilter -e '@.up')" = true ]
+	ip -4 route show default | grep -q '^default '
+	phase=dns
+	resolves connect.rom.miui.com
+	phase=internet
+	[ "$(curl -4 -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 6 https://connect.rom.miui.com/generate_204)" = 204 ]
+	phase=ready
+}
+
+case "$1" in
+	radio)
+		phase=reload_failed
+		sleep 2
+		wifi reload
+		phase=applied
+		;;
+	apply|wifi)
+		phase=reload_failed
+		# Deliver the RPC response before taking down a wireless connection.
+		sleep 2
+		/etc/init.d/network reload
+		/etc/init.d/dnsmasq reload
+		/etc/init.d/odhcpd reload
+		/etc/init.d/firewall reload
+		if [ "$1" = wifi ]; then wifi reload; fi
+		phase=applied
+		;;
+	check) probe ;;
+	import)
+		phase=concurrent
+		[ "$(uci -q get passwall.@global[0].enabled)" = 0 ]
+		[ -z "$(uci -q changes passwall)" ]
+		cat /etc/config/passwall > previous
+		probe
+		phase=import_failed
+		# Never pass a subscription URL as a shell command, process argument or log line.
+		url="$(jsonfilter -i request -e '@.url')"
+		printf 'url = "%s"\n' "$url" > curl.conf
+		curl -q -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 \
+			--max-filesize 4194304 --connect-timeout 5 --max-time 24 \
+			-A 'v2rayN/7.0' --config curl.conf -o subscription
+		[ -s subscription ]
+		# Same order as novax-device-apply. The Lua child keeps the native
+		# update lock through activation. Daemons must not inherit fd 9.
+		phase=busy
+		exec 9>/var/lock/passwall.lock
+		flock -xn 9
+		phase=storage
+		mkdir delta
+		cat previous > novax_import
+		phase=import_failed
+		grep -q '/usr/share/onboarding/import.uc' /usr/share/passwall/subscribe.lua
+		if lua /usr/share/passwall/subscribe.lua start sub_novax novax 9>&-; then
+			if [ -s result ]; then read -r phase count < result; else phase=restore_failed; fi
+		else
+			case "$?" in
+				75) phase=busy ;;
+				76) phase=restore_failed ;;
+			esac
+		fi
+		;;
+	*) exit 2 ;;
+esac

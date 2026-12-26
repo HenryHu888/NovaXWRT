@@ -42,7 +42,7 @@ calc_curve_percent() {
 }
 
 soft_stop() {
-	write_pwm_percent "$COOLING_DEV" 0 >/dev/null 2>&1 || true
+	write_pwm_percent "$COOLING_DEV" 100 >/dev/null 2>&1 || true
 	rm -f "$PID_FILE"
 	exit 0
 }
@@ -51,7 +51,7 @@ main() {
 	ensure_run_dir
 	printf '%s\n' "$$" > "$PID_FILE"
 	COOLING_DEV="$(get_cooling_device || true)"
-	local hwmon fail_count=0 cpu_t wifi_t phy_t max_t percent pwm rpm status t
+	local hwmon cpu_t wifi_t phy_t max_t percent pwm rpm status t
 
 	hwmon="$(get_hwmon_dir || true)"
 	if [ -z "$hwmon" ] && [ -z "$COOLING_DEV" ]; then
@@ -62,10 +62,11 @@ main() {
 
 	trap 'soft_stop' INT TERM
 
+	FAN_HWMON="$hwmon"
+	load_config
 	while :; do
-		load_config
 		if [ "$enabled" != "1" ]; then
-			write_pwm_percent "$COOLING_DEV" 0 >/dev/null 2>&1 || true
+			write_pwm_percent "$COOLING_DEV" 100 >/dev/null 2>&1 || true
 			status_write "status=disabled mode=off"
 			rm -f "$PID_FILE"
 			exit 0
@@ -83,17 +84,11 @@ main() {
 			fi
 		done
 
-		if [ -z "$max_t" ]; then
-			fail_count=$((fail_count + 1))
-		else
-			fail_count=0
-		fi
-
-		if [ "$fail_count" -ge 3 ]; then
-			percent="$max_percent"
+		if [ -z "$cpu_t" ]; then
+			percent=100
 			status="safe_sensor_error"
 		elif [ -n "$max_t" ] && [ "$max_t" -ge "$critical_temp" ]; then
-			percent="$max_percent"
+			percent=100
 			status="safe_critical"
 		elif [ "$mode" = "manual" ]; then
 			FAN_ACTIVE=0
@@ -105,14 +100,13 @@ main() {
 			status="auto"
 		fi
 
-		percent="$(clamp_int "$percent" 0 "$max_percent")"
+		percent="$(clamp_int "$percent" 0 100)"
 		if ! write_pwm_percent "$COOLING_DEV" "$percent"; then
 			status_write "status=pwm_error mode=$mode"
 			rm -f "$PID_FILE"
 			exit 1
 		fi
 
-		hwmon="$(get_hwmon_dir || true)"
 		pwm="$(read_pwm_percent "$COOLING_DEV")"
 		rpm="$(read_rpm "$hwmon")"
 

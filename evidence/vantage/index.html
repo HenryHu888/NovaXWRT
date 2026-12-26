@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' file:">
+<title>Vantage 与 NovaXWRT 界面走查</title>
+<style>
+:root { color-scheme:light dark; --bg:#f5f4fb; --surface:white; --text:#1c1b29; --muted:#514e67; --key:#14365e; --on:white; --accent:#4833ac; --active:#e6e1ff; }
+@media(prefers-color-scheme:dark) {
+ :root { --bg:#12121b; --surface:#20202c; --text:#f5f4fb; --muted:#cbc9dc; --key:#a7e7fc; --on:#0c223d; --accent:#d1caff; --active:#413573; }
+}
+* { box-sizing:border-box; border:0; }
+body { margin:auto; padding:24px clamp(14px,3vw,60px); background:var(--bg); color:var(--text); font:14px/1.5 system-ui,sans-serif; max-width:1920px }
+header,nav,footer { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+header { justify-content:space-between; }
+h1 { margin:0; font-size:clamp(23px,3vw,34px); letter-spacing:-.03em; }
+p { color:var(--muted); margin:8px 0 16px; }
+a { color:var(--accent); text-decoration:none; }
+nav { margin-block:20px; }
+nav a, header a, footer a, button { display:inline-flex; align-items:center; min-height:44px; padding:8px 16px; background:var(--surface); border-radius:40px; font:600 14px/1.3 system-ui,sans-serif; cursor:pointer; }
+nav a:hover,header a:hover,footer a:hover { background:var(--active); }
+a:focus-visible,button:focus-visible { background:var(--key); color:var(--on); outline:none; }
+section { margin-bottom:32px; scroll-margin-top:16px; }
+h2 { margin:0 0 16px; font-size:22px; }
+h3 { margin:0 0 8px; font-size:17px; }
+div.row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-bottom:20px; }
+div.row.mobile { grid-template-columns:repeat(4,minmax(0,1fr)); }
+div.row.phones { grid-template-columns:repeat(2,minmax(0,390px)); }
+article { background:var(--surface); padding:16px; border-radius:24px; margin-bottom:16px; }
+article .row:last-child { margin-bottom:0; }
+figure { margin:0; min-width:0; }
+figure a { display:block; padding:6px; border-radius:16px; }
+figure a:hover { background:var(--active); }
+img { display:block; width:100%; height:auto; border-radius:12px; }
+figcaption { margin-top:8px; font-weight:600; }
+footer { justify-content:end; }
+dialog { background:var(--surface); color:var(--text); padding:16px; border-radius:24px; max-width:96vw; max-height:96vh; }
+dialog::backdrop { background:#151426b8; }
+dialog img { object-fit:contain; height:auto; max-height:calc(96vh - 100px); width:auto; max-width:100%; margin:auto; }
+dialog header { margin-bottom:12px; font-size:16px; }
+@media(max-width:850px) { div.row.mobile { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:640px) { div.row:not(.mobile,.phones) { grid-template-columns:minmax(0,1fr); } article { padding:10px; } div.row { gap:6px; } header { gap:12px; } }
+</style>
+<header id="start"><h1>Vantage 与 NovaXWRT 界面走查</h1><a href="computed.json">计算样式记录</a></header>
+<p>Vantage 1.4.1　29def4d　·　集成版 9f69528　·　LuCI 25.12</p>
+<p>本地浏览器运行真实模板和视图，登录、权限、设备、网络、应用和恢复均使用模拟数据。未运行目标固件。桌面 1360 × 900，手机 390 × 844，长图按同宽扩高。点缩略图放大，按 Esc 返回。</p>
+<nav aria-label="页面分组">
+<a href="#compare">原版与改版</a><a href="#clients">终端设备与无线带宽</a><a href="#generic">通用 LuCI</a><a href="#brand">自研页面</a><a href="#extension">插件</a><a href="#forms">导航与表单</a><a href="#wizard">快速设置</a><a href="#run">诊断与控制</a><a href="#small">320 px</a>
+</nav>
+<main id="gallery"></main>
+<footer><a href="#start">回到顶部</a></footer>
+<dialog id="viewer"><header><b></b><a href="#" target="_blank" rel="noopener">原图</a><button type="button">关闭</button></header><img alt=""></dialog>
+<script>
+'use strict';
+const gallery = document.getElementById('gallery');
+const viewer = document.getElementById('viewer');
+const packed = null;
+const urls = new Map();
+function resource(file) {
+ if (!packed) return file;
+ if (!urls.has(file)) {
+  const type = file.endsWith('.png') ? 'image/png' : 'application/json';
+  const data = Uint8Array.from(atob(packed[file]), ch => ch.charCodeAt(0));
+  urls.set(file, URL.createObjectURL(new Blob([data],{type})));
+ }
+ return urls.get(file);
+}
+document.querySelector('#start a').href=resource('computed.json');
+const titles = { login:'登录', dashboard:'仪表盘', interfaces:'网络接口', wireless:'无线网络', dhcp:'DHCP 租约', system:'系统设置',
+ home:'快速概览', setup:'快速设置', dns:'IPv6 与 DNS', fan:'风扇控制', overrides:'强制 DNS 记录', forwards:'自定义转发', whitelist:'IPv6 白名单', mosdns:'MosDNS', passwall:'PassWall 节点表' };
+function add(parent,tag,text) {
+ const el = document.createElement(tag);
+ if (text) el.textContent = text;
+ parent.append(el);
+ return el;
+}
+function section(id, name, note) {
+ const s=add(gallery,'section'); s.id=id; add(s,'h2',name);
+ if (note) add(s,'p',note);
+ return s;
+}
+function part(parent,title,id) {
+ const el=add(parent,'article'); if(id) el.id=id;
+ if(title) add(el,'h3',title);
+ return el;
+}
+function row(parent, pictures, style='') {
+ const box=add(parent,'div'); box.className='row '+style;
+ for (const [file,desc] of pictures) {
+  const fig=add(box,'figure'), a=add(fig,'a'), img=add(a,'img');
+  a.href=resource(file+'.png'); img.alt=desc; img.loading='lazy'; img.src=a.href;
+  add(a,'figcaption',desc);
+  a.addEventListener('click', e=>{
+   if (e.metaKey || e.ctrlKey || e.shiftKey || !viewer.showModal) return;
+   e.preventDefault();
+   viewer.querySelector('img').src=a.href;
+   viewer.querySelector('img').alt=desc;
+   viewer.querySelector('a').href=a.href;
+   viewer.querySelector('b').textContent=desc;
+   viewer.showModal();
+  });
+ }
+}
+viewer.querySelector('button').onclick=()=>viewer.close();
+viewer.onclick=e=>{ if(e.target===viewer) viewer.close(); };
+const compare = section('compare','原版与改版','通用界面在同一份 OpenWrt LuCI 源码、同一视口与模拟接口上切换 Vantage 提交。自研旧版为基线仓库的 Bootstrap 预览壳，改版为 LuCI 模板与视图。');
+const choices = {
+ interfaces:'表单去除卡片描边、表格分隔、选中条和焦点环。请对照键盘、错误与禁用样本检查可辨性。',
+ login:'sysauth.ut 删除网格画布，移除 login.js、粒子和对应设置。保留主机、登录、失败和会话清理。',
+ dashboard:'app.css、kit.js 和 chart.js 去掉脉冲、装饰条和渐变。默认宽屏先放吞吐与无线，拓扑下移，保留用户旧布局。请裁定是否继续提供默认关闭的自定义背景。',
+ home:'首页继续提供网络、资源、解析与设备详情。请检查侧栏收起后的菜单辨识度和常用动作位置。'
+};
+for(const key of ['interfaces','login','dashboard','home','setup','dns','fan']) {
+ const legacy = !['interfaces','login','dashboard'].includes(key);
+ const label = titles[key];
+ const before = legacy ? 'legacy-'+(key==='home'?'overview':key) : 'before-'+key;
+ const a=part(compare, label, 'pair-'+key);
+ if (choices[key]) add(a,'p',choices[key]);
+ row(a,[[before+'-desktop-light',legacy?'fadbb2c · Bootstrap 预览壳':'Vantage · ddccdf3'], [key+'-desktop-light',legacy?'NovaXWRT · 自研视图':'Vantage · 29def4d']]);
+}
+for (const [key,old,title] of [['devices-list','list','终端设备'],['width-auto','width','无线带宽']]) {
+ const a=part(compare,title,'pair-'+key);
+ add(a,'p','左为功能分支 Bootstrap 样式预览，1280 × 860。右为同版 Vantage 真实视图。筛选、策略和向导输入统一为桌面 40 px、触屏 44 px。');
+ row(a,[['../devices-'+old+'-desktop','04db340 · 功能预览壳'],[key+'-desktop-light','9f69528 · 同版集成']]);
+}
+const phones = part(compare,'手机深色对照');
+row(phones,[['before-login-phone-dark','登录 · 原版'],['login-phone-dark','登录 · 改版'],['before-interfaces-phone-dark','接口 · 原版'],['interfaces-phone-dark','接口 · 改版']],'mobile');
+row(phones,[['before-dashboard-phone-dark','仪表盘 · 原版'],['dashboard-phone-dark','仪表盘 · 改版']],'phones');
+function pages(parent, keys) {
+ for(const key of keys) {
+  const a=part(parent,titles[key]);
+  row(a,[['desktop-light','桌面浅色'],['desktop-dark','桌面深色']].map(([suffix,desc])=>[key+'-'+suffix,titles[key]+' · '+desc]));
+  row(a,[['phone-light','手机浅色'],['phone-dark','手机深色']].map(([suffix,desc])=>[key+'-'+suffix,titles[key]+' · '+desc]),'phones');
+ }
+}
+const clients=section('clients','终端设备与无线带宽','按下列六个场景检查。逐设备策略仅影响主 LAN 已确认源 MAC 的 IPv4 新连接，IPv6 白名单与系统 DNS 沿用原策略。');
+for (const [key,title,steps] of [
+ ['devices-list','终端列表','网络 → 终端设备。搜索 192.0.2.17，对照当前与旧记录，筛选在线。'],
+ ['devices-static','手动地址与双栈','展开书房工作站。核对 ARP、NDP 和接入端口，确认未标作 DHCP 租约。'],
+ ['devices-links','MLO 链路','展开随身手机，比较两条链路的频段、MAC、速率、信号和两次采样间流量。'],
+ ['devices-restore','选择与恢复','点影音线路，选办公分流并应用。再选直连模拟失败，检查恢复办公分流且工作站仍直连，最后恢复继承。'],
+ ['width-auto','自动带宽','系统 → 快速设置。对比实测 EHT80 和配置 EHT160，选择自动，点仅应用带宽，核对繁忙回退。'],
+ ['width-manual','手动带宽','手动 80 MHz 后仅应用带宽。切分频和 160 MHz，再选无线中继，核对无法同时选择 MLO。']
+]) {
+ const a=part(clients,title);
+ add(a,'p',steps);
+ for (const [size, caption, cls] of [['desktop','桌面',''],['phone','手机','phones']]) {
+  row(a,[['light','浅色'],['dark','深色']].map(([mode,label])=>[key+'-'+size+'-'+mode,title+' · '+caption+label]),cls);
+ }
+}
+const more=part(clients,'聚焦、繁忙与中继限制');
+row(more,[['devices-focus-desktop-light','策略键盘焦点 · 浅色'],['devices-focus-desktop-dark','策略键盘焦点 · 深色'],['width-busy-desktop-light','繁忙回退'],['width-relay-desktop-dark','分频与无线中继']]);
+row(more,[['devices-focus-phone-light','策略键盘焦点 · 浅色'],['devices-focus-phone-dark','策略键盘焦点 · 深色'],['width-busy-phone-light','繁忙回退'],['width-relay-phone-dark','分频与无线中继']],'mobile');
+pages(section('generic','通用 LuCI','OpenWrt 25.12 原生视图与 Vantage 两个上游包，无 NovaXWRT 软件包。'),['login','dashboard','interfaces','wireless','dhcp','system']);
+pages(section('brand','自研页面','ImmortalWrt LuCI、固件装配与自研 JS 实际渲染。UCI、登录、保存、重连、检查和订阅只接模拟响应。'),['home','setup','dns','overrides','forwards','whitelist','fan']);
+pages(section('extension','插件','MosDNS 运行真实 JS。PassWall 使用静态节点表语义标记，未执行 Lua 或节点操作。'),['mosdns','passwall']);
+const forms=section('forms','导航与表单');
+row(forms,[['keyboard-desktop-light','键盘焦点'],['navigation-desktop-light','展开侧栏'],['search-desktop-light','搜索与选中项'],['preferences-desktop-light','外观设置'],['interface-dialog-desktop-dark','接口编辑'],['interfaces-wide-dark','宽屏 1920 px'],['warnings-desktop-light','无密码与恢复警告'],['setup-error-desktop-light','向导校验']]);
+row(forms,[['login-error-phone-dark','登录失败'],['lease-dialog-phone-dark','租约编辑'],['mosdns-advanced-phone-light','高级选项'],['node-menu-phone-dark','节点操作菜单']],'mobile');
+const wizard=section('wizard','快速设置、重新连接与订阅');
+row(wizard,[['setup-options-desktop-light','展开兼容选项'],['reconnect-desktop-light','重新连接'],['subscription-desktop-light','准备导入'],['subscription-success-desktop-light','导入成功']]);
+row(wizard,[['reconnect-phone-dark','重新连接'],['subscription-phone-dark','准备导入'],['subscription-offline-phone-dark','上行离线'],['subscription-fail-phone-dark','导入失败']],'mobile');
+row(wizard,[['setup-full-phone-light','完整向导 · 浅色'],['setup-full-phone-dark','完整向导 · 深色'],['setup-x86-phone-light','无无线设备 · 旁路由']],'mobile');
+const run=section('run','诊断与控制');
+row(run,[['dns-query-desktop-light','解析测试与集合'],['dns-error-desktop-light','无效域名'],['dns-save-desktop-light','模拟 UCI 保存'],['fan-disabled-desktop-dark','禁用控制'],['fan-manual-desktop-dark','手动与高级设置'],['fan-saved-desktop-dark','模拟保存反馈']]);
+row(run,[['fan-safe-phone-light','高温保护']],'phones');
+const small=section('small','320 px 窄屏','深色，系统减少动效。');
+row(small,['home','setup','fan','dns','overrides','mosdns','passwall'].map(k=>[k+'-compact-dark',titles[k]]),'mobile');
+row(small,[['devices-compact-dark','终端 · 未安装 PassWall']],'phones');
+</script>
+</html>

@@ -1,0 +1,115 @@
+--- a/package/mtk/applications/luci-app-turboacc-mtk/htdocs/luci-static/resources/view/turboacc.js
++++ b/package/mtk/applications/luci-app-turboacc-mtk/htdocs/luci-static/resources/view/turboacc.js
+@@ -17,12 +17,6 @@
+ let callFastPathStat = rpc.declare({
+ 	object: 'luci.turboacc',
+ 	method: 'getFastPathStat',
+-	expect: { '': {} }
+-});
+-
+-let callFullConeStat = rpc.declare({
+-	object: 'luci.turboacc',
+-	method: 'getFullConeStat',
+ 	expect: { '': {} }
+ });
+ 
+@@ -89,10 +83,6 @@
+ 				E('tr', {}, [
+ 					E('td', { 'class': 'tdLeft', 'width': '33%' }, _('FastPath Engine')),
+ 					E('td', { 'id': 'fastpath_state' }, E('em', {}, _('Collecting data...')))
+-				]),
+-				E('tr', {}, [
+-					E('td', { 'class': 'tdLeft' }, _('Full Cone NAT')),
+-					E('td', { 'id': 'fullcone_state' }, E('em', {}, _('Collecting data...')))
+ 				]),
+ 				E('tr', {}, [
+ 					E('td', { 'class': 'tdLeft' }, _('TCP CCA')),
+@@ -117,9 +107,9 @@
+ 			let acc_status = E('table', { 'class': 'table' }, table_rows);
+ 
+ 			poll.add(async function () {
++				if (document.hidden) return;
+ 				let tasks = [
+ 					L.resolveDefault(callFastPathStat(), {}),
+-					L.resolveDefault(callFullConeStat(), {}),
+ 					L.resolveDefault(callTCPCCAStat(), {})
+ 				];
+ 
+@@ -129,8 +119,8 @@
+ 
+ 				let res = await Promise.all(tasks);
+ 
+-				const dom_ids = ['fastpath_state', 'fullcone_state', 'tcpcca_state'];
+-				for (let i = 0; i < 3; i++) {
++				const dom_ids = ['fastpath_state', 'tcpcca_state'];
++				for (let i = 0; i < dom_ids.length; i++) {
+ 					let el = document.getElementById(dom_ids[i]);
+ 					if (el) {
+ 						L.dom.content(el, renderStatusItem(res[i]));
+@@ -138,7 +128,7 @@
+ 				}
+ 
+ 				if (has_ppe) {
+-					let mtk_res = res[3];
++					let mtk_res = res[2];
+ 					let ppe_num = parseInt(mtk_res['PPE num'] || 0);
+ 					for (let j = 0; j < ppe_num; j++) {
+ 						let ppe_key = 'PPE' + j;
+@@ -151,7 +141,7 @@
+ 						}
+ 					}
+ 				}
+-			});
++			}, 15);
+ 
+ 			return E('div', { 'class': 'cbi-section' }, [
+ 				E('h3', {}, _('Acceleration Status')),
+--- a/package/mtk/applications/luci-app-turboacc-mtk/root/usr/share/rpcd/ucode/luci.turboacc
++++ b/package/mtk/applications/luci-app-turboacc-mtk/root/usr/share/rpcd/ucode/luci.turboacc
+@@ -37,8 +37,6 @@
+ 				hasSHORTCUTFECM:   access(`${mod_path}shortcut-fe-cm.ko`),
+ 				hasMEDIATEKHNAT:   access(`${mod_path}mtkhnat.ko`),
+ 				hasGMAC2:          access('/sys/class/net/eth1'),
+-				hasXTFULLCONENAT:  access(`${mod_path}xt_FULLCONENAT.ko`),
+-				hasNFTFULLCONE:    access(`${mod_path}nft_fullcone.ko`),
+ 				hasTCPCCA:         read_trimmed('/proc/sys/net/ipv4/tcp_available_congestion_control')
+ 			};
+ 
+@@ -64,26 +62,6 @@
+ 			}
+ 
+ 			return { type: fptype };
+-		}
+-	},
+-
+-	getFullConeStat: {
+-		call: function(req) {
+-			let fctype = null;
+-			if (module_active('nft_fullcone')) {
+-				fctype = 'nft_fullcone';
+-			} else if (module_active('xt_FULLCONENAT')) {
+-				fctype = 'xt_FULLCONENAT';
+-			} else {
+-				// Only use popen as a fallback for Broadcom check
+-				let ipt = popen('iptables -t nat -L zone_wan_postrouting 2>/dev/null');
+-				if (ipt) {
+-					let output = ipt.read('all');
+-					if (match(output, /fullcone/)) fctype = 'Boardcom Fullcone';
+-					ipt.close();
+-				}
+-			}
+-			return { type: fctype };
+ 		}
+ 	},
+ 
+--- a/package/mtk/applications/luci-app-turboacc-mtk/root/usr/share/rpcd/acl.d/luci-app-turboacc.json
++++ b/package/mtk/applications/luci-app-turboacc-mtk/root/usr/share/rpcd/acl.d/luci-app-turboacc.json
+@@ -3,7 +3,7 @@
+ 		"description": "Grant UCI access for luci-app-turboacc",
+ 		"read": {
+ 			"ubus": {
+-				"luci.turboacc": [ "getSystemFeatures", "getFastPathStat", "getFullConeStat", "getTCPCCAStat", "getMTKPPEStat" ]
++				"luci.turboacc": [ "getSystemFeatures", "getFastPathStat", "getTCPCCAStat", "getMTKPPEStat" ]
+ 			},
+ 			"uci": [ "turboacc" ]
+ 		},

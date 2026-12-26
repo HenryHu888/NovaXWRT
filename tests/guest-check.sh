@@ -1,0 +1,314 @@
+#!/bin/sh
+# Runs only on the synthetic router in tests/isolated-x86.py.
+set -eu
+[ -f /tmp/novax-lab ] && [ -b /dev/vdb ] || exit 1
+admin=$(cat /tmp/novax-lab)
+# Both the path and query use lowercase s. The ISP accepts this exact query only.
+subscription='subscribe/%E6%B5%8B%E8%AF%95?source=tests&format=clash&name=a%2Bb%2Fc%3D%26demo&flag=1'
+method() { ubus call luci.onboarding "$@"; }
+phase() {
+	for i in $(seq 1 150); do
+		p=$(method progress | jsonfilter -e '@.phase')
+		case "$p" in running|idle) sleep 1;; *) break;; esac
+	done
+	if [ "$p" != "$1" ]; then
+		case "$p" in
+			ready|offline|dns|internet|applied|running|failed|import_failed|start_failed|enabled)
+				step "$(echo "$1-$p" | tr '_' '-')-doh-$(grep -c '^doh' /tmp/lab-https 2>/dev/null || true)" ;;
+		esac
+		exit 1
+	fi
+}
+login_ok() {
+	ubus call session login "{\"username\":\"root\",\"password\":\"$admin\"}" | grep -q '"ubus_rpc_session"'
+}
+agent() {
+	method overview | grep -q "\"$1\": true"
+}
+checknet() {
+	method check_network | grep -q '"ok": true'
+	phase "$1"
+}
+resolve() {
+	ip netns exec client dig +short +tries=1 +time=4 @"$gw" "$1" A | grep -qx '11.0.0.1'
+}
+hot_answers() {
+	for name in connect.rom.miui.com cp.cloudflare.com; do
+		ip netns exec client dig +tries=1 +time=5 @"$gw" "$name" A +noall +answer |
+			awk '$4=="A" && $5=="11.0.0.2" && $2>0 {ok=1} END{exit !ok}' || return 1
+	done
+}
+passed() { printf '\nLAB_PASS %s\n' "$1" >/dev/console; }
+step() { printf '\nLAB_STEP %s\n' "$1" >/dev/console; }
+
+step boot
+for pair in client:eth2 isp:eth3; do
+	ns=${pair%:*}; dev=${pair#*:}
+	ip netns add "$ns"
+	ip link set "$dev" netns "$ns"
+	ip -n "$ns" link set lo up
+	ip -n "$ns" link set "$dev" up
+done
+for i in $(seq 1 50); do
+	test -s /var/run/v6dns-policy.state && ubus list | grep -qx 'luci.onboarding' && break
+	sleep 1
+done
+test -d /sys/firmware/efi
+test "$(uci -q get passwall.novax_auto.protocol)" = _urltest
+test "$(cat /etc/novaxwrt_version)" = "$(cat /tmp/revision)"
+test "$(uci get network.wan.device)" = eth1
+passed boot
+if [ "$1" = first ]; then
+	step offline
+	test "$(uci get onboarding.config.completed)" = 0
+	test "$(uci get passwall.@global[0].enabled)" = 0
+	method apply "{\"wan_mode\":\"dhcp\",\"admin_password\":\"$admin\"}" | grep -q '"ok": true'
+	sleep 3
+	phase applied
+	login_ok
+	checknet offline
+	method subscribe_passwall '{"url":"https://fixture.example.org/bad"}' | grep -q '"error": "offline"'
+	passed offline
+else
+	step persistent
+	test "$(uci get onboarding.config.completed)" = 1
+	test "$(uci get network.wan.proto)" = dhcp
+	test "$(uci get passwall.@global[0].enabled)" = 1
+	test -n "$(uci get passwall.sub_novax.md5)"
+	test "$(uci get passwall.sub_novax.url)" = "https://fixture.example.org/$subscription"
+	login_ok
+	touch /tmp/doh-online
+	# PassWall START=99 forks boot_func. Do not sample the temporary
+	# direct resolver or reboot the WAN during the asynchronous restart.
+	for i in $(seq 1 120); do
+		test -f /var/lock/passwall_ready.lock && agent proxy && break
+		sleep 1
+	done
+	test -f /var/lock/passwall_ready.lock
+	agent proxy
+	passed persistent
+fi
+
+step luci
+base=http://127.0.0.1/cgi-bin/luci
+test "$(curl -sc /tmp/cookies -o /tmp/login -w '%{http_code}' -d "luci_username=root&luci_password=$admin" "$base/")" = 302
+for entry in status/overview:status/index 'status/overview?details=1:status/details' system/onboarding:onboarding/index network/v6dns_policy/status:v6dns_policy/status network/network:network/interfaces; do
+	curl -fsS -b /tmp/cookies -o /tmp/html "$base/admin/${entry%:*}"
+	grep -Fq '/luci-static/vantage/vantage.css' /tmp/html
+	if grep -Fq 'novax.css' /tmp/html; then exit 1; fi
+	grep -Fq "instantiateView('${entry#*:}')" /tmp/html
+done
+curl -fsS -o /tmp/html http://127.0.0.1/luci-static/resources/novax.css
+grep -Fq '.nx-app' /tmp/html
+curl -fsS -o /tmp/html http://127.0.0.1/luci-static/resources/novax.js
+grep -Fq 'novax.css' /tmp/html
+rm -f /tmp/cookies /tmp/html /tmp/login
+passed luci
+
+step isp
+ip -n isp addr add 198.51.100.1/24 dev eth3
+ip -n isp -6 addr add 3fff:0:1::1/64 dev eth3
+# Mock endpoints exist exclusively on the isolated ISP loopback. dnsmasq
+# deliberately returns a global-form address so rebind protection stays on.
+for addr in 11.0.0.1 11.0.0.2 223.5.5.5 1.12.12.12 1.1.1.1 8.8.8.8; do
+	ip -n isp addr add "$addr/32" dev lo
+done
+mkdir -p /etc/netns/isp
+echo 'nameserver 198.51.100.1' >/etc/netns/isp/resolv.conf
+if [ "$1" = first ]; then cat /tmp/test.crt >>/etc/ssl/certs/ca-certificates.crt; fi
+ttlopt=
+if [ "$(cat /tmp/scenario)" = hot ]; then
+	ttlopt='--local-ttl=300 --address=/connect.rom.miui.com/cp.cloudflare.com/11.0.0.2'
+fi
+ip netns exec isp dnsmasq -k -C /dev/null --interface=eth3 --no-resolv \
+	$ttlopt \
+	--dhcp-range=198.51.100.10,198.51.100.50,255.255.255.0,1h --dhcp-option=6,198.51.100.1 \
+	--address=/#/11.0.0.1 --address=/#/3fff:0:1::1 --enable-ra --dhcp-range=::100,::200,constructor:eth3,64,1h \
+	--pid-file=/tmp/lab.pid --dhcp-leasefile=/tmp/lab.leases --user=root >/tmp/lab-dnsmasq 2>&1 </dev/null &
+ip netns exec isp /tmp/mock-isp >/tmp/lab-https 2>&1 </dev/null &
+ip netns exec isp microsocks -i 198.51.100.1 -p 1080 >/tmp/lab-socks 2>&1 </dev/null &
+sleep 1
+ifup wan
+ifup wan6
+for i in $(seq 1 75); do
+	if agent wan && agent ipv6 && agent dns && ip -6 route show default |grep -q '^default'; then break; fi
+	sleep 1
+done
+step isp-wan
+agent wan
+step isp-v6
+agent ipv6
+step isp-dns
+agent dns
+step isp-routes
+test "$(ip -4 route |grep -c ^default)" = 1
+test "$(ip -6 route |grep -c ^default)" = 1
+step isp-resolver
+isp_ready() {
+	grep -Fq 'udp://198.51.100.1:53' /var/etc/mosdns-v6dns.yaml &&
+		! busybox pgrep -f '[v]6dns-policy-apply (sync|apply)' >/dev/null &&
+		agent dns
+}
+for i in $(seq 1 90); do
+	isp_ready && break
+	sleep 1
+done
+isp_ready
+passed isp
+if [ "$1" = reboot ]; then
+	# The real 98-passwall hook restarts the running service on WAN ifup,
+	# after the route is already visible. Observe its worker without taking
+	# the hook's nonblocking lock and without restarting anything ourselves.
+	step wan-reload
+	wan_ready() {
+		test -f /var/lock/passwall_ifup.lock || return 1
+		if busybox pgrep -f '/etc/ini[t].d/passwall restart' >/dev/null; then return 1; fi
+		agent proxy && pidof sing-box >/dev/null &&
+			nft list chain inet passwall PSW_MANGLE |grep 'comment "默认"' |grep -q tproxy
+	}
+	for i in $(seq 1 120); do
+		wan_ready && break
+		sleep 1
+	done
+	wan_ready
+	passed wan-reload
+fi
+step dhcp
+ip netns exec client udhcpc -n -t4 -T3 -q -i eth2 -s /tmp/dhcp.sh
+gw=$(uci get network.lan.ipaddr)
+ip netns exec client ping -w3 -c1 "$gw"
+step dhcp-dns
+for i in $(seq 1 10); do resolve example.org && break; sleep 1; done
+resolve example.org
+test -z "$(ip netns exec client dig +short +tries=1 +time=2 @"$gw" example.org AAAA)"
+step dhcp-https
+test "$(ip netns exec client curl -4 -s -m6 -o /dev/null -w '%{http_code}' --resolve connect.rom.miui.com:443:11.0.0.1 https://connect.rom.miui.com/generate_204)" = 204
+passed dhcp
+
+if [ "$1" = first ]; then
+	step firewall
+	test "$(uci get dhcp.@dnsmasq[0].rebind_protection)" = 1
+	ip -n client -6 route |grep -q ^default
+	tcp6() {
+		ip netns exec client curl -6 -fsS -m4 -o /dev/null --resolve 'connect.rom.miui.com:443:[3fff:0:1::1]' https://connect.rom.miui.com/generate_204
+	}
+	if tcp6; then exit 1; fi
+	nft list chain inet fw4 forward_lan |grep 'Reject-LAN-WAN-IPv6-Default' |grep -Eq 'packets [1-9]'
+	nft add element inet fw4 ipv6_allow_static '{ 3fff:0:1::1 }'
+	tcp6
+	nft list chain inet fw4 forward_lan |grep 'ipv6_allow_static' |grep -Eq 'packets [1-9]'
+	nft delete element inet fw4 ipv6_allow_static '{ 3fff:0:1::1 }'
+	if nft list ruleset | grep -Eq 'fullcone|flowtable'; then exit 1; fi
+	passed firewall
+	# PassWall caches its parsed domain lists on first service startup.
+	if [ -d /sys/class/net/eth4 ]; then
+		printf '\ndual.example.org\n' >> /etc/passwall/rules/proxy_host
+	fi
+	before=$(sha256sum /etc/config/passwall)
+	test "$(uci get passwall.@global[0].node_socks_port)" = 1070
+	ip netns exec isp nft add table inet subscription
+	ip netns exec isp nft 'add chain inet subscription input { type filter hook input priority filter; policy accept; }'
+	for port in 1080 1099; do
+		ip netns exec isp nft "add rule inet subscription input iifname eth3 tcp dport $port counter"
+	done
+	attempt_packets() {
+		ip netns exec isp nft -n list chain inet subscription input |
+			awk -v port="$1" '$4=="dport" && $5==port && $6=="counter" {print $8}'
+	}
+	# Exercise LuCI's authenticated /ubus interface in the disposable guest.
+	# Keep the synthetic session and JSON response off the console.
+	subscribe_rpc() {
+		local sid reply
+		sid=$(ubus call session login "{\"username\":\"root\",\"password\":\"$admin\"}" | jsonfilter -e '@.ubus_rpc_session')
+		test -n "$sid"
+		reply=$(printf '{"jsonrpc":"2.0","id":1,"method":"call","params":["%s","luci.onboarding","subscribe_passwall",{"remark":"Fixture","url":"https://fixture.example.org/%s"}]}' "$sid" "$2" |
+			curl -q -fsS -m 15 --noproxy '*' -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1/ubus/)
+		test "$(printf '%s' "$reply" | jsonfilter -e '@.result[0]')" = 0
+		if [ "$(printf '%s' "$reply" | jsonfilter -e '@.result[1].ok')" != true ]; then
+			if [ "$(printf '%s' "$reply" | jsonfilter -e '@.result[1].error')" = url ]; then
+				step "$1-rpc-url-rejected"
+			fi
+			exit 1
+		fi
+		step "$1-http-rpc"
+	}
+	attempt() {
+		step "$1-check"
+		checknet ready
+		step "$1-request"
+		local live dead denied requests
+		live=$(attempt_packets 1080)
+		dead=$(attempt_packets 1099)
+		denied=$(grep -c '^offline-doh$' /tmp/lab-https || true)
+		requests=$(grep -c '^subscription-path-query$' /tmp/lab-https || true)
+		subscribe_rpc "$1" "$2"
+		phase "$3"
+		if [ "$2" = "$subscription" ]; then
+			test "$(grep -c '^subscription-path-query$' /tmp/lab-https)" -gt "$requests"
+			step "$1-path-query"
+		fi
+		case "$1" in
+			dead-proxy) test "$(attempt_packets 1099)" -gt "$dead" ;;
+			dead-doh)
+				test "$(attempt_packets 1080)" -gt "$live"
+				test "$(grep -c '^offline-doh$' /tmp/lab-https)" -gt "$denied" ;;
+			imported)
+				test "$(uci get passwall.sub_novax.url)" = "https://fixture.example.org/$subscription"
+				test "$(attempt_packets 1080)" -gt "$live"
+				grep -qx 'doh' /tmp/lab-https ;;
+		esac
+		if [ "$3" != enabled ]; then
+			test "$(sha256sum /etc/config/passwall)" = "$before"
+			test "$(uci get passwall.@global[0].enabled)" = 0
+			test -z "$(uci -q changes passwall)"
+			grep -q 'passwall_socks=0' /var/run/v6dns-policy.state
+			if pidof sing-box; then exit 1; fi
+			resolve example.org
+		fi
+		passed "$1"
+	}
+	case "$(cat /tmp/scenario)" in
+		full)
+			attempt malformed bad import_failed
+			attempt dead-proxy good1099 start_failed
+			attempt dead-doh "$subscription" start_failed ;;
+		doh) attempt dead-doh "$subscription" start_failed ;;
+		hot)
+			step hot-dns
+			for i in $(seq 1 6); do hot_answers && break; sleep 1; done
+			hot_answers
+			passed hot-dns
+			attempt dead-doh "$subscription" start_failed
+			step hot-restored
+			hot_answers
+			passed hot-restored ;;
+		proxy) attempt dead-proxy good1099 start_failed ;;
+		fresh) : ;;
+		*) exit 1 ;;
+	esac
+	touch /tmp/doh-online
+	# Verify the ISP endpoint alone before retrying. Keep this probe out of
+	# the guest's resolver, SOCKS counters and successful DoH request count.
+	step doh-recovered
+	answer=$(ip netns exec isp curl -fsS -m6 -H 'X-Lab-Check: recover' \
+		'https://1.1.1.1/dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDb3JnAAABAAE' | base64)
+	test "$answer" = AACBgAABAAEAAAAAB2V4YW1wbGUDb3JnAAABAAHADAABAAEAAAAFAAQLAAAB
+	grep -qx 'probe-doh' /tmp/lab-https
+	passed doh-recovered
+	attempt imported "$subscription" enabled
+fi
+step proxy
+agent proxy
+pidof sing-box
+step proxy-default
+nft list chain inet passwall PSW_MANGLE |grep -q tproxy
+step proxy-socks
+test "$(curl -s -m6 --socks5-hostname 127.0.0.1:1070 -o /dev/null -w '%{http_code}' https://connect.rom.miui.com/generate_204)" = 204
+step proxy-resolver
+resolve example.org
+resolve connect.rom.miui.com
+resolve cp.cloudflare.com
+step proxy-doh
+grep -q '^doh' /tmp/lab-https
+passed proxy
+sync

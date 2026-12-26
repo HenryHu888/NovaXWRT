@@ -1,0 +1,354 @@
+{
+  "ok": true,
+  "phase": "idle",
+  "now": 1800000000,
+  "lan": "br-lan",
+  "devices": [
+    {
+      "id": "br-lan/02:00:00:00:10:01",
+      "dev": "br-lan",
+      "network": "lan",
+      "mac": "02:00:00:00:10:01",
+      "name": "移动设备",
+      "addresses": [
+        {
+          "ip": "192.0.2.28",
+          "src": "ARP",
+          "state": "REACHABLE",
+          "age": 2
+        },
+        {
+          "ip": "2001:db8:0:1::28",
+          "src": "NDP",
+          "state": "REACHABLE",
+          "age": 8
+        },
+        {
+          "ip": "2001:db8:0:1:789a:1234:5678:9abc",
+          "src": "NDP",
+          "state": "REACHABLE",
+          "age": 5
+        },
+        {
+          "ip": "fe80::28",
+          "src": "NDP",
+          "state": "STALE",
+          "age": 73
+        },
+        {
+          "ip": "192.0.2.28",
+          "src": "DHCPv4",
+          "state": "leased",
+          "until": 1800001200
+        },
+        {
+          "ip": "2001:db8:0:1::28",
+          "src": "DHCPv6",
+          "state": "leased",
+          "duid": "00030001020000001001",
+          "iaid": 42,
+          "valid": 3200,
+          "lifetime": 1200
+        }
+      ],
+      "links": [
+        {
+          "key": "br-lan/02:00:00:00:10:01/ra0/02:00:00:00:10:02",
+          "mac": "02:00:00:00:10:02",
+          "id": 0,
+          "ifname": "ra0",
+          "band": "2g",
+          "channel": 6,
+          "mode": "EHT20",
+          "source": "MLD",
+          "authorized": true,
+          "signal": -57,
+          "txrate": 172000,
+          "rxrate": 86000,
+          "tx": 1500,
+          "rx": 780,
+          "inactive": null,
+          "delta": 0
+        },
+        {
+          "key": "br-lan/02:00:00:00:10:01/rax0/02:00:00:00:10:05",
+          "mac": "02:00:00:00:10:05",
+          "id": 1,
+          "ifname": "rax0",
+          "band": "5g",
+          "channel": 36,
+          "mode": "EHT160",
+          "source": "MLD",
+          "authorized": true,
+          "signal": -48,
+          "txrate": 2304000,
+          "rxrate": 1728000,
+          "tx": 322500,
+          "rx": 5404,
+          "inactive": null,
+          "delta": 32000
+        }
+      ],
+      "ports": [
+        "ra0"
+      ],
+      "evidence": [
+        "MLD",
+        "FDB",
+        "ARP",
+        "NDP",
+        "DHCPv4",
+        "DHCPv6"
+      ],
+      "state": "online",
+      "mld": true,
+      "ambiguous": false,
+      "routed": true,
+      "age": 0,
+      "can_target": true,
+      "policy": {
+        "choice": "edge",
+        "issue": ""
+      },
+      "alias": "随身手机"
+    },
+    {
+      "id": "br-lan/02:00:00:00:01:01",
+      "dev": "br-lan",
+      "network": "lan",
+      "mac": "02:00:00:00:01:01",
+      "name": "",
+      "addresses": [
+        {
+          "ip": "192.0.2.17",
+          "src": "ARP",
+          "state": "REACHABLE",
+          "age": 5
+        },
+        {
+          "ip": "2001:db8:0:1::17",
+          "src": "NDP",
+          "state": "REACHABLE",
+          "age": 6
+        }
+      ],
+      "links": [],
+      "ports": [
+        "lan1"
+      ],
+      "evidence": [
+        "FDB",
+        "ARP",
+        "NDP"
+      ],
+      "state": "online",
+      "mld": false,
+      "ambiguous": false,
+      "routed": true,
+      "age": 3,
+      "can_target": true,
+      "policy": {
+        "choice": "direct",
+        "issue": ""
+      },
+      "alias": "书房工作站"
+    },
+    {
+      "id": "br-lan/02:00:00:00:01:04",
+      "dev": "br-lan",
+      "network": "lan",
+      "mac": "02:00:00:00:01:04",
+      "name": "",
+      "addresses": [],
+      "links": [],
+      "ports": [
+        "lan2"
+      ],
+      "evidence": [
+        "FDB"
+      ],
+      "state": "online",
+      "mld": false,
+      "ambiguous": false,
+      "routed": true,
+      "age": 1,
+      "can_target": true,
+      "policy": {
+        "choice": "inherit",
+        "issue": ""
+      }
+    },
+    {
+      "id": "br-lan.20/02:00:00:00:02:06",
+      "dev": "br-lan.20",
+      "network": "iot",
+      "mac": "02:00:00:00:02:06",
+      "name": "客厅中枢",
+      "addresses": [],
+      "links": [],
+      "ports": [
+        "lan3 · VLAN 20"
+      ],
+      "evidence": [
+        "FDB"
+      ],
+      "state": "online",
+      "mld": false,
+      "ambiguous": false,
+      "routed": true,
+      "age": 21,
+      "can_target": false,
+      "policy": {
+        "choice": "inherit",
+        "issue": "identity"
+      }
+    },
+    {
+      "id": "br-lan/02:00:00:00:01:07",
+      "dev": "br-lan",
+      "network": "lan",
+      "mac": "02:00:00:00:01:07",
+      "name": "电子阅读器",
+      "addresses": [
+        {
+          "ip": "192.0.2.71",
+          "src": "ARP",
+          "state": "STALE",
+          "age": 360
+        }
+      ],
+      "links": [],
+      "ports": [],
+      "evidence": [
+        "ARP"
+      ],
+      "state": "stale",
+      "mld": false,
+      "ambiguous": false,
+      "routed": false,
+      "age": 360,
+      "can_target": false,
+      "policy": {
+        "choice": "inherit",
+        "issue": "identity"
+      }
+    },
+    {
+      "id": "br-lan/02:00:00:00:01:02",
+      "dev": "br-lan",
+      "network": "lan",
+      "mac": "02:00:00:00:01:02",
+      "name": "",
+      "addresses": [
+        {
+          "ip": "192.0.2.17",
+          "src": "DHCPv4",
+          "state": "reused",
+          "until": 1799999800
+        }
+      ],
+      "links": [],
+      "ports": [],
+      "evidence": [
+        "DHCPv4"
+      ],
+      "state": "stale",
+      "mld": false,
+      "ambiguous": false,
+      "routed": false,
+      "can_target": false,
+      "policy": {
+        "choice": "inherit",
+        "issue": "identity"
+      }
+    },
+    {
+      "id": "br-lan/02:00:00:00:01:03",
+      "dev": "br-lan",
+      "network": "lan",
+      "mac": "02:00:00:00:01:03",
+      "name": "客厅音箱",
+      "addresses": [
+        {
+          "ip": "192.0.2.33",
+          "src": "DHCPv4",
+          "state": "leased",
+          "until": 1800001200
+        },
+        {
+          "ip": "192.0.2.33",
+          "src": "UCI",
+          "state": "bound"
+        }
+      ],
+      "links": [],
+      "ports": [],
+      "evidence": [
+        "DHCPv4",
+        "UCI"
+      ],
+      "state": "unknown",
+      "mld": false,
+      "ambiguous": false,
+      "routed": false,
+      "can_target": false,
+      "policy": {
+        "choice": "inherit",
+        "issue": "identity"
+      }
+    },
+    {
+      "id": "br-lan/null/00030001020000001001/43/2001:db8:0:1::44",
+      "dev": "br-lan",
+      "network": "lan",
+      "mac": null,
+      "name": "仅 IPv6 租约",
+      "addresses": [
+        {
+          "ip": "2001:db8:0:1::44",
+          "src": "DHCPv6",
+          "state": "leased",
+          "duid": "00030001020000001001",
+          "iaid": 43,
+          "valid": 1200,
+          "lifetime": 1200
+        }
+      ],
+      "links": [],
+      "ports": [],
+      "evidence": [
+        "DHCPv6"
+      ],
+      "state": "unknown",
+      "mld": false,
+      "ambiguous": false,
+      "routed": false,
+      "can_target": false,
+      "policy": {
+        "choice": "inherit",
+        "issue": "identity"
+      }
+    }
+  ],
+  "errors": [],
+  "proxy": {
+    "installed": true,
+    "active": true,
+    "issue": "",
+    "nodes": [
+      {
+        "id": "auto",
+        "label": "自动选择"
+      },
+      {
+        "id": "edge",
+        "label": "影音线路"
+      },
+      {
+        "id": "route",
+        "label": "办公分流",
+        "shunt": true
+      }
+    ]
+  }
+}

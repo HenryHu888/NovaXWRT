@@ -28,11 +28,13 @@ return baseclass.extend({
 				return;
 
 			if (window.sessionStorage &&
-				window.sessionStorage.getItem('novax_onboarding_skipped') === '1')
+				window.sessionStorage.getItem('novax_setup_checked') === '1')
 				return;
 
 			callCheckOnboarding().then(function(res) {
-				if (res && res.completed === false)
+				if (res?.completed === true)
+					window.sessionStorage.setItem('novax_setup_checked', '1');
+				else if (res?.completed === false)
 					window.location.replace(L.url('admin/onboarding'));
 			}).catch(function() {});
 		} catch (e) {}

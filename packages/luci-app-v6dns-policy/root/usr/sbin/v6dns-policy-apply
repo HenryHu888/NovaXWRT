@@ -26,6 +26,48 @@ check_port_listening() {
 	return 1
 }
 
+resolver_ready() {
+	local port="$1" hex
+	pidof mosdns >/dev/null 2>&1 && pidof dnsmasq >/dev/null 2>&1 || return 1
+	# Both consumers use IPv4 loopback. A LAN-only instance is not enough.
+	for hex in 0035 "$(printf '%04X' "$port")"; do
+		local bind="^[[:space:]]*[0-9]+:[[:space:]]+(0100007F|00000000):$hex[[:space:]]+[0-9A-F:]+[[:space:]]+"
+		grep -qiE "${bind}0A" /proc/net/tcp && grep -qiE "${bind}07" /proc/net/udp || return 1
+	done
+}
+
+wait_resolver() {
+	local retry
+	for retry in 1 2 3 4 5 6; do
+		resolver_ready "$1" && return 0
+		[ "$retry" != 6 ] || return 1
+		sleep 1
+	done
+}
+
+# MosDNS writes its dump from Cache.Close(). Unlinking before restart lets
+# the exiting process repopulate the new resolver with the previous policy.
+restart_empty_cache() {
+	local retry
+	if pidof mosdns >/dev/null 2>&1; then
+		/etc/init.d/mosdns stop >/dev/null 2>&1 || return 1
+		for retry in 1 2 3 4 5 6; do
+			pidof mosdns >/dev/null 2>&1 || break
+			[ "$retry" != 6 ] || return 1
+			sleep 1
+		done
+	fi
+	rm -f "$CACHE_DUMP" || return 1
+	/etc/init.d/mosdns start >/dev/null 2>&1 || return 1
+	wait_resolver "$1"
+}
+
+# Each successful sync publishes a new receipt, including the no-reload path.
+publish_state() {
+	printf '%s (%s, pid=%s)\n' "$1" "$(date '+%Y-%m-%d %H:%M:%S')" "$$" > "$STATE_FILE.$$" &&
+		mv -f "$STATE_FILE.$$" "$STATE_FILE"
+}
+
 ensure_geodata_dumped() {
 	mkdir -p /var/mosdns
 	if [ -s /usr/share/v2ray/geosite.dat ] && [ ! -s /var/mosdns/geosite_cn.txt ]; then
@@ -156,17 +198,32 @@ do_apply() {
 
 	if [ "$enabled" != "1" ]; then
 		sync_fw4_toggles "0" "0" "0"
-		echo "disabled ($(date '+%Y-%m-%d %H:%M:%S'))" > "$STATE_FILE"
+		rm -f /var/run/v6dns-policy.inputs
+		publish_state disabled || return 1
 		log_msg "Policy takeover disabled"
 		return 0
 	fi
 
-	ensure_geodata_dumped
-
-	if check_port_listening "$pw_port"; then
-		pw_active="1"
+	if [ "$(uci -q get passwall.@global[0].enabled)" = 1 ]; then
+		# A fresh Sing-Box process may not have bound its sockets yet.
+		local retry
+		for retry in 1 2 3 4; do
+			if check_port_listening "$pw_port"; then pw_active="1"; break; fi
+			[ -s /tmp/etc/passwall/var ] && [ "$retry" != 4 ] || break
+			sleep 1
+		done
 	fi
 
+	# Rebuild on WAN resolver changes, never on every link event.
+	local stamp
+	stamp="$(md5sum /tmp/resolv.conf.d/resolv.conf.auto /etc/config/v6dns_policy 2>/dev/null):$pw_active:$pw_port"
+	if [ "$ACTION" = sync ] && [ "$(cat /var/run/v6dns-policy.inputs 2>/dev/null)" = "$stamp" ] &&
+	   grep -q "^ok .*passwall_socks=$pw_active" "$STATE_FILE" 2>/dev/null &&
+	   resolver_ready "$mosdns_port"; then
+		publish_state "ok passwall_socks=$pw_active"
+		return $?
+	fi
+	ensure_geodata_dumped
 	local stage_dir="/tmp/v6dns-policy.stage.$$"
 	rm -rf "$stage_dir"
 	mkdir -p "$stage_dir"
@@ -203,15 +260,11 @@ do_apply() {
 		commit mosdns
 	EOF
 
-	rm -f "$CACHE_DUMP"
-	/etc/init.d/mosdns restart >/dev/null 2>&1 || true
-	sleep 1
-
-	if ! pidof mosdns >/dev/null 2>&1; then
+	if ! restart_empty_cache "$mosdns_port"; then
 		log_msg "ERROR: mosdns failed to start with new config, rolling back"
 		if [ -f "$CONF_BACKUP" ]; then
 			cp -f "$CONF_BACKUP" "$CONF_TARGET"
-			/etc/init.d/mosdns restart >/dev/null 2>&1 || true
+			restart_empty_cache "$mosdns_port" || true
 		fi
 		echo "rollback ($(date '+%Y-%m-%d %H:%M:%S'))" > "$STATE_FILE"
 		return 1
@@ -220,30 +273,41 @@ do_apply() {
 	sync_dnsmasq_rebind "$mosdns_port"
 	sync_fw4_toggles "$enabled" "$hijack53" "$block853"
 	sync_nft_static_set
+	wait_resolver "$mosdns_port" || return 1
 
-	echo "ok ($(date '+%Y-%m-%d %H:%M:%S'), passwall_socks=${pw_active})" > "$STATE_FILE"
+	printf '%s\n' "$stamp" > /var/run/v6dns-policy.inputs || return 1
+	publish_state "ok passwall_socks=$pw_active" || return 1
 	log_msg "Applied policy successfully (passwall_socks=${pw_active}, port=${pw_port})"
 	return 0
 }
 
 do_flush() {
-	rm -f "$CACHE_DUMP"
+	local port
+	port="$(uci -q get v6dns_policy.global.mosdns_port || echo 5335)"
+	restart_empty_cache "$port" || return 1
 	nft flush set inet fw4 ipv6_allow_dyn 2>/dev/null || true
-	/etc/init.d/mosdns restart >/dev/null 2>&1 || true
 	sync_nft_static_set
 	log_msg "Flushed DNS cache and dynamic IPv6 allowlist"
 	return 0
 }
 
 case "$ACTION" in
-	apply)
-		do_apply
+	apply|sync)
+		exec 8>/var/run/v6dns-policy.lock
+		flock -w 15 8 || exit 1
+		if ! do_apply; then
+			rm -f /var/run/v6dns-policy.inputs
+			publish_state failed
+			exit 1
+		fi
 		;;
 	reload-fw)
 		do_reload_fw
 		;;
 	flush)
-		do_flush
+		exec 8>/var/run/v6dns-policy.lock
+		flock -w 15 8 || exit 1
+		do_flush || exit 1
 		;;
 	*)
 		echo "Usage: $0 {apply|reload-fw|flush}" >&2

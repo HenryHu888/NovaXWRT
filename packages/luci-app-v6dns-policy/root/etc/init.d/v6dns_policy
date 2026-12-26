@@ -14,5 +14,7 @@ reload_service() {
 
 service_triggers() {
 	procd_add_reload_trigger "v6dns_policy"
-	procd_add_reload_trigger "passwall"
+	procd_add_interface_trigger "interface.*" "wan" /usr/sbin/v6dns-policy-apply sync
+	procd_add_interface_trigger "interface.*" "wwan" /usr/sbin/v6dns-policy-apply sync
+	procd_add_interface_trigger "interface.*" "lan" /usr/sbin/v6dns-policy-apply sync
 }

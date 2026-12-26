@@ -1,0 +1,2 @@
+# Local display names only. PassWall owns its acl_rule sections.
+config devices 'settings'

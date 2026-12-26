@@ -1,0 +1,30 @@
+{#
+ Adapted from LuCI's Bootstrap header (Apache-2.0).
+ Copyright 2008 Steven Barth, 2012 David Menting, 2008-2022 Jo-Philipp Wich.
+ Included within Vantage's authenticated main area only.
+-#}
+{%
+	import { getuid, getspnam } from 'luci.core';
+	const onboarding = index(ctx.request_path, 'onboarding') >= 0;
+-%}
+{% if (!onboarding && getuid() == 0 && getspnam('root')?.pwdp === ''): %}
+<div class="alert-message warning" role="alert">
+	<h4>{{ entityencode(_('No password set!'), true) }}</h4>
+	<p>{{ entityencode(_('There is no password set on this router. Please configure a root password to protect the web interface.'), true) }}</p>
+	{% if (dispatcher.lookup('admin/system/admin')): %}
+	<a class="btn" href="{{ dispatcher.build_url('admin/system/admin') }}">{{ entityencode(_('Go to password configuration...'), true) }}</a>
+	{% endif %}
+</div>
+{% endif %}
+{% if (ubus.call('system', 'board')?.rootfs_type == 'initramfs'): %}
+<div class="alert-message warning" role="alert">
+	<h4>{{ entityencode(_('System running in recovery (initramfs) mode.'), true) }}</h4>
+	<p>{{ entityencode(_('No changes to settings will be stored and are lost after rebooting. This mode should only be used to install a firmware upgrade'), true) }}</p>
+	{% if (dispatcher.lookup('admin/system/flash')): %}
+	<a class="btn" href="{{ dispatcher.build_url('admin/system/flash') }}">{{ entityencode(_('Go to firmware upgrade...'), true) }}</a>
+	{% endif %}
+</div>
+{% endif %}
+<noscript>
+	<div class="alert-message warning">{{ entityencode(_('You must enable JavaScript in your browser or LuCI will not work properly.'), true) }}</div>
+</noscript>

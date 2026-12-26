@@ -1,0 +1,8 @@
+{
+	"admin/network/novax-devices": {
+		"title": "Client Devices",
+		"order": 12,
+		"action": { "type": "view", "path": "novax_devices/index" },
+		"depends": { "acl": [ "luci-app-novax-devices" ] }
+	}
+}
