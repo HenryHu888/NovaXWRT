@@ -1,0 +1,20 @@
+#!/bin/sh
+# The MT7987 SDK profile never uses the external-device count. An external
+# add/remove must not rebind unrelated GMAC, WLAN and USB IRQs via S99.
+# Keep the SDK's single-RX-queue default only for a newly added NIC.
+(
+	[ "$ACTION" = add ] || exit 0
+	case "$INTERFACE" in
+		usb[0-9]*|wwan[0-9]*|eth[0-9]*) ;;
+		*) exit 0 ;;
+	esac
+	dev="/sys/class/net/$INTERFACE"
+	[ -d "$dev/device" ] && [ ! -d "$dev/queues/rx-1" ] || exit 0
+	grep -q 'mediatek,eth-mac' "$dev/of_node/compatible" 2>/dev/null && exit 0
+	[ -x /etc/rc.d/S99mtk_smp ] || exit 0
+	mask="$dev/queues/rx-0/rps_cpus"
+	[ -w "$mask" ] && grep -Eq '^0+$' "$mask" || exit 0
+	# Keep the vendor mask only for the board's normal online topology.
+	[ "$(cat /sys/devices/system/cpu/online)" = 0-3 ] || exit 0
+	echo 8 > "$mask"
+)

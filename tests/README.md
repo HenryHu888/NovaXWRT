@@ -2,6 +2,23 @@
 
 构建环境为 Ubuntu 24.04。本版 x86_64 网络回归使用 QEMU TCG 和隔离网络。请只在专用测试环境中使用可信固件和合成输入。
 
+### DNS 长尾和转发
+
+在 ARM64 Linux 的隔离工作目录运行以下命令。MT 测试会解包可信固件并另建仅有回环的用户、挂载、进程和网络命名空间。临时证书仅供模拟端使用。不要在实际路由器上执行来宾测试脚本。
+
+```sh
+CGO_ENABLED=0 GOARCH=arm64 go build -o tail tests/isolated-isp.go tests/dns-tail.go
+tests/mt-tail.sh "$MT_SYSUPGRADE" "$REV" ./tail direct nodelay full
+tests/mt-tail.sh "$MT_SYSUPGRADE" "$REV" ./tail box nodelay china
+TRACE_QUEUE=1 tests/mt-tail.sh "$MT_SYSUPGRADE" "$REV" ./tail socks downstream diag
+CGO_ENABLED=0 GOARCH=amd64 go build -o isp tests/isolated-isp.go
+python3 tests/wan-proxy.py "$QCOW2" ./isp "$REV" --ovmf "$OVMF" --accel tcg --scenario fresh
+```
+
+`socks` 直接在本地 1070 模拟接收，`box` 使用成品生成的自动组和 sing-box 后接模拟节点。接收端可选 `micro`、`nodelay`、`nagle`，或只让通往上游的 `upstream` 或回客户端的 `downstream` 一侧使用 Nagle。按相同 CPU 和工作负载交错运行旧版和新版，分开看首次建连、复用 DoH 的新名字、缓存、前端、后端、突发与持续流量。查看 `q` 行的阶段、端口、序号、客户端、模拟标签、起始时间和耗时（微秒）、应答状态。用 `up` 行核对模拟上游请求，`proc` 行核对进程 CPU ticks、RSS 和峰值 KiB、存活线程运行和等待纳秒。队列追踪会增加开销，正式对照关闭。
+
+`wan-proxy.py` 在首次导入后逐项验证实际 TCP/UDP 出口、受管解析、例外、名单和缓存切换，保留两次断网及重连过渡期的失败样本。与 `wan-resume.py` 的直连首次上行观测互补。将 `tests/mosdns` 中两份缓存测试放入打过补丁的 `plugin/executable/cache`，连接测试放入 `pkg/upstream`，执行 `go test -race -count=8 -run TestNova ./plugin/executable/cache ./pkg/upstream`。`mt-hardware.sh` 仅限无 sysfs 的隔离成品根，以 PID 1 运行，使用合成的中断和设备文件。
+
 | 变量 | 内容 |
 | --- | --- |
 | `PROJECT` | 含 tests 的仓库副本 |

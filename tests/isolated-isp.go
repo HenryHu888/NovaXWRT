@@ -83,6 +83,10 @@ func doh(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(host, ".audit.example.org") {
 			ttl = 120
 		}
+		// Different test answers make cross-policy cache reuse visible.
+		if direct && strings.HasSuffix(host, ".probe.audit.example.org") {
+			last = 2
+		}
 		d = append(d, 0xc0, 0x0c, 0, 1, 0, 1)
 		d = binary.BigEndian.AppendUint32(d, ttl)
 		if strings.HasSuffix(host, "-flow.audit.example.org") {
@@ -170,11 +174,13 @@ func flow(gw, mode string) {
 	}}
 	client := &http.Client{Timeout: 15 * time.Second, Transport: tr}
 	defer tr.CloseIdleConnections()
-	for _, kind := range []string{"greeting", "https", "reuse", "download", "upload"} {
+	for _, kind := range []string{"cold", "hot", "greeting", "https", "reuse", "download", "upload"} {
 		var samples []int64
-		count := 20
+		count := 32
 		if kind == "download" || kind == "upload" {
-			count = 8
+			count = 12
+		} else if kind == "cold" || kind == "hot" {
+			count = 128
 		}
 		for i := 0; i <= count; i++ {
 			// "https" always has a new name, TCP and TLS connection.
@@ -184,6 +190,12 @@ func flow(gw, mode string) {
 			}
 			start := time.Now()
 			switch kind {
+			case "cold", "hot":
+				host := fmt.Sprintf("%s-%d-meter.audit.example.org.", mode, i)
+				ips, err := r.LookupIP(context.Background(), "ip4", host)
+				if err != nil || len(ips) != 1 || ips[0].String() != "11.0.0.1" {
+					log.Fatal("wrong DNS result")
+				}
 			case "greeting":
 				c, err := d.Dial("tcp4", "11.0.9.9:32161")
 				if err != nil {
@@ -219,8 +231,17 @@ func flow(gw, mode string) {
 				samples = append(samples, time.Since(start).Microseconds())
 			}
 		}
+		for i, v := range samples {
+			if i%12 == 0 {
+				fmt.Printf("raw-%s-%s-us", mode, kind)
+			}
+			fmt.Printf("-%d", v)
+			if i%12 == 11 || i+1 == count {
+				fmt.Println()
+			}
+		}
 		sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
-		fmt.Printf("flow-%s-%s-n%d-us-p50-%d-p95-%d\n", mode, kind, count, samples[(count-1)/2], samples[(count*95+99)/100-1])
+		fmt.Printf("flow-%s-%s-n%d-us-p50-%d-p95-%d-p99-%d\n", mode, kind, count, samples[(count-1)/2], samples[(count*95+99)/100-1], samples[(count*99+99)/100-1])
 	}
 }
 

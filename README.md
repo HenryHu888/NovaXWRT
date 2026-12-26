@@ -18,6 +18,8 @@
 
 默认保留 LAN 到 WAN 的 IPv4 转发。IPv6 允许必要的 ICMPv6，其他出站流量按静态及动态名单放行。可在「网络 → IPv6 与 DNS」管理解析、白名单和 DNS 转发。默认关闭双重流卸载，不提供 FullCone。
 
+需要核对转发状态时可运行 `novax-forwarding`。MT 上另可按需运行 `novax-forwarding --ppe`，一次统计两个 PPE 的当前表项状态。绑定数不代表实际命中次数。请参考[只读核对方法与限制](docs/forwarding.md)。
+
 ## 管理界面
 
 [桌面向导](evidence/release/setup-desktop.png) · [手机向导](evidence/release/setup-phone.png) · [终端设备](evidence/release/devices-desktop.png) · [MLO 与分流](evidence/release/links-phone.png) · [DNS](evidence/release/dns-phone.png) · [风扇](evidence/release/fan-phone.png)

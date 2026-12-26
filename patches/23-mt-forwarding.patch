@@ -1,0 +1,227 @@
+--- a/package/mtk/applications/mtk-smp/Makefile
++++ b/package/mtk/applications/mtk-smp/Makefile
+@@ -5,7 +5,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=mtk-smp
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ PKG_LICENSE:=GPL-2.0
+ 
+ include $(INCLUDE_DIR)/package.mk
+--- a/package/mtk/applications/mtkhnat_util/Makefile
++++ b/package/mtk/applications/mtkhnat_util/Makefile
+@@ -9,7 +9,7 @@
+ 
+ PKG_NAME:=mtkhnat_util
+ PKG_VERSION:=1
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ 
+ PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
+ PKG_CONFIG_DEPENDS:=
+--- a/package/mtk/applications/hnat-detect/Makefile
++++ b/package/mtk/applications/hnat-detect/Makefile
+@@ -7,7 +7,7 @@
+ PKG_NAME:=hnat-detect
+ PKG_LICENSE:=GPL-2.0
+ PKG_VERSION:=1
+-PKG_RELEASE:=3
++PKG_RELEASE:=4
+ 
+ include $(INCLUDE_DIR)/package.mk
+ 
+--- a/package/mtk/applications/mtkhnat_util/files/mtkhnat
++++ b/package/mtk/applications/mtkhnat_util/files/mtkhnat
+@@ -7,8 +7,8 @@
+ . /lib/functions.sh
+ 
+ config_load mtkhnat
+-config_get enable global enable 0
+-config_get hqos global hqos 0
++config_get_bool enable global enable 0
++config_get_bool hqos global hqos 0
+ config_get txq_num global txq_num 64
+ config_get sch_num global sch_num 4
+ config_get scheduling global scheduling "wrr"
+@@ -19,8 +19,11 @@
+ 
+ # disable bridge netfilter module to avoid high cpu usage
+ echo 0 > /proc/sys/net/bridge/bridge-nf-call-arptables
+-echo 0 > /proc/sys/net/bridge/bridge-nf-call-iptables
+-echo 0 > /proc/sys/net/bridge/bridge-nf-call-ip6tables
++# Avoid the temporary 0 -> 1 transition on HQoS reloads.
++bridge_ip=0
++[ "$enable" = 1 ] && [ "$hqos" = 1 ] && bridge_ip=1
++echo "$bridge_ip" > /proc/sys/net/bridge/bridge-nf-call-iptables
++echo "$bridge_ip" > /proc/sys/net/bridge/bridge-nf-call-ip6tables
+ echo 0 > /proc/sys/net/bridge/bridge-nf-filter-pppoe-tagged
+ echo 0 > /proc/sys/net/bridge/bridge-nf-filter-vlan-tagged
+ echo 0 > /proc/sys/net/bridge/bridge-nf-pass-vlan-input-dev
+@@ -29,6 +32,11 @@
+ [ -d /sys/kernel/debug/${module} ] || insmod mtkhnat 2>/dev/null
+ [ -d /sys/kernel/debug/${module} ] || exit 1
+ 
++. /lib/novax-hnat.sh
++# WARP can have loaded mtkhnat before S19. Respect the selected engine
++# before network startup and on explicit mtkhnat reloads.
++novax_hnat_guard || :
++
+ #if enable=0, disable qdma_sch & qdma_txq
+ [ "${enable}" -eq 1 ] || {
+ 	for i in $(seq 0 $((sch_num - 1)))
+@@ -43,7 +51,6 @@
+ 		echo 0 0 0 0 0 0 0 > /sys/kernel/debug/${module}/qdma_txq$i
+ 	done
+ 
+-	rmmod mtkhnat 2>/dev/null
+ 	exit 0
+ }
+ 
+@@ -71,10 +78,6 @@
+ 	echo 1 ${scheduling} ${sch_bw} > /sys/kernel/debug/${module}/qdma_sch${i}
+ done
+ 
+-# enable bridge netfilter module to allow skb being marked
+-echo 1 > /proc/sys/net/bridge/bridge-nf-call-iptables
+-echo 1 > /proc/sys/net/bridge/bridge-nf-call-ip6tables
+-
+ setup_queue() {
+ 	local queue_id queue_minebl queue_maxebl
+ 	local queue_minrate queue_maxrate queue_resv minrate maxrate queue_weight
+--- a/package/mtk/applications/hnat-detect/files/usr/share/hnat-detect/firewall.sh
++++ b/package/mtk/applications/hnat-detect/files/usr/share/hnat-detect/firewall.sh
+@@ -1,3 +1,7 @@
+ #!/bin/sh
+ 
++# fw4 can be enabled independently of a TurboACC reload.
++. /lib/novax-hnat.sh
++novax_hnat_guard || :
++
+ ACTION=reload INTERFACE= /usr/bin/ucode /usr/share/ucode/hnat/detect.uc
+--- a/package/mtk/applications/luci-app-turboacc-mtk/root/etc/init.d/turboacc
++++ b/package/mtk/applications/luci-app-turboacc-mtk/root/etc/init.d/turboacc
+@@ -27,8 +27,9 @@
+ 		rmmod "shortcut_fe_cm" 2>"/dev/null"
+ 	fi
+ 
+-	if [ "$fastpath" != "mediatek_hnat" ] && lsmod | grep -q "mtkhnat"; then
+-		echo "0" > "/sys/kernel/debug/hnat/hook_toggle" 2>"/dev/null"
++	. /lib/novax-hnat.sh
++	if ! novax_hnat_guard && [ "$fastpath" = mediatek_hnat ]; then
++		fastpath=disabled
+ 	fi
+ 
+ 	case "$fastpath" in
+@@ -51,8 +52,9 @@
+ 	"mediatek_hnat")
+ 		local hnat_path="/sys/kernel/debug/hnat"
+ 		# only set hnat settings when directory exists
+-		if [ -d "$hnat_path" ]; then
+-			echo "1" > "$hnat_path/hook_toggle"
++		if [ -r "$hnat_path/hook_toggle" ]; then
++			[ "$(cat "$hnat_path/hook_toggle")" = enabled ] ||
++				echo "1" > "$hnat_path/hook_toggle"
+ 
+ 			local fastpath_mh_bind_rate fastpath_mh_update_nfct
+ 			# hnat bind rate
+--- a/package/mtk/applications/mtk-smp/files/smp.sh
++++ b/package/mtk/applications/mtk-smp/files/smp.sh
+@@ -882,22 +882,26 @@
+ 	return 0
+ }
+ 
+-get_virtual_irq()
+-{
+-	PHY_POS=`expr $NUM_OF_CPU + 3` #physical irq # position in /proc/interrups may vary with the number of CPU up
+-	target_phy_irq=$1
+-	cat /proc/interrupts | sed 's/:/ /g'| awk '$1 ~ /^[0-9]+$/' | while read line 
+-	do
+-		set -- $line
+-		phy_irq=$(eval "echo \$$PHY_POS")
+-		if [ $phy_irq == $target_phy_irq ]; then 
+-			echo $1
+-			return
+-		fi
+-	done
++# Index the GIC domain once. Other domains can reuse the same hwirq.
++# Ambiguous entries and non-contiguous CPU sets keep kernel affinity.
++read_gic_map()
++{
++	awk -v cpus="$NUM_OF_CPU" '
++		NR == 1 {
++			if (NF != cpus) exit 1
++			for (i = 1; i <= NF; i++) if ($i != "CPU" (i - 1)) exit 1
++			next
++		}
++		$1 ~ /^[0-9]+:$/ && $(cpus+2) ~ /^GIC(v[0-9]+)?$/ && $(cpus+3) ~ /^[0-9]+$/ {
++			hw = $(cpus+3)
++			sub(/:$/, "", $1)
++			id[hw] = $1
++			n[hw]++
++		}
++		END { for (hw in id) if (n[hw] == 1) print hw ":" id[hw] }
++	' /proc/interrupts
+ }
+ 
+-
+ set_rps_cpu_bitmap()
+ {
+ 	dbg2 "# Scan binding interfaces of each cpu"
+@@ -930,16 +934,13 @@
+ 	for i in $RPS_IF_LIST; do
+ 		var=${VAR_PREFIX}_${i//-/_}
+ 		eval cpu_map=\$$var
+-		if [ -d /sys/class/net/$i ]; then
+-			if [ ! -z $cpu_map ]; then
+-				cpu_map=`printf '%x' $cpu_map`
+-				dbg "echo $cpu_map > /sys/class/net/$i/queues/rx-0/rps_cpus"
+-				echo $cpu_map > /sys/class/net/$i/queues/rx-0/rps_cpus
+-			elif [ ! -z $1 ]; then
+-				dbg "echo $1 > /sys/class/net/$i/queues/rx-0/rps_cpus"
+-				echo $1 > /sys/class/net/$i/queues/rx-0/rps_cpus
+-			fi
+-		fi
++		file="/sys/class/net/$i/queues/rx-0/rps_cpus"
++		[ -w "$file" ] && read -r current < "$file" || continue
++		# Keep existing maps, including those installed by an operator.
++		case "$current" in ''|*[!0,]*) continue ;; esac
++		cpu_map=${cpu_map:-$1}
++		[ -n "$cpu_map" ] && [ "$cpu_map" != 0 ] || continue
++		printf '%x\n' "$cpu_map" > "$file"
+ 	done
+ }
+ 
+@@ -951,12 +952,15 @@
+ 		eval smp_list=\$CPU${num}_AFFINITY
+ 		for i in $smp_list; do
+ 			cpu_bit=$((2 ** $num))
+-			virq=$(get_virtual_irq $i)
+-			dbg2 "irq p2v $i --> $virq"
+-			if [ ! -z $virq ] && [ -d /proc/irq/$virq ]; then
+-				dbg "echo $cpu_bit > /proc/irq/$virq/smp_affinity"
+-				echo $cpu_bit > /proc/irq/$virq/smp_affinity
+-			fi
++			for pair in $gic_map; do
++				[ "${pair%:*}" = "$i" ] || continue
++				virq=${pair#*:}
++				file="/proc/irq/$virq/smp_affinity"
++				[ -w "$file" ] && read -r current < "$file" || continue
++				[ "$current" = "$default_mask" ] || continue
++				dbg "irq p2v $i --> $virq cpu mask $cpu_bit"
++				printf '%x\n' "$cpu_bit" > "$file"
++			done
+ 		done
+ 		num=`expr $num + 1`
+ 	done
+@@ -993,6 +997,10 @@
+ VAR_PREFIX="autogen"
+ #IRQ_LIST=""	# setup by every model
+ RPS_IF_LIST=""	# setup by getEthIfName/getWiFiIfName/every model
++# Keep the SDK mask table on the board's normal topology only.
++[ "$(cat /sys/devices/system/cpu/online)" = 0-3 ] && [ "$NUM_OF_CPU" = 4 ] || exit 0
++gic_map=$(read_gic_map) || exit 0
++read -r default_mask < /proc/irq/default_smp_affinity || exit 0
+ get_eth_if_name
+ get_wifi_if_name	# It will add all wifi interfaces into $RPS_IF_LIST
+ dbg2 "# default RPS_IF_LIST=$RPS_IF_LIST"

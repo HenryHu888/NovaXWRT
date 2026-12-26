@@ -266,6 +266,9 @@ push(y, '    type: cache');
 push(y, '    args:');
 push(y, `      size: ${cache_size}`);
 push(y, `      lazy_cache_ttl: ${lazy_ttl}`);
+// Overrides and manual forwards already returned. The continuation here
+// is independent of the client. Each hit still runs the AAAA nftset writer.
+push(y, '      coalesce_misses: true');
 // Refresh only genuinely hot names near expiry, using the same policy.
 // The cache plugin coalesces refreshes. Ordinary entries stay demand-driven.
 push(y, '      prefetch: true');
@@ -303,11 +306,11 @@ if (proxy_required) {
 	push(y, '        - addr: "https://1.1.1.1/dns-query"');
 	push(y, '          dial_addr: "1.1.1.1:443"');
 	push(y, '          idle_timeout: 90');
-push(y, '          share_doh: true');
+	push(y, '          share_doh: true');
 	push(y, '        - addr: "https://8.8.8.8/dns-query"');
 	push(y, '          dial_addr: "8.8.8.8:443"');
 	push(y, '          idle_timeout: 90');
-push(y, '          share_doh: true');
+	push(y, '          share_doh: true');
 	push(y, '');
 }
 

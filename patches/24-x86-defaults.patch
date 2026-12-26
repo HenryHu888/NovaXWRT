@@ -1,0 +1,52 @@
+--- a/package/emortal/default-settings/Makefile
++++ b/package/emortal/default-settings/Makefile
+@@ -6,7 +6,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=default-settings
+-PKG_RELEASE:=29
++PKG_RELEASE:=30
+ 
+ PKG_LICENSE:=GPL-2.0-only
+ 
+--- a/package/emortal/default-settings/files/99-default-settings
++++ b/package/emortal/default-settings/files/99-default-settings
+@@ -25,14 +25,10 @@
+ "ramips/mt7621"|\
+ "x86"/*)
+ 	if ! uci -q get system.@imm_init[0].packet_steering > "/dev/null"; then
+-	uci -q batch <<-EOF
+-		set network.globals="globals"
+-		set network.@globals[0].packet_steering="1"
+-		commit network
+-
+-		set system.@imm_init[0].packet_steering="1"
+-		commit system
+-	EOF
++		uci -q get 'network.@globals[0]' >/dev/null || uci -q set network.globals=globals
++		uci -q get 'network.@globals[0].packet_steering' >/dev/null ||
++			uci -q set 'network.@globals[0].packet_steering=1'
++		uci -q set 'system.@imm_init[0].packet_steering=1'
+ 	fi
+ 	;;
+ esac
+--- a/feeds/packages/utils/irqbalance/Makefile
++++ b/feeds/packages/utils/irqbalance/Makefile
+@@ -6,7 +6,7 @@
+ 
+ PKG_NAME:=irqbalance
+ PKG_VERSION:=1.9.5
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL:=https://github.com/Irqbalance/irqbalance.git
+--- a/feeds/packages/utils/irqbalance/files/irqbalance.config
++++ b/feeds/packages/utils/irqbalance/files/irqbalance.config
+@@ -1,5 +1,5 @@
+ config irqbalance 'irqbalance'
+-	option enabled '0'
++	option enabled '1'
+ 
+ 	# Level at which irqbalance partitions cache domains.
+ 	# Default is 2 (L2$).

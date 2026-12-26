@@ -1,0 +1,188 @@
+--- a/package/mosdns/Makefile
++++ b/package/mosdns/Makefile
+@@ -6,7 +6,7 @@
+ 
+ PKG_NAME:=mosdns
+ PKG_VERSION:=5.3.4
+-PKG_RELEASE:=18
++PKG_RELEASE:=19
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+ PKG_SOURCE_URL:=https://codeload.github.com/IrineSistiana/mosdns/tar.gz/v$(PKG_VERSION)?
+--- /dev/null
++++ b/package/mosdns/patches/242-novax-ordinary-misses.patch
+@@ -0,0 +1,174 @@
++--- a/plugin/executable/cache/cache.go
+++++ b/plugin/executable/cache/cache.go
++@@ -61,7 +61,7 @@
++ 	expiredMsgTtl            = 5
++ 
++ 	minimumChangesToDump   = 1024
++-	dumpHeader             = "mosdns_cache_v2"
+++	dumpHeader             = "mosdns_cache_v3"
++ 	dumpBlockSize          = 128
++ 	dumpMaximumBlockLength = 1 << 20 // 1M block. 8kb pre entry. Should be enough.
++ )
++@@ -73,6 +73,7 @@
++ 	LazyCacheTTL         int    `yaml:"lazy_cache_ttl"`
++ 	DumpFile             string `yaml:"dump_file"`
++ 	DumpInterval         int    `yaml:"dump_interval"`
+++	CoalesceMisses       bool   `yaml:"coalesce_misses"`
++ 	Prefetch             bool   `yaml:"prefetch"`
++ 	PrefetchBeforeExpire int    `yaml:"prefetch_before_expire"`
++ 	PrefetchMinHits      int    `yaml:"prefetch_min_hits"`
++@@ -93,6 +94,8 @@
++ 	logger       *zap.Logger
++ 	backend      *cache.Cache[key, *item]
++ 	lazyUpdateSF singleflight.Group
+++	missMu       sync.Mutex
+++	misses       map[string]chan struct{}
++ 	closeOnce    sync.Once
++ 	closeNotify  chan struct{}
++ 	updatedKey   atomic.Uint64
++@@ -211,6 +214,52 @@
++ 	return nil
++ }
++ 
+++// Only the managed cache has a client-independent continuation. Never
+++// coordinate a query that can carry client-specific input or an existing
+++// answer. Hits and lazy refreshes bypass the miss registry entirely.
+++func ordinaryMiss(qCtx *query_context.Context) bool {
+++	q := qCtx.Q()
+++	if qCtx.R() != nil || !q.RecursionDesired || q.CheckingDisabled || q.AuthenticatedData ||
+++		q.Truncated || q.Authoritative || q.RecursionAvailable || q.Zero || q.Rcode != 0 ||
+++		len(q.Answer) != 0 || len(q.Ns) != 0 || len(q.Extra) != 1 {
+++		return false
+++	}
+++	question := q.Question[0]
+++	if question.Qclass != dns.ClassINET || (question.Qtype != dns.TypeA && question.Qtype != dns.TypeAAAA) {
+++		return false
+++	}
+++	for _, opt := range []*dns.OPT{qCtx.ClientOpt(), q.IsEdns0()} {
+++		if opt != nil && (opt.Hdr.Ttl != 0 || len(opt.Option) != 0) {
+++			return false
+++		}
+++	}
+++	return true
+++}
+++
+++// Followers wait only for publication, never borrow another client's
+++// response or context. A canceled leader, eviction, truncation or zero TTL
+++// leaves the normal continuation available to every remaining client.
+++func (c *Cache) joinMiss(k string) (chan struct{}, bool) {
+++	c.missMu.Lock()
+++	defer c.missMu.Unlock()
+++	if done := c.misses[k]; done != nil {
+++		return done, false
+++	}
+++	if c.misses == nil {
+++		c.misses = make(map[string]chan struct{})
+++	}
+++	done := make(chan struct{})
+++	c.misses[k] = done
+++	return done, true
+++}
+++
+++func (c *Cache) finishMiss(k string, done chan struct{}) {
+++	c.missMu.Lock()
+++	delete(c.misses, k)
+++	c.missMu.Unlock()
+++	close(done)
+++}
+++
++ func (c *Cache) Exec(ctx context.Context, qCtx *query_context.Context, next sequence.ChainWalker) error {
++ 	c.captureOnce.Do(func() {
++ 		nextCopy := next
++@@ -227,7 +276,25 @@
++ 
++ 	// Read and account against one entry, even if a refresh replaces it.
++ 	var cachedResp *dns.Msg
++-	if v, _, ok := c.backend.Get(key(msgKey)); ok && v != nil {
+++	v, _, ok := c.backend.Get(key(msgKey))
+++	if !ok && c.args.CoalesceMisses && ordinaryMiss(qCtx) {
+++		done, owner := c.joinMiss(msgKey)
+++		if owner {
+++			defer c.finishMiss(msgKey, done)
+++		} else {
+++			select {
+++			case <-ctx.Done():
+++				return context.Cause(ctx)
+++			case <-done:
+++			}
+++		}
+++		if err := context.Cause(ctx); err != nil {
+++			return err
+++		}
+++		// Also close the gap between the first lookup and becoming owner.
+++		v, _, ok = c.backend.Get(key(msgKey))
+++	}
+++	if ok && v != nil {
++ 		now := time.Now()
++ 		var lazyHit bool
++ 		cachedResp, lazyHit = cachedResponse(v, now, c.args.LazyCacheTTL > 0, expiredMsgTtl)
++@@ -257,8 +324,9 @@
++ 	err := next.ExecNext(ctx, qCtx)
++ 
++ 	if r := qCtx.R(); r != nil && cachedResp != r { // pointer compare. r is not cachedResp
++-		saveRespToCache(msgKey, r, c.backend, c.args.LazyCacheTTL)
++-		c.updatedKey.Add(1)
+++		if saveRespToCache(msgKey, r, c.backend, c.args.LazyCacheTTL) {
+++			c.updatedKey.Add(1)
+++		}
++ 	}
++ 	return err
++ }
++@@ -279,8 +347,9 @@
++ 
++ 		r := qCtxCopy.R()
++ 		if r != nil {
++-			saveRespToCache(msgKey, r, c.backend, c.args.LazyCacheTTL)
++-			c.updatedKey.Add(1)
+++			if saveRespToCache(msgKey, r, c.backend, c.args.LazyCacheTTL) {
+++				c.updatedKey.Add(1)
+++			}
++ 		}
++ 		c.logger.Debug("lazy cache updated", qCtxCopy.InfoField())
++ 		return nil, nil
++@@ -319,7 +388,11 @@
++ }
++ 
++ func (c *Cache) doPrefetch(msgKey string, v *item, remainingTTL int, capturedNext *sequence.ChainWalker) {
++-	prefetchSFKey := "prefetch:" + msgKey
+++	// A synthesized prefetch must not replace a CD, AD or DO variant.
+++	if len(msgKey) == 0 || msgKey[0] != 0 {
+++		return
+++	}
+++	prefetchSFKey := "lazy:" + msgKey
++ 	prefetchFunc := func() (any, error) {
++ 		if v.resp == nil || len(v.resp.Question) == 0 {
++ 			return nil, errors.New("invalid cached response: empty question")
++@@ -510,6 +583,7 @@
++ 			Key:                 []byte(k),
++ 			CacheExpirationTime: cacheExpirationTime.Unix(),
++ 			MsgExpirationTime:   v.expirationTime.Unix(),
+++			MsgStoredTime:       v.storedTime.Unix(),
++ 			Msg:                 msg,
++ 		}
++ 		block.Entries = append(block.Entries, e)
++--- a/plugin/executable/cache/utils.go
+++++ b/plugin/executable/cache/utils.go
++@@ -53,6 +53,9 @@
++ 	)
++ 
++ 	question := q.Question[0]
+++	if question.Qclass != dns.ClassINET {
+++		return ""
+++	}
++ 	buf := make([]byte, 1+2+1+len(question.Name)) // bits + qtype + qname length + qname
++ 	b := byte(0)
++ 	// RFC 6840 5.7: The AD bit in a query as a signal
++@@ -68,7 +71,7 @@
++ 		b = b | doBit
++ 	}
++ 	buf[0] = b
++-	buf[1] = byte(question.Qtype << 8)
+++	buf[1] = byte(question.Qtype >> 8)
++ 	buf[2] = byte(question.Qtype)
++ 	buf[3] = byte(len(question.Name))
++ 	copy(buf[4:], question.Name)

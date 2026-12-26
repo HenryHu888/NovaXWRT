@@ -26,6 +26,16 @@ done
 hits() {
     ip netns exec isp nft list chain inet path input | awk -v rule="\"$1\"" '$NF==rule {for(i=1;i<=NF;i++) if($i=="packets") print $(i+1)}'
 }
+resources() {
+    for service in mosdns sing-box dnsmasq chinadns-ng; do
+        for pid in $(pidof "$service" || true); do
+            ticks=$(awk '{print $14+$15}' "/proc/$pid/stat")
+            rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status")
+            peak=$(awk '/^VmHWM:/ {print $2}' "/proc/$pid/status")
+            step "proc-$1-$2-$service-$pid-ticks-$ticks-rss-$rss-peak-$peak"
+        done
+    done
+}
 measure() {
     step "measure-$1"
     if [ "$1" = direct ]; then good=eth3 bad=lo other=proxy; else good=lo bad=eth3 other=direct; fi
@@ -35,7 +45,9 @@ measure() {
     wrong=$(hits "$bad-32161")
     before=$(grep -c "^audit-$1$" /tmp/lab-https || true)
     leak=$(grep -c "^audit-$other$" /tmp/lab-https || true)
+    resources "$1" start
     ip netns exec client /tmp/mock-isp flow "$gw" "$1" >/tmp/numbers
+    resources "$1" end
     while read -r line; do step "$line"; done </tmp/numbers
     sleep 1
     step "path-$1-verify"
@@ -45,6 +57,9 @@ measure() {
     test "$(hits "$bad-32161")" -eq "$wrong"
     test "$(grep -c "^audit-$1$" /tmp/lab-https)" -gt "$before"
     test "$(grep -c "^audit-$other$" /tmp/lab-https || true)" -eq "$leak"
+    step "upstream-$1-$(($(grep -c "^audit-$1$" /tmp/lab-https)-before))"
+    no_plaintext
+    if grep -qx unproxied /tmp/lab-https;then exit 1;fi
     passed "measure-$1"
 }
 measure direct

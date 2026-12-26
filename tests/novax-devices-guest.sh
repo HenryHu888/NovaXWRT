@@ -88,11 +88,15 @@ set_client() {
 	fi
 }
 test_udp() {
-	local count
+	local count other opposite
 	count=$(count_flow "$2")
+	if [ "$2" = udp-node ]; then other=udp-direct; else other=udp-node; fi
+	opposite=$(count_flow "$other")
 	step "flow-$1-$2"
 	ip netns exec "$1" dig +short +tries=1 +time=8 -p 1053 @11.0.9.9 fixture.example.org A | grep -qx '11.0.0.1'
 	test "$(count_flow "$2")" -gt "$count"
+	test "$(count_flow "$other")" -eq "$opposite"
+	step "$1-$2-$(($(count_flow "$2")-count))-other-0"
 }
 v6check() {
 	step v6-aaaa
