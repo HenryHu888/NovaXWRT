@@ -3,7 +3,11 @@
 set -e
 [ "$$" = 1 ] && [ ! -e /sys/class/net ] && [ -f /etc/xwrt_version ] || exit 2
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
-test "$(awk '$1 == "net.core.rmem_default" {v=$3} END {print v}' /etc/sysctl.d/*.conf /etc/sysctl.conf)" = 1048576
+awk -F '[[:space:]]*=[[:space:]]*' '
+	$1 == "net.core.rmem_default" { buffer = $2 }
+	$1 == "net.netfilter.nf_conntrack_max" { flows = $2 }
+	END { exit !(buffer == 1048576 && flows == 131072) }
+' /etc/sysctl.d/*.conf /etc/sysctl.conf
 mkdir -p /tmp/.uci /tmp/lock /tmp/run /tmp/hw/proc/irq /tmp/hw/proc/sys/net/bridge /tmp/hw/sys/devices/system/cpu/cpufreq/policy0
 cd /tmp/hw
 mkdir -p sys/kernel/debug/hnat sys/kernel/debug/mtketh sys/class/net etc/rc.d
