@@ -31,6 +31,7 @@ else
 fi
 "$project/scripts/check-config.sh" "$project/configs/$target.config" "$out/build.config"
 python3 -I "$project/tests/check-linkage.py" "$root" "$target"
+python3 -I "$project/tests/check-trust.py" "$root"
 cmp package/network/services/ppp/files/ppp.sh "$root/lib/netifd/proto/ppp.sh"
 grep -Fxq 'HOME_URL="https://github.com/HenryHu888/XWRT"' "$root/etc/os-release"
 repo=$(sed -n 's/^CONFIG_VERSION_REPO="\(.*\)"$/\1/p' "$project/configs/$target.config")

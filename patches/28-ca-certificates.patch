@@ -1,0 +1,14 @@
+--- a/package/system/ca-certificates/Makefile
++++ b/package/system/ca-certificates/Makefile
+@@ -44,4 +44,11 @@
+ 
++# certdata2pem assigns a new filename if an earlier build left a PEM behind.
++define Build/Compile
++	$(call Build/Compile/Default,clean)
++	$(call Build/Compile/Default)
++endef
++
+ define Build/Install
++	$(RM) -r $(PKG_INSTALL_DIR)/usr/share/ca-certificates
+ 	mkdir -p \
+ 		$(PKG_INSTALL_DIR)/usr/sbin \
