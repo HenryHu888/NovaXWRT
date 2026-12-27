@@ -170,8 +170,11 @@ if [ "$scope" = split ]; then
 		for mode in +notcp +tcp; do
 			dig +noall +answer +tries=1 +time=5 "$mode" @127.0.0.1 aged.audit.example.org A |
 				awk '$2 > 340 && $2 <= 350 && $5 == "11.0.0.1" {found++} END {exit found != 1}'
+			dig +nocookie +tries=1 +time=5 "$mode" @127.0.0.1 absent.audit.example.org A >/tmp/negative
+			grep -q 'status: NXDOMAIN' /tmp/negative
+			awk '$4=="SOA" && $2>40 && $2<=50 && $NF==300 {found++} END {exit found!=1}' /tmp/negative
 		done
-		echo 'PASS DoH response age on miss and hit'
+		echo 'PASS positive and negative DoH response age on miss and hit'
 	fi
 	expect node.probe.audit.example.org "$cn"
 	expect child.node.probe.audit.example.org "$via"

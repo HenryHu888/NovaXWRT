@@ -110,6 +110,9 @@ func TestXWRTExpiry(t *testing.T) {
 		if !save(r, nil) {
 			t.Fatal("missing SOA-backed entry")
 		}
+		if r.Ns[0].Header().Ttl != 4 {
+			t.Fatal("first negative reply outlives the cache entry")
+		}
 		got, until, ok := c.backend.Get(key(k))
 		if !ok || until != got.expirationTime || until.Sub(got.storedTime) != 4*time.Second || got.resp.Ns[0].Header().Ttl != 4 {
 			t.Fatal("negative expiry")
@@ -208,7 +211,7 @@ func TestXWRTCnameNoData(t *testing.T) {
 		t.Fatal("missing alias answer")
 	}
 	v, keep, ok := c.backend.Get(key(k))
-	if !ok || keep != v.expirationTime || keep.Sub(v.storedTime) != 3*time.Second {
+	if !ok || keep != v.expirationTime || keep.Sub(v.storedTime) != 3*time.Second || r.Ns[0].Header().Ttl != 3 {
 		t.Fatal("negative alias kept beyond SOA lifetime")
 	}
 }

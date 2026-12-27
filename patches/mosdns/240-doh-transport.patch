@@ -158,6 +158,43 @@
  		}
  
  		u, err := doh.NewUpstream(addrURL.String(), t, opt.Logger)
+--- a/pkg/dnsutils/msg.go
++++ b/pkg/dnsutils/msg.go
+@@ -20,9 +20,33 @@
+ package dnsutils
+ 
+ import (
++	"slices"
++	"strconv"
++
+ 	"github.com/miekg/dns"
+-	"strconv"
+ )
++
++// NegativeSOA identifies NXDOMAIN and NODATA, including a CNAME chain
++// with no terminal record. A denial without an SOA cannot be cached.
++func NegativeSOA(m *dns.Msg) (*dns.SOA, bool) {
++	negative := m.Rcode == dns.RcodeNameError || len(m.Answer) == 0
++	for _, rr := range m.Ns {
++		soa, ok := rr.(*dns.SOA)
++		if !ok {
++			continue
++		}
++		if !negative && len(m.Question) == 1 && m.Question[0].Qtype != dns.TypeANY {
++			negative = !slices.ContainsFunc(m.Answer, func(rr dns.RR) bool {
++				return rr.Header().Rrtype == m.Question[0].Qtype
++			})
++		}
++		if negative {
++			return soa, true
++		}
++		break
++	}
++	return nil, negative
++}
+ 
+ // GetMinimalTTL returns the minimal ttl of this msg.
+ // If msg m has no record, it returns 0.
 --- a/pkg/upstream/doh/upstream.go
 +++ b/pkg/upstream/doh/upstream.go
 @@ -23,10 +23,13 @@
@@ -263,7 +300,7 @@
  }
  
  func (u *Upstream) exchange(ctx context.Context, dnsQuery string) (*[]byte, error) {
-@@ -142,25 +120,57 @@
+@@ -142,25 +120,61 @@
  	}
  	defer resp.Body.Close()
  
@@ -300,6 +337,10 @@
 +		var msg dns.Msg
 +		if err := msg.Unpack(bb.Bytes()); err != nil {
 +			return nil, err
++		}
++		// Bound denials by the SOA minimum before subtracting HTTP Age.
++		if soa, _ := dnsutils.NegativeSOA(&msg); soa != nil {
++			soa.Hdr.Ttl = min(soa.Hdr.Ttl, soa.Minttl)
 +		}
 +		for _, section := range [...][]dns.RR{msg.Answer, msg.Ns, msg.Extra} {
 +			for _, rr := range section {

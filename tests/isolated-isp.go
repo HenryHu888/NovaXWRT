@@ -82,6 +82,19 @@ func doh(w http.ResponseWriter, r *http.Request) {
 	clear(d[6:12])
 	switch binary.BigEndian.Uint16(q[i+1:]) {
 	case 1:
+		if host == "absent.audit.example.org" {
+			// NXDOMAIN. The SOA minimum (300) precedes the HTTP age (250).
+			zone := 13 + q[12]
+			d[3], d[9] = 0x83, 1
+			d = append(d, 0xc0, zone, 0, 6, 0, 1)
+			d = binary.BigEndian.AppendUint32(d, 600)
+			d = append(d, 0, 24, 0xc0, zone, 0xc0, zone)
+			for _, n := range []uint32{1, 60, 60, 3600, 300} {
+				d = binary.BigEndian.AppendUint32(d, n)
+			}
+			w.Header().Set("Age", "250")
+			break
+		}
 		if host == "wide.wikimedia.org" {
 			// Exceed the advertised UDP payload to exercise TCP fallback.
 			d[7] = 160

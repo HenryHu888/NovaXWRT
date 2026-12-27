@@ -150,7 +150,7 @@
  }
  
  func copyNoOpt(m *dns.Msg) *dns.Msg {
-@@ -87,123 +110,132 @@
+@@ -87,123 +110,114 @@
  		return nil
  	}
  
@@ -324,20 +324,7 @@
 -			msgTtl = time.Duration(min(minTTL, maxEmtpyAnswerTtl)) * time.Second
 -			cacheTtl = msgTtl
 +	ttl := dnsutils.GetMinimalTTL(r)
-+	negative := r.Rcode == dns.RcodeNameError || len(r.Answer) == 0
-+	var soa *dns.SOA
-+	for _, rr := range r.Ns {
-+		if s, ok := rr.(*dns.SOA); ok {
-+			soa = s
-+			break
-+		}
-+	}
-+	// CNAME followed by NODATA still has a non-empty answer section.
-+	if soa != nil && !negative && r.Question[0].Qtype != dns.TypeANY {
-+		negative = !slices.ContainsFunc(r.Answer, func(rr dns.RR) bool {
-+			return rr.Header().Rrtype == r.Question[0].Qtype
-+		})
-+	}
++	soa, negative := dnsutils.NegativeSOA(r)
 +	if negative {
 +		if soa == nil {
 +			ttl = 0
@@ -347,7 +334,13 @@
 -				cacheTtl = time.Duration(lazyCacheTtl) * time.Second
 -			} else {
 -				cacheTtl = msgTtl
+-			}
+-		}
+-	}
+-	if msgTtl <= 0 || cacheTtl <= 0 {
++			// Apply the same lifetime to the first reply and its snapshot.
 +			ttl = min(ttl, soa.Minttl, uint32(300))
++			soa.Hdr.Ttl = ttl
 +		}
 +	}
 +	match := func(old *item) bool { return old == previous }
@@ -355,10 +348,16 @@
 +		if previous != nil {
 +			backend.Refresh(key(msgKey), match, nil, time.Time{})
 +		}
-+		return false
-+	}
-+
-+	now := time.Now()
+ 		return false
+ 	}
+ 
+ 	now := time.Now()
+-	v := &item{
+-		resp:           copyNoOpt(r),
+-		storedTime:     now,
+-		expirationTime: now.Add(msgTtl),
+-	}
+-	backend.Store(key(msgKey), v, now.Add(cacheTtl))
 +	expiry := now.Add(time.Duration(ttl) * time.Second)
 +	keep := expiry
 +	if !negative && lazyCacheTtl > 0 && msgKey[0]&doBit == 0 {
@@ -367,24 +366,6 @@
 +		}
 +	}
 +	v := &item{resp: copyNoOpt(r), storedTime: now, expirationTime: expiry}
-+	if negative {
-+		for _, rr := range v.resp.Ns {
-+			if soa, ok := rr.(*dns.SOA); ok {
-+				soa.Hdr.Ttl = ttl
- 			}
- 		}
- 	}
--	if msgTtl <= 0 || cacheTtl <= 0 {
--		return false
--	}
--
--	now := time.Now()
--	v := &item{
--		resp:           copyNoOpt(r),
--		storedTime:     now,
--		expirationTime: now.Add(msgTtl),
--	}
--	backend.Store(key(msgKey), v, now.Add(cacheTtl))
 +	if previous != nil {
 +		return backend.Refresh(key(msgKey), match, v, keep)
 +	}
