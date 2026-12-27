@@ -4,6 +4,7 @@ set -eu
 [ -f /tmp/novax-lab ] && [ -b /dev/vdb ] || exit 1
 admin=$(cat /tmp/novax-lab)
 profile=$(cat /tmp/profile)
+scenario=$(cat /tmp/scenario)
 # Both the path and query use lowercase s. The ISP accepts this exact query only.
 subscription='subscribe/%E6%B5%8B%E8%AF%95?source=tests&format=clash&name=a%2Bb%2Fc%3D%26demo&flag=1'
 method() { ubus call luci.onboarding "$@"; }
@@ -36,7 +37,7 @@ checknet() {
 	phase "$1"
 }
 resolve() {
-	ip netns exec client dig +short +tries=1 +time=4 @"$gw" "$1" A | grep -qx '11.0.0.1'
+	test "$(ip netns exec client dig +short +tries=1 +time=4 @"$gw" "$1" A)" = "${2:-11.0.0.1}"
 }
 hot_answers() {
 	for name in connect.rom.miui.com cp.cloudflare.com; do
@@ -196,7 +197,7 @@ if [ "$1" = first ]; then
 	/etc/init.d/mosdns restart
 fi
 ttlopt=
-if [ "$(cat /tmp/scenario)" = hot ]; then
+if [ "$scenario" = hot ]; then
 	ttlopt='--local-ttl=300 --address=/connect.rom.miui.com/cp.cloudflare.com/11.0.0.2'
 fi
 isp_config=/dev/null
@@ -316,7 +317,7 @@ local_answer() {
 	ip netns exec client dig +short +tries=1 +time=3 @"$gw" "$(uci get system.@system[0].hostname).lan" A | grep -Fxq "$gw"
 }
 local_answer
-if [ "$profile" = base ] && [ "$(cat /tmp/scenario)" = fresh ] && [ "$1" = first ]; then
+if [ "$profile" = base ] && [ "$scenario" = fresh ] && [ "$1" = first ]; then
 	step resolver-stop
 	auto=/tmp/resolv.conf.d/resolv.conf.auto
 	cp "$auto" /tmp/previous-resolvers
@@ -453,7 +454,7 @@ if [ "$1" = first ]; then
 		fi
 		passed "$1"
 	}
-	case "$(cat /tmp/scenario)" in
+	case "$scenario" in
 		full)
 			attempt malformed bad import_failed
 			attempt dead-proxy good1099 start_failed
@@ -492,8 +493,21 @@ step proxy-socks
 test "$(curl -s -m6 --socks5-hostname 127.0.0.1:1070 -o /dev/null -w '%{http_code}' https://connect.rom.miui.com/generate_204)" = 204
 step proxy-resolver
 resolve example.org
-resolve connect.rom.miui.com
+domestic=11.0.0.1
+if [ "$scenario" = hot ]; then domestic=11.0.0.2; fi
+resolve connect.rom.miui.com "$domestic"
 resolve cp.cloudflare.com
+if [ "$scenario" = hot ]; then
+	# miui.com stays direct. The other warm answer must change routes.
+	awk '$1=="answer" && $4==1 {
+		if ($2=="connect.rom.miui.com") {
+			direct++
+			if ($3!="223.5.5.5" && $3!="1.12.12.12") bad++
+		}
+		if ($2=="cp.cloudflare.com" && ($3=="1.1.1.1" || $3=="8.8.8.8")) proxy++
+	} END {exit !(direct && proxy && !bad)}' /tmp/lab-https
+	passed hot-split
+fi
 step proxy-doh
 grep -q '^doh' /tmp/lab-https
 passed proxy
@@ -567,7 +581,7 @@ if [ "$profile" = wan-proxy ]; then
 	. /tmp/profile.sh
 	exit 0
 fi
-if [ "$1" = first ] && [ "$(cat /tmp/scenario)" = fresh ]; then
+if [ "$1" = first ] && [ "$scenario" = fresh ]; then
 	step socks-unavailable
 	/etc/init.d/passwall stop
 	test "$(uci get passwall.@global[0].enabled)" = 1
@@ -584,7 +598,7 @@ if [ "$1" = first ] && [ "$(cat /tmp/scenario)" = fresh ]; then
 	grep -q 'passwall_socks=1' /var/run/v6dns-policy.state
 	passed socks-unavailable
 fi
-if [ "$1" = reboot ] && [ "$(cat /tmp/scenario)" = fresh ]; then
+if [ "$1" = reboot ] && [ "$scenario" = fresh ]; then
 	step subscription-cron
 	# Allow two full minutes for a service restart on an emulated CPU.
 	deadline=$((($(date +%s) / 60 + 3) * 60))

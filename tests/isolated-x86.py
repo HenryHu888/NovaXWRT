@@ -155,17 +155,18 @@ exit 0
                    cwd=data, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     with tarfile.open(lab / "data.tar", "w", format=tarfile.GNU_FORMAT) as tar:
         tar.add(data, arcname="tmp")
-    accel, cpu = ("tcg,thread=multi", "max") if args.accel == "tcg" else ("kvm", "host")
+    accel, cpu = ("tcg,thread=multi,tb-size=256", "max") if args.accel == "tcg" else ("kvm", "host")
     cmd = ["qemu-system-x86_64", "-machine", "q35", "-accel", accel, "-cpu", cpu, "-smp", "2",
-           "-m", "1024", "-display", "none", "-monitor", "none", "-serial", "stdio",
+           "-m", "512", "-display", "none", "-monitor", "none", "-serial", "stdio", "-boot", "strict=on",
            "-drive", f"if=pflash,unit=0,readonly=on,format=raw,file={code}",
            "-drive", "if=pflash,unit=1,format=raw,file=vars.fd",
-           "-drive", "if=virtio,format=qcow2,file=router.qcow2",
+           "-drive", "if=none,id=os,format=qcow2,file=router.qcow2",
+           "-device", "virtio-blk-pci,drive=os,bootindex=1",
            "-drive", "if=virtio,format=raw,readonly=on,file=data.tar"]
     # Pair LAN with client and WAN with ISP. No other NIC or network backend.
     for i in range(7 if args.profile == "devices" else 4):
         cmd.extend(["-netdev", f"hubport,id=n{i},hubid={i % 2 if i < 4 else 0}", "-device",
-                    f"virtio-net-pci,netdev=n{i},mac=02:00:00:00:20:0{i}"])
+                    f"virtio-net-pci,romfile=,netdev=n{i},mac=02:00:00:00:20:0{i}"])
     # Independent of guest firewall state, from EFI until power-off.
     cmd.extend(["-object", "filter-dump,id=wan,netdev=n1,file=wan.pcap,maxlen=128"])
     boots = (("first",), ("reboot",)) if args.power_cycle else (("first", "reboot"),)
