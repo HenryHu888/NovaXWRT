@@ -63,7 +63,8 @@ function fakeRunning() {
 }
 function fakePopen(cmd) {
 	let rules = 'chain PSW_MANGLE {\n';
-	if (index(cmd, 'PSW_DNS') >= 0 || index(cmd, 'PSW_MANGLE_V6') >= 0)
+	let ipv6 = index(cmd, 'PSW_MANGLE_V6') >= 0;
+	if (index(cmd, 'PSW_DNS') >= 0 || (ipv6 && scenario == 'no-v6' && reloads == 1))
 		return { read: () => 'chain empty {}', close: () => 0 };
 	for (let proto in [ 'tcp', 'udp' ]) {
 		if (reloads == 1 && (scenario == 'global' || scenario == 'global-' + proto)) continue;
@@ -82,5 +83,6 @@ function fakePopen(cmd) {
 		for (let proto in [ 'tcp', 'udp' ])
 			rules += 'ip protocol ' + proto + ' iifname "br-lan" ether saddr ' + peer +
 				' counter packets 0 bytes 0 return comment "' + section(peer) + '"\n';
+	if (ipv6) rules = replace(replace(rules, /ip protocol/g, 'meta l4proto'), /tproxy ip /g, 'tproxy ip6 ');
 	return { read: () => rules, close: () => 0 };
 }

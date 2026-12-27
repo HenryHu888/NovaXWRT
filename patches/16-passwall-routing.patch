@@ -1,9 +1,12 @@
 --- a/feeds/luci/applications/luci-app-passwall/luasrc/passwall/util_sing-box.lua
 +++ b/feeds/luci/applications/luci-app-passwall/luasrc/passwall/util_sing-box.lua
-@@ -1349,6 +1349,18 @@
- 			end
- 		end
- 
+@@ -1346,6 +1346,18 @@
+ 			if server_host and server_port then
+ 				node.address = server_host
+ 				node.port = server_port
++			end
++		end
++
 +		-- The managed URLTest has one fixed routing decision. Waiting for
 +		-- application bytes here delays server-first protocols. Keep the
 +		-- normal sniffers for shunts, DNS, manual nodes and custom settings.
@@ -13,12 +16,9 @@
 +		local function inspect_inbound(tag)
 +			if not fast_group then
 +				table.insert(route.rules, { action = "sniff", inbound = tag })
-+			end
-+		end
-+
- 		if local_socks_port then
- 			local inbound = {
- 				type = "socks",
+ 			end
+ 		end
+ 
 @@ -1365,10 +1377,7 @@
  				}
  			end
@@ -31,7 +31,15 @@
  		end
  
  		if local_http_port then
-@@ -1404,20 +1413,14 @@
+@@ -1393,6 +1402,7 @@
+ 			local inbound_tproxy = {
+ 				type = "tproxy",
+ 				tag = "tproxy",
++				udp_mapping = "address_dependent",
+ 				listen = "::",
+ 				listen_port = tonumber(redir_port),
+ 			}
+@@ -1404,20 +1414,14 @@
  					listen_port = tonumber(redir_port),
  				}
  				table.insert(inbounds, inbound)
@@ -54,29 +62,159 @@
  		end
  
  		function get_node_by_id(node_id)
+@@ -1614,6 +1618,7 @@
+ 		function gen_outbound_get_tag(flag, node_id, tag, proxy_table)
+ 			if not node_id or node_id == "nil" then return nil end
+ 			local node = get_node_by_id(node_id)
++			if not node then return nil end
+ 			if not tag then tag = node[".name"] end
+ 			if node then
+ 				if proxy_table.chain_proxy == "1" or proxy_table.chain_proxy == "2" then
+@@ -1678,8 +1683,9 @@
+ 					return "block"
+ 				elseif _node_id == "_default" and rule_name ~= "default" then
+ 					return "default"
+-				elseif _node_id then
++				elseif _node_id and _node_id ~= "" then
+ 					local target_node = get_node_by_id(_node_id)
++					if not target_node then return "block" end
+ 					local proxy_table = {
+ 						fragment = singbox_settings.fragment == "1",
+ 						record_fragment = singbox_settings.record_fragment == "1",
+@@ -1689,7 +1695,7 @@
+ 					if preproxy_node_id then
+ 						proxy_table.chain_proxy = "2"
+ 						proxy_table.to_node = _node_id
+-						return gen_outbound_get_tag(flag, preproxy_node_id, rule_name, proxy_table)
++						return gen_outbound_get_tag(flag, preproxy_node_id, rule_name, proxy_table) or "block"
+ 					else
+ 						local outbound_tag = gen_outbound_get_tag(flag, _node_id, rule_name, proxy_table)
+ 						if target_node and target_node.protocol == "wireguard" then
+@@ -1708,7 +1714,7 @@
+ 								ipv6_wireguard_tags[outbound_tag] = true
+ 							end
+ 						end
+-						return outbound_tag
++						return outbound_tag or "block"
+ 					end
+ 				end
+ 				return nil
+@@ -1716,7 +1722,7 @@
+ 
+ 			--default_node
+ 			local default_node_id = node.default_node or "_direct"
+-			COMMON.default_outbound_tag = gen_shunt_node("default", default_node_id)
++			COMMON.default_outbound_tag = gen_shunt_node("default", default_node_id) or "block"
+ 
+ 			if inner_fakedns == "1" and node["default_fakedns"] == "1" then
+ 				remote_dns_fake = true
+@@ -2037,6 +2043,11 @@
+ 		end
+ 	end
+ 
++	-- With no usable URLTest member the only outbound may be direct.
++	-- Use the existing reject action instead of sing-box's implicit first exit.
++	if node_id and not COMMON.default_outbound_tag then
++		COMMON.default_outbound_tag = "block"
++	end
+ 	if COMMON.default_outbound_tag then
+ 		route.final = COMMON.default_outbound_tag
+ 	end
 --- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/nftables.sh
 +++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/nftables.sh
-@@ -299,6 +299,7 @@
+@@ -133,6 +133,8 @@
+ }
+ 
+ REDIRECT() {
++	# Preserve the user's direct exceptions when the chosen node is absent.
++	[ "$1" != blocked ] || { echo "meta mark ${FWMARK} counter drop"; return; }
+ 	local s="counter redirect"
+ 	[ -n "$1" ] && {
+ 		local s="$s to :$1"
+@@ -180,7 +182,7 @@
+ }
+ 
+ # Avoid terminal stdin or open-ended pipes to prevent hanging.
+-insert_nftset() {
++emit_nftset() {
+ 	local nftset_name="${1}"; shift
+ 	[ -n "$nftset_name" ] || return 0
+ 
+@@ -202,9 +204,22 @@
+ 			if (first) {
+ 				print "\n }\n"
+ 			}
+-		}' | nft -f -
++		}'
+ }
+ 
++insert_nftset() {
++	emit_nftset "$1" | nft -f -
++}
++
++# Replace address snapshots atomically. Old WAN addresses and renumbered LAN
++# prefixes must not stay in the direct exceptions after a redial.
++replace_nftset() {
++	{
++		echo "flush set $NFTABLE_NAME $1"
++		emit_nftset "$1"
++	} | nft -f -
++}
++
+ dns_nftsets_need_interval() {
+ 	[ "$ENABLED_DEFAULT_ACL" = "1" ] && [ "$DNS_SHUNT" = "chinadns-ng" ] && return 0
+ 	[ "$ENABLED_ACLS" = "1" ] && [ -n "$(first_type chinadns-ng)" ] || return 1
+@@ -258,8 +273,12 @@
+ gen_nftset() {
+ 	local name="$1" ip_type="$2" timeout="$3"
+ 	if [ "$timeout" = "0" ]; then
++		local attrs=interval
++		# Static rules remain permanent. A synthetic alias for a matching
++		# IPv6 destination expires alongside the corresponding DNS grant.
++		case "$ip_type:$name" in ipv4_addr:psw_*_static) attrs=interval,timeout ;; esac
+ 		nft -t list set $NFTABLE_NAME "$name" >/dev/null 2>&1 ||
+-			nft "add set $NFTABLE_NAME $name { type $ip_type; flags interval; auto-merge; }"
++			nft "add set $NFTABLE_NAME $name { type $ip_type; flags $attrs; auto-merge; }"
+ 		return $?
+ 	fi
+ 
+@@ -297,8 +316,9 @@
+ load_acl() {
+ 	{ [ "$ENABLED_ACLS" = "1" ] || { [ "$ENABLED_DEFAULT_ACL" = "1" ] && [ "$CLIENT_PROXY" = "1" ]; }; } && echolog "  - 访问控制："
  	[ "$ENABLED_ACLS" = 1 ] && {
- 		acl_app
+-		acl_app
++		acl_app || return 1
  		for sid in $(ls -F ${TMP_ACL_PATH} | grep '/$' | awk -F '/' '{print $1}' | grep -v 'default'); do
 +			unset mode novax_owner
  			eval "$(uci -q show "${CONFIG}.${sid}" | cut -d'.' -sf 3-)"
  
  			mode=${mode:-0}
-@@ -376,6 +377,27 @@
+@@ -332,6 +352,10 @@
+ 				tcp_port=$(get_cache_var "ACL_${sid}_redir_port")
+ 				udp_port=$tcp_port
+ 			}
++			if [ "$mode" = 1 ] && [ -z "$tcp_port" ]; then
++				tcp_port=blocked
++				udp_port=blocked
++			fi
+ 			[ -n "$(get_cache_var "ACL_${sid}_dns_port")" ] && dns_redirect_port=$(get_cache_var "ACL_${sid}_dns_port")
+ 			[ -n "$(get_cache_var "ACL_${sid}_fakedns")" ] && use_fakedns=$(get_cache_var "ACL_${sid}_fakedns")
+ 
+@@ -375,6 +399,28 @@
+ 				shunt6_set_name_static=${NFTSET_SHUNT6_STATIC}
  				use_fakedns=${USE_FAKEDNS}
  			}
- 
 +
-+			# The system resolver populates only the shared IPv4 sets.
++			# The system resolver populates the shared sets for both families.
 +			# Keep native block/direct and port exclusions. A dedicated
 +			# shunt must decide all remaining destinations, including CHN.
 +			case "$sid:$novax_owner:$use_global_config" in
 +				nxdev_*:devices_v1:0)
 +					use_global_config=1
 +					black_set_name=$NFTSET_BLACK
++					black6_set_name=$NFTSET_BLACK6
 +					gfw_set_name=$NFTSET_GFW
++					gfw6_set_name=$NFTSET_GFW6
 +					use_direct_list=$USE_DIRECT_LIST
 +					use_block_list=$USE_BLOCK_LIST
 +					use_proxy_list=$USE_PROXY_LIST
@@ -88,19 +226,18 @@
 +					fi
 +					;;
 +			esac
-+
+ 
  			# 共享全局配置的 ACL 已继承防火墙的中国列表策略。
  			local shunt_geoip_exclude='^geoip:private'
- 			if [ "$use_shunt_node" = "1" ] && [ "$use_gfw_list" = "1" ] && [ "$chn_list" = "0" ] &&
-@@ -425,6 +447,7 @@
+@@ -425,6 +471,7 @@
  					_ipt_source=$(factor ${_mac} "${_ipt_source}ether saddr")
  					msg="${msg}MAC【${_mac}】，"
  					unset _mac
-+					case "$sid:$novax_owner" in nxdev_*:devices_v1) _ipv4=1 ;; esac
++					_ipv4=0
  				elif [ -n "$(echo ${i} | grep '^any')" ]; then
  					msg="${msg}所有设备，"
  				else
-@@ -510,6 +533,7 @@
+@@ -510,6 +557,7 @@
  					[ -n "${DIRECT_DNSMASQ_PORT}" ] && dns_redirect=${DIRECT_DNSMASQ_PORT}
  				fi
  
@@ -108,7 +245,237 @@
  				if [ -n "$dns_redirect" ]; then
  					nft "add rule $NFTABLE_NAME PSW_MANGLE ip protocol udp ${_ipt_source} udp dport 53 counter return comment \"$remarks\""
  					nft "add rule $NFTABLE_NAME PSW_MANGLE ip protocol tcp ${_ipt_source} tcp dport 53 counter return comment \"$remarks\""
-@@ -1698,13 +1722,16 @@
+@@ -853,6 +901,7 @@
+ 			}
+ 		fi
+ 	}
++	return 0
+ }
+ 
+ filter_haproxy() {
+@@ -971,9 +1020,8 @@
+ 		flock -x 9 || exit 1
+ 
+ 		local WAN_IP=$(get_wan_ips ip4)
++		echo "$WAN_IP" | replace_nftset $NFTSET_WAN || exit 1
+ 		[ -n "$WAN_IP" ] && {
+-			# nft flush set $NFTABLE_NAME $NFTSET_WAN
+-			echo "$WAN_IP" | insert_nftset $NFTSET_WAN
+ 			[ "$log" = "log" ] && {
+ 				local wan_ip
+ 				for wan_ip in $WAN_IP; do
+@@ -983,9 +1031,8 @@
+ 		}
+ 
+ 		local WAN6_IP=$(get_wan_ips ip6)
++		echo "${WAN6_IP}" | replace_nftset $NFTSET_WAN6 || exit 1
+ 		[ -n "${WAN6_IP}" ] && {
+-			# nft flush set $NFTABLE_NAME $NFTSET_WAN6
+-			echo "$WAN6_IP" | insert_nftset $NFTSET_WAN6
+ 			[ "$log" = "log" ] && {
+ 				local wan6_ip
+ 				for wan6_ip in $WAN6_IP; do
+@@ -993,21 +1040,20 @@
+ 				done
+ 			}
+ 		}
++		exit 0
+ 	) 9>"${LOCK_PATH}/${CONFIG}_update_wan_sets.lock"
+ }
+ 
+ update_lan_sets() {
+ 	[ -z "$(command -v get_lan_devices)" ] && . "$UTILS_PATH"
+ 
+-	[ "$(config_n_get @global_forwarding[0] lan_ip_direct 1)" = "1" ] || return 0
+-
+ 	(
+ 		flock -x 9 || exit 1
+ 
+-		local devices=$(get_lan_devices)
+-		[ -n "$devices" ] || exit 0
+-		get_lan_cidrs 4 $devices | insert_nftset "$NFTSET_LAN"
+-		get_lan_cidrs 6 $devices | insert_nftset "$NFTSET_LAN6"
++		local devices=""
++		[ "$(config_n_get @global_forwarding[0] lan_ip_direct 1)" != 1 ] || devices=$(get_lan_devices)
++		{ gen_lanlist; get_lan_cidrs 4 $devices; } | replace_nftset "$NFTSET_LAN" || exit 1
++		{ gen_lanlist_6; get_lan_cidrs 6 $devices; } | replace_nftset "$NFTSET_LAN6"
+ 	) 9>"${LOCK_PATH}/${CONFIG}_update_lan_sets.lock"
+ }
+ 
+@@ -1034,12 +1080,12 @@
+ 	add_script_mwan3
+ 	mwan3_start
+ 	set_tproxy_sysctl
++	nft "add set $NFTABLE_NAME psw_fake_ready { type ipv4_addr; flags timeout; }" || return 1
+ 	gen_nftset $NFTSET_WAN ipv4_addr 0
+ 	gen_nftset $NFTSET_VPS ipv4_addr 0
+ 	gen_nftset $NFTSET_GFW ipv4_addr "2d"
+ 	gen_nftset $NFTSET_LOCAL ipv4_addr 0
+ 	gen_nftset $NFTSET_LAN ipv4_addr 0
+-	gen_lanlist | insert_nftset $NFTSET_LAN
+ 	gen_nftset $NFTSET_CHN ipv4_addr "2d"
+ 	if [ -f $RULES_PATH/chnroute.nft ] && [ -s $RULES_PATH/chnroute.nft ] && [ $(awk 'END{print NR}' $RULES_PATH/chnroute.nft) -ge 8 ]; then
+ 		nft -f $RULES_PATH/chnroute.nft
+@@ -1061,7 +1107,6 @@
+ 	gen_nftset $NFTSET_GFW6 ipv6_addr "2d"
+ 	gen_nftset $NFTSET_LOCAL6 ipv6_addr 0
+ 	gen_nftset $NFTSET_LAN6 ipv6_addr 0
+-	gen_lanlist_6 | insert_nftset $NFTSET_LAN6
+ 	gen_nftset $NFTSET_CHN6 ipv6_addr "2d"
+ 	if [ -f $RULES_PATH/chnroute6.nft ] && [ -s $RULES_PATH/chnroute6.nft ] && [ $(awk 'END{print NR}' $RULES_PATH/chnroute6.nft) -ge 8 ]; then
+ 		#echolog "使用缓存加载chnroute6..."
+@@ -1173,8 +1218,8 @@
+ 	get_local_ips ip4 | insert_nftset $NFTSET_LOCAL
+ 	get_local_ips ip6 | insert_nftset $NFTSET_LOCAL6
+ 
+-	update_lan_sets
+-	update_wan_sets "log"
++	update_lan_sets || return 1
++	update_wan_sets "log" || return 1
+ 
+ 	[ -n "$ISP_DNS" ] && {
+ 		#echolog "处理 ISP DNS 例外..."
+@@ -1216,7 +1261,7 @@
+ 	nft "add chain $NFTABLE_NAME PSW_DIVERT"
+ 	nft "flush chain $NFTABLE_NAME PSW_DIVERT"
+ 	# Only TCP, UDP Invalid.
+-	nft "add rule $NFTABLE_NAME PSW_DIVERT meta l4proto tcp socket transparent 1 mark set ${FWMARK} counter accept"
++	nft "add rule $NFTABLE_NAME PSW_DIVERT meta l4proto tcp ct mark ${FWMARK} socket transparent 1 mark set ${FWMARK} counter accept"
+ 
+ 	nft "add chain $NFTABLE_NAME PSW_DNS"
+ 	nft "flush chain $NFTABLE_NAME PSW_DNS"
+@@ -1232,16 +1277,16 @@
+ 	# for ipv4 ipv6 tproxy mark
+ 	nft "add chain $NFTABLE_NAME PSW_RULE"
+ 	nft "flush chain $NFTABLE_NAME PSW_RULE"
+-	nft "add rule $NFTABLE_NAME PSW_RULE counter meta mark set ct mark"
+-	nft "add rule $NFTABLE_NAME PSW_RULE meta mark ${FWMARK} counter return"
+-	nft "add rule $NFTABLE_NAME PSW_RULE tcp flags & (fin|syn|rst|ack) == syn counter meta mark set ${FWMARK}"
+-	nft "add rule $NFTABLE_NAME PSW_RULE meta l4proto udp ct state { new, related } counter meta mark set ${FWMARK}"
+-	nft "add rule $NFTABLE_NAME PSW_RULE counter ct mark set mark"
++	# Entering PSW_RULE is itself the proxy decision. Even an established
++	# UDP flow or a mid-stream TCP packet cannot continue unmarked.
++	nft "add rule $NFTABLE_NAME PSW_RULE counter meta mark set ${FWMARK}"
++	nft "add rule $NFTABLE_NAME PSW_RULE ct mark != ${FWMARK} ct mark set mark"
+ 
+ 	#ipv4 tproxy mode and udp
+ 	nft "add chain $NFTABLE_NAME PSW_MANGLE"
+ 	nft "flush chain $NFTABLE_NAME PSW_MANGLE"
+-	nft "add rule $NFTABLE_NAME PSW_MANGLE ip daddr @$NFTSET_LAN counter return"
++	nft "add rule $NFTABLE_NAME PSW_MANGLE ip daddr $FAKE_IP ip daddr != @psw_fake_ready counter drop"
++	nft "add rule $NFTABLE_NAME PSW_MANGLE ip daddr @$NFTSET_LAN ip daddr != $FAKE_IP counter return"
+ 	nft "add rule $NFTABLE_NAME PSW_MANGLE ip daddr @$NFTSET_VPS counter return"
+ 	nft "add rule $NFTABLE_NAME PSW_MANGLE ct direction reply counter return"
+ 
+@@ -1255,6 +1300,8 @@
+ 	nft "add rule $NFTABLE_NAME PSW_OUTPUT_MANGLE meta mark and 0xff == 0xff counter return"
+ 
+ 	# jump chains
++	# Match both directions of authorized WAN-initiated sessions before DIVERT.
++	nft 'add rule inet passwall mangle_prerouting meta nfproto ipv6 ct mark & 0x20000000 != 0 return comment "PSW_INBOUND"'
+ 	nft "add rule $NFTABLE_NAME mangle_prerouting counter jump PSW_DIVERT"
+ 	nft "add rule $NFTABLE_NAME mangle_prerouting ip protocol udp counter jump PSW_MANGLE"
+ 	[ -n "${is_tproxy}" ] && nft "add rule $NFTABLE_NAME mangle_prerouting ip protocol tcp counter jump PSW_MANGLE"
+@@ -1341,8 +1388,8 @@
+ 
+ 	# jump chains
+ 	[ "$PROXY_IPV6" = "1" ] && {
+-		nft "add rule $NFTABLE_NAME mangle_prerouting meta nfproto {ipv6} counter jump PSW_MANGLE_V6"
+-		nft "add rule $NFTABLE_NAME mangle_output meta nfproto {ipv6} counter jump PSW_OUTPUT_MANGLE_V6 comment \"PSW_OUTPUT_MANGLE\""
++		nft "add rule $NFTABLE_NAME mangle_prerouting meta nfproto ipv6 meta l4proto { tcp, udp } counter jump PSW_MANGLE_V6"
++		nft "add rule $NFTABLE_NAME mangle_output meta nfproto ipv6 meta l4proto { tcp, udp } counter jump PSW_OUTPUT_MANGLE_V6 comment \"PSW_OUTPUT_MANGLE\""
+ 
+ 		nft "add rule $NFTABLE_NAME PSW_MANGLE_V6 ip6 daddr @$NFTSET_WAN6 counter return comment \"WAN6_IP_RETURN\""
+ 
+@@ -1561,7 +1608,7 @@
+ 	}
+ 
+ 	#  加载ACLS
+-	load_acl
++	load_acl || return 1
+ 
+ 	[ -d "${TMP_IFACE_PATH}" ] && {
+ 		for iface in $(ls ${TMP_IFACE_PATH}); do
+@@ -1570,14 +1617,23 @@
+ 		done
+ 	}
+ 
+-	if [ "$BYPASS_NODE" != "0" ]; then
+-		filter_direct_node_list > /dev/null 2>&1 &
++	# The next prerouting hook consumes this bit. An interrupted rebuild
++	# cannot license direct traffic with partially installed ACLs.
++	local lan
++	lan="$(uci -q get network.lan.device)" || lan=br-lan
++	case "$lan" in ''|*[!a-zA-Z0-9_.-]*) return 1 ;; esac
++	# LAN clients always use the identity-aware system DNS path, including
++	# those covered by a separate PassWall ACL with its own DNS listener.
++	nft "insert rule $NFTABLE_NAME PSW_DNS iifname $lan return"
++	nft "insert rule $NFTABLE_NAME PSW_MANGLE iifname $lan meta mark set meta mark | 0x08000000"
++	if [ "$PROXY_IPV6" = 1 ]; then
++		nft "insert rule $NFTABLE_NAME PSW_MANGLE_V6 iifname $lan meta mark set meta mark | 0x08000000"
+ 	fi
+ 
+ 	nft "insert rule $NFTABLE_NAME mangle_output meta skgid $DIRECT_GID counter return comment \"PSW_DIRECT\""
+ 	nft "insert rule $NFTABLE_NAME nat_output meta skgid $DIRECT_GID counter return comment \"PSW_DIRECT\""
+ 
+-	echolog "防火墙规则加载完成！"
++	return 0
+ }
+ 
+ delete_nftables_batch() {
+@@ -1591,7 +1647,7 @@
+ 		return 1
+ 	fi
+ 
+-	local sets="$NFTSET_LOCAL $NFTSET_LOCAL6"
++	local sets="$NFTSET_LOCAL $NFTSET_LOCAL6 psw_fake_ready"
+ 	sets="$sets $NFTSET_WAN $NFTSET_WAN6"
+ 	sets="$sets $NFTSET_LAN $NFTSET_LAN6"
+ 	sets="$sets $NFTSET_VPS $NFTSET_VPS6 psw_isp_dns psw_isp_dns6"
+@@ -1602,9 +1658,9 @@
+ 	sets="$sets $NFTSET_CHN_STATIC $NFTSET_CHN6_STATIC"
+ 	#sets="$sets $NFTSET_BLACK $NFTSET_BLACK6"
+ 	sets="$sets $NFTSET_BLACK_STATIC $NFTSET_BLACK6_STATIC"
+-	sets="$sets $NFTSET_BLOCK $NFTSET_BLOCK6"
++	# Keep all dynamic DNS tags warm across a node or uplink restart.
++	# Rule edits request flush_sets=1 and invalidate every tag together.
+ 	sets="$sets $NFTSET_BLOCK_STATIC $NFTSET_BLOCK6_STATIC"
+-	sets="$sets $NFTSET_WHITE $NFTSET_WHITE6"
+ 	sets="$sets $NFTSET_WHITE_STATIC $NFTSET_WHITE6_STATIC"
+ 
+ 	batch=$(printf '%s\n' "$rules" | awk -v table="$NFTABLE_NAME" -v sets="$sets" -v flush_sets="$flush_sets" '
+@@ -1691,20 +1747,46 @@
+ 
+ start() {
+ 	[ "$ENABLED_DEFAULT_ACL" = 0 ] && [ "$ENABLED_ACLS" = 0 ] && return
+-	add_firewall_rule
++	# Batch the generator's rule/chain writes only. Existing set management
++	# and lookups continue using nft directly. Scope the wrapper to this
++	# subshell so background node refreshes cannot append to an old batch.
++	(
++		local batch
++		batch=$(mktemp "$TMP_PATH/.rules.XXXXXX") || exit 1
++		trap 'rm -f "$batch"' EXIT
++		nft() {
++			case "$*" in
++				"add rule "*|"insert rule "*|"add chain "*|"flush chain "*)
++					printf '%s\n' "$*" >> "$batch" || exit 1 ;;
++				*) command nft "$@" ;;
++			esac
++		}
++		add_firewall_rule || exit 1
++		command nft -f "$batch"
++	) || { echolog "防火墙规则加载失败，禁止代理流量直连。"; return 1; }
++	if [ "$BYPASS_NODE" != 0 ]; then
++		filter_direct_node_list >/dev/null 2>&1 &
++	fi
++	echolog "防火墙规则加载完成！"
+ 	gen_include
++	if [ -s /var/run/xwrt-fake.seq ]; then
++		mosdns xwrt-reclassify || echolog "恢复 FakeIP 分流失败，未分类地址保持阻断。"
++	fi
+ }
+ 
  stop() {
  	[ -z "$(command -v echolog)" ] && . "$UTILS_PATH"
  	local flush_sets=0

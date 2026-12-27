@@ -5,13 +5,33 @@
  PKG_NAME:=luci-app-passwall
  PKG_VERSION:=26.12.26
 -PKG_RELEASE:=1
-+PKG_RELEASE:=3
++PKG_RELEASE:=4
  PKG_PO_VERSION:=$(PKG_VERSION)
  
  PKG_CONFIG_DEPENDS:= \
 --- a/feeds/luci/applications/luci-app-passwall/root/etc/hotplug.d/iface/98-passwall
 +++ b/feeds/luci/applications/luci-app-passwall/root/etc/hotplug.d/iface/98-passwall
-@@ -36,6 +36,10 @@
+@@ -1,6 +1,6 @@
+ #!/bin/sh
+ 
+-[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
++case "$ACTION" in ifup|ifupdate|ifdown) ;; *) exit 0 ;; esac
+ 
+ . /usr/share/passwall/utils.sh
+ 
+@@ -10,6 +10,11 @@
+ # LAN address and upstream PD updates can arrive on non-default interfaces.
+ [ -n "$USE_TABLES" ] && { "${APP_PATH}/${USE_TABLES}.sh" update_lan_sets >/dev/null 2>&1 & }
+ 
++[ "$ACTION" != ifdown ] || {
++	[ -z "$USE_TABLES" ] || "${APP_PATH}/${USE_TABLES}.sh" update_wan_sets >/dev/null 2>&1 &
++	exit 0
++}
++
+ [ -f "${LOCK_PATH}/${CONFIG}_ready.lock" ] || exit 0
+ [ -n "$DEVICE" ] || exit 0
+ 
+@@ -36,6 +41,10 @@
  
  	# Keep this lock file: removing it would allow locks on different inodes.
  	# The worker holds the lock until restart returns; children must not inherit it.
@@ -24,7 +44,7 @@
  ) </dev/null >/dev/null 2>&1 &
 --- a/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
 +++ b/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall
-@@ -1,6 +1,11 @@
+@@ -1,6 +1,16 @@
  #!/bin/sh /etc/rc.common
  
  START=99
@@ -33,28 +53,35 @@
 +	[ -x /usr/sbin/v6dns-policy-apply ] || return 0
 +	/usr/sbin/v6dns-policy-apply sync 9>&- >/dev/null 2>&1
 +}
++prepare_novax() {
++	/etc/init.d/xwrt-passwall-guard start || return 1
++	export XWRT_GUARDED=1
++	sync_novax_dns
++}
  STOP=15
  
  ROOT="${IPKG_INSTROOT:-}"
-@@ -42,14 +47,17 @@
+@@ -42,14 +52,17 @@
  
  start() {
  	set_lock || { echolog "脚本已经在运行，不重复运行，退出."; return 0; }
-+	sync_novax_dns || { unset_lock; return 1; }
- 	"$APP_FILE" start "$2" 9>&-
+-	"$APP_FILE" start "$2" 9>&-
++	prepare_novax || { unset_lock; return 1; }
++	"$APP_FILE" start "$2" 9>&- || { unset_lock; return 1; }
  	unset_lock
 +	sync_novax_dns
  }
  
  stop() {
  	set_lock_wait || { echolog "无法取得停止锁，退出."; return 1; }
- 	"$APP_FILE" stop "$2" 9>&-
+-	"$APP_FILE" stop "$2" 9>&-
++	"$APP_FILE" stop "$2" 9>&- || { unset_lock; return 1; }
  	unset_lock
 +	sync_novax_dns
  }
  
  all_disabled() {
-@@ -75,7 +83,9 @@
+@@ -75,7 +88,9 @@
  			"$APP_FILE" stop "$action" 9>&-
  			local stop_status=$?
  			unset_lock
@@ -65,13 +92,15 @@
  		fi
  		PASSWALL_UPDATE_LOCK="${LOCK_PATH}/${CONFIG}_sub_rule.lock" lua -e '
  			local nixio = require "nixio"
-@@ -93,9 +103,11 @@
+@@ -93,9 +108,11 @@
  		return 1
  	fi
  	# PASSWALL_RESTART 标记本次停服属于重启流程，符合条件时由 start_dns() 重启 dnsmasq。
-+	sync_novax_dns || { unset_lock; return 1; }
- 	PASSWALL_RESTART=1 "$APP_FILE" stop "$action" 9>&-
- 	"$APP_FILE" start "$action" 9>&-
+-	PASSWALL_RESTART=1 "$APP_FILE" stop "$action" 9>&-
+-	"$APP_FILE" start "$action" 9>&-
++	prepare_novax || { unset_lock; return 1; }
++	PASSWALL_RESTART=1 "$APP_FILE" stop "$action" 9>&- || { unset_lock; return 1; }
++	"$APP_FILE" start "$action" 9>&- || { unset_lock; return 1; }
  	unset_lock
 +	sync_novax_dns
  }
@@ -79,7 +108,57 @@
  reload() {
 --- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/app.sh
 +++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/app.sh
-@@ -938,19 +938,29 @@
+@@ -549,6 +549,13 @@
+ 
+ start_global() {
+ 	[ -z "$NODE" ] && return 1
++	# Shunt nodes still route traffic. Keep the managed ChinaDNS listeners
++	# in front of MosDNS so EDNS client identity reaches the policy check.
++	local managed_dns=0
++	if [ "$DNS_SHUNT" = chinadns-ng ] && [ "$REMOTE_DNS" = "127.0.0.1#5337" ]; then
++		managed_dns=1
++		DNS_MODE=tcp
++	fi
+ 	local config_file=${GLOBAL_ACL_PATH}/global.json
+ 	local log_file=${GLOBAL_ACL_PATH}/global.log
+ 
+@@ -641,7 +648,7 @@
+ 
+ 		local protocol=$(config_n_get $NODE protocol)
+ 		local v2ray_dns_mode=$(config_n_get @global[0] v2ray_dns_mode tcp)
+-		[ "${DNS_MODE}" != "sing-box" ] && [ "$protocol" = "_shunt" ] && {
++		[ "$managed_dns" = 0 ] && [ "${DNS_MODE}" != "sing-box" ] && [ "$protocol" = "_shunt" ] && {
+ 			DNS_MODE="sing-box"
+ 		}
+ 
+@@ -651,7 +658,7 @@
+ 			if [ ! -s "$geoip_path" ] || [ ! -s "$geosite_path" ]; then
+ 				echolog "* 缺少Geo规则文件，TCP Sing-Box分流节点无法正常使用！"
+ 			fi
+-			[ "$(config_n_get $NODE fakedns)" = "1" ] && {
++			[ "$managed_dns" = 0 ] && [ "$(config_n_get $NODE fakedns)" = "1" ] && {
+ 				USE_FAKEDNS=1
+ 				GLOBAL_SHUNT_NODE_FAKEDNS=1
+ 			}
+@@ -720,7 +727,7 @@
+ 
+ 		local protocol=$(config_n_get $NODE protocol)
+ 		local v2ray_dns_mode=$(config_n_get @global[0] v2ray_dns_mode tcp)
+-		[ "${DNS_MODE}" != "xray" ] && [ "$protocol" = "_shunt" ] && {
++		[ "$managed_dns" = 0 ] && [ "${DNS_MODE}" != "xray" ] && [ "$protocol" = "_shunt" ] && {
+ 			DNS_MODE="xray"
+ 			case "$v2ray_dns_mode" in http3|tls|quic)
+ 				v2ray_dns_mode="tcp"
+@@ -735,7 +742,7 @@
+ 			if [ ! -s "$geoip_path" ] || [ ! -s "$geosite_path" ]; then
+ 				echolog "* 缺少Geo规则文件，TCP Xray分流节点无法正常使用！"
+ 			fi
+-			[ "$(config_n_get $NODE fakedns)" = "1" ] && {
++			[ "$managed_dns" = 0 ] && [ "$(config_n_get $NODE fakedns)" = "1" ] && {
+ 				USE_FAKEDNS=1
+ 				GLOBAL_SHUNT_NODE_FAKEDNS=1
+ 			}
+@@ -938,19 +945,29 @@
  	}
  }
  
@@ -116,7 +195,7 @@
  	local setsid_cmd=""
  	command -v setsid >/dev/null 2>&1 && setsid_cmd="setsid "
  
-@@ -964,10 +974,10 @@
+@@ -964,10 +981,10 @@
  		return
  	fi
  
@@ -129,7 +208,7 @@
  		return
  	fi
  
-@@ -1001,7 +1011,7 @@
+@@ -1001,7 +1018,7 @@
  		if [ "$week" = "8" ]; then
  			update_loop=1
  		else
@@ -138,7 +217,7 @@
  		fi
  		echolog "$logmsg"
  	}
-@@ -1021,7 +1031,7 @@
+@@ -1021,7 +1038,7 @@
  		if [ "$rules_update_week_mode" = "8" ]; then
  			update_loop=1
  		else
@@ -147,7 +226,7 @@
  		fi
  		echolog "配置定时任务：自动更新规则。"
  	fi
-@@ -1049,7 +1059,7 @@
+@@ -1049,7 +1066,7 @@
  			if [ "$sub_update_week_mode" = "8" ]; then
  				update_loop=1
  			else
@@ -156,7 +235,7 @@
  			fi
  		done
  		rm -rf "$TMP_SUB_PATH"
-@@ -1065,14 +1075,14 @@
+@@ -1065,14 +1082,14 @@
  		echolog "运行于非代理模式，仅允许服务启停的定时任务。"
  	fi
  
@@ -175,31 +254,48 @@
  }
  
  get_direct_dns_mode() {
-@@ -1456,6 +1466,23 @@
+@@ -1456,6 +1473,23 @@
  		chinadns_port=11500
  		for sid in $items; do
  			[ "$(config_n_get $sid enabled)" = "1" ] || continue
 +			# XWRT device ACLs never start a stand-alone proxy or override
-+			# the system DNS service. Fail back to inheritance on changed profiles.
++			# the system DNS service. Keep missing nodes in the classifier.
 +			local nx_device=0
 +			case "$sid" in
 +				nxdev_*) if [ "$(config_n_get "$sid" novax_owner)" = devices_v1 ]; then
-+					[ "$ENABLED_DEFAULT_ACL" = 1 ] && [ "$CLIENT_PROXY" = 1 ] && [ "$USE_TABLES" = nftables ] &&
-+					[ "$TCP_PROXY_WAY" = tproxy ] && [ "$PROXY_IPV6" = 0 ] &&
-+					[ "$(config_n_get @global[0] dns_redirect 1)" = 0 ] || continue
++					[ "$ENABLED_DEFAULT_ACL" = 1 ] && [ "$CLIENT_PROXY" = 1 ] || continue
++					[ "$USE_TABLES" = nftables ] && [ "$TCP_PROXY_WAY" = tproxy ] &&
++					[ "$PROXY_IPV6" = 1 ] && [ "$(config_n_get @global[0] dns_redirect 1)" = 0 ] || return 1
++					nx_device=1
 +					if [ "$(config_n_get "$sid" mode)" = 1 ]; then
 +						local nx_node="$(config_n_get "$sid" node)"
 +						[ -n "$nx_node" ] && [ "$(config_get_type "$nx_node")" = nodes ] &&
 +						[ "$(config_n_get "$nx_node" type)" = sing-box ] &&
-+						[ "$(config_n_get "$nx_node" fakedns)" != 1 ] || continue
++						[ "$(config_n_get "$nx_node" fakedns)" != 1 ] || nx_device=missing
 +					fi
-+					nx_device=1
 +				fi ;;
 +			esac
  			has_enabled=1
  			eval $(uci -q show "${CONFIG}.${sid}" | cut -d'.' -sf 3-)
  
-@@ -1569,6 +1596,7 @@
+@@ -1486,6 +1520,7 @@
+ 				source_list="any"
+ 			fi
+ 
++			[ "$nx_device" = 0 ] || [ -n "$source_list" ] || return 1
+ 			local acl_path=${TMP_ACL_PATH}/$sid
+ 			mkdir -p ${acl_path}
+ 			[ -n "${source_list}" ] && printf "%b\n" "${source_list}" | sed '/^$/d' > ${acl_path}/source_list
+@@ -1515,7 +1550,7 @@
+ 				use_default_dns=${use_default_dns:-direct}
+ 			fi
+ 
+-			[ -n "$node" ] && {
++			[ "$nx_device" != missing ] && [ -n "$node" ] && {
+ 				local GLOBAL_NODE=$(get_cache_var "ACL_GLOBAL_node")
+ 				[ -n "${GLOBAL_NODE}" ] && {
+ 					local GLOBAL_redir_port=$(get_cache_var "ACL_GLOBAL_redir_port")
+@@ -1569,6 +1604,7 @@
  						use_shunt_rules=0
  						need_shunt_rules "$tcp_proxy_mode" "$udp_proxy_mode" "$tcp_no_redir_ports" "$udp_no_redir_ports" && use_shunt_rules=1
  						run_dns() {
@@ -207,7 +303,7 @@
  							local dns_fwd_port=$1
  							[ -z "$dns_fwd_port" ] && {
  								dns_port=$(get_new_port $(expr $dns_port + 1))
-@@ -1679,7 +1707,7 @@
+@@ -1679,7 +1715,7 @@
  							if [ "${type}" = "sing-box" ] || [ "${type}" = "xray" ]; then
  								config_file="acl/${node}_${redir_port}.json"
  								_extra_param="socks_address=127.0.0.1 socks_port=$socks_port"
@@ -216,7 +312,33 @@
  									dns_port=$(get_new_port $(expr $dns_port + 1))
  									_dns_port=$dns_port
  									dnsmasq_filter_proxy_ipv6=0
-@@ -1789,6 +1817,7 @@
+@@ -1766,18 +1802,22 @@
+ 		mkdir -p ${GLOBAL_ACL_PATH}
+ 		start_global || {
+ 			echolog "全局节点启动失败，停止服务。"
+-			stop
++			(stop)
+ 			return 1
+ 		}
+ 		start_dns || {
+ 			echolog "DNS 启动失败，停止服务。"
+-			stop
++			(stop)
+ 			return 1
+ 		}
+ 	}
+-	[ -n "$USE_TABLES" ] && source $APP_PATH/${USE_TABLES}.sh start
++	[ "$ENABLED" != 1 ] || [ "$ENABLED_DEFAULT_ACL" = 1 ] || return 1
+ 	set_cache_var "USE_TABLES" "$USE_TABLES"
+ 	if [ "$ENABLED_DEFAULT_ACL" = 1 ] || [ "$ENABLED_ACLS" = 1 ]; then
++		[ "$USE_TABLES" = nftables ] || return 1
++		source $APP_PATH/nftables.sh start || return 1
++	fi
++	if [ "$ENABLED_DEFAULT_ACL" = 1 ] || [ "$ENABLED_ACLS" = 1 ]; then
+ 		bridge_nf_ipt=$(sysctl -e -n net.bridge.bridge-nf-call-iptables)
+ 		set_cache_var "bak_bridge_nf_ipt" "$bridge_nf_ipt"
+ 		sysctl -w net.bridge.bridge-nf-call-iptables=0 >/dev/null 2>&1
+@@ -1789,6 +1829,7 @@
  	fi
  
  	start_crontab "$1"
@@ -224,7 +346,7 @@
  	echolog "运行完成！\n"
  
  	[ "$ENABLED" = 1 ] && [ "$1" = "boot" ] && {
-@@ -1875,6 +1904,19 @@
+@@ -1875,6 +1916,19 @@
  		fi
  	}
  	ENABLED_ACLS=$(config_n_get @global[0] acl_enable 0)
@@ -244,6 +366,20 @@
  	set_cache_var ENABLED_DEFAULT_ACL $ENABLED_DEFAULT_ACL
  	set_cache_var ENABLED_ACLS $ENABLED_ACLS
  
+@@ -1985,6 +2039,13 @@
+ 
+ arg1=$1
+ shift
++# Device management and setup hold the service lock and call app.sh directly.
++case "$arg1" in
++	start|stop)
++		[ "$XWRT_GUARDED" = 1 ] || /etc/init.d/xwrt-passwall-guard start || exit 1
++		unset XWRT_GUARDED
++		;;
++esac
+ case $arg1 in
+ run_socks)
+ 	run_socks "$@"
 --- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/monitor.sh
 +++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/monitor.sh
 @@ -16,6 +16,7 @@

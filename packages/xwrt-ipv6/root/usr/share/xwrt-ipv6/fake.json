@@ -1,0 +1,15 @@
+{
+  "log": { "level": "error" },
+  "inbounds": [
+    { "type": "tproxy", "listen": "127.0.0.1", "listen_port": 15064, "udp_mapping": "address_dependent" }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "native6", "routing_mark": 255 }
+  ],
+  "route": {
+    "rules": [
+      { "ip_version": 6, "action": "route", "outbound": "native6" },
+      { "action": "reject" }
+    ]
+  }
+}

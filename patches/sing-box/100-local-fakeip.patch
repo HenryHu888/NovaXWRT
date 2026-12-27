@@ -1,0 +1,43 @@
+--- a/route/route.go
++++ b/route/route.go
+@@ -6,6 +6,7 @@
+ 	"io"
+ 	"net"
+ 	"net/netip"
++	"os"
+ 	"slices"
+ 	"strings"
+ 	"time"
+@@ -32,6 +33,8 @@
+ 
+ const maxSniffPacketBuffers = 16
+ 
++var xwrtFakeRange = netip.MustParsePrefix("198.18.0.0/16")
++
+ var defaultPacketSniffers = []sniff.PacketSniffer{
+ 	sniff.DomainNameQuery,
+ 	sniff.QUICClientHello,
+@@ -573,7 +576,22 @@
+ 			r.logger.InfoContext(ctx, "found neighbor: ", mac)
+ 		}
+ 	}
+-	if metadata.Destination.Addr.IsValid() && r.dnsTransport.FakeIP() != nil && r.dnsTransport.FakeIP().Store().Contains(metadata.Destination.Addr) {
++	// The LAN gate has already verified the client and TTL. Pin the exact
++	// AAAA answer before the usual shunt/node rules. Reuse sing-box's UDP
++	// return translation, never hand a hostname to a dual-stack exit.
++	if metadata.InboundType == C.TypeTProxy && xwrtFakeRange.Contains(metadata.Destination.Addr) {
++		record, err := os.ReadFile("/var/run/xwrt-fake/" + metadata.Destination.Addr.String())
++		if err != nil {
++			return E.Cause(err, "unknown local FakeIP")
++		}
++		target, err := netip.ParseAddr(strings.TrimSpace(string(record)))
++		if err != nil || !target.Is6() || target.Is4In6() || !target.IsGlobalUnicast() || target.Zone() != "" {
++			return E.New("invalid local FakeIP mapping")
++		}
++		metadata.OriginDestination = metadata.Destination
++		metadata.Destination.Addr = target
++		metadata.FakeIP = true
++	} else if metadata.Destination.Addr.IsValid() && r.dnsTransport.FakeIP() != nil && r.dnsTransport.FakeIP().Store().Contains(metadata.Destination.Addr) {
+ 		domain, loaded := r.dnsTransport.FakeIP().Store().Lookup(metadata.Destination.Addr)
+ 		if !loaded {
+ 			return E.New("missing fakeip record, try enable `experimental.cache_file`")

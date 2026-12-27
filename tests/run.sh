@@ -58,7 +58,7 @@ case "${1:-help}" in
 		done
 		export GOWORK=off CGO_ENABLED=1
 		go test -mod=readonly -race -count=8 -run '^Test(Nova|XWRT)' \
-			./pkg/concurrent_map ./pkg/upstream ./pkg/upstream/doh ./plugin/executable/cache ./plugin/executable/forward
+			./pkg/concurrent_map ./pkg/upstream ./pkg/upstream/doh ./plugin/executable/cache ./plugin/executable/forward ./plugin/executable/xwrt
 		go test -mod=readonly -run '^$' -bench XWRT -benchmem ./plugin/executable/cache
 		;;
 	feeds)

@@ -17,7 +17,8 @@ uci -q batch <<-EOF
 	set network.globals.ula_prefix='fd00:3600:be::/48'
 	set network.lan.ip6assign='64'
 	delete network.lan.ip6class
-	add_list network.lan.ip6class='local'
+	# Let netifd assign a /64 from both the local ULA and uplink PD.
+	set network.wan6.reqprefix='60'
 	set network.wan6.sourcefilter='0'
 	set network.wan.peerdns='0'
 	set network.wan6.peerdns='0'
@@ -34,7 +35,9 @@ uci -q batch <<-EOF
 	set dhcp.lan.ra='server'
 	set dhcp.lan.dhcpv6='server'
 	set dhcp.lan.ra_slaac='1'
-	set dhcp.lan.ra_default='1'
+	set dhcp.lan.ra_default='0'
+	set dhcp.lan.prefix_filter='fc00::/7'
+	set dhcp.lan.dhcpv6_pd='0'
 	commit dhcp
 EOF
 

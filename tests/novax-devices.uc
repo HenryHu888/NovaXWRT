@@ -132,7 +132,7 @@ assert(by(switched, mld).links[0].delta === null, 'MLD to iwinfo source switch')
 print('PASS same-source deltas, gaps, resets, SDK fallback\n');
 
 let g = { '.name': 'core', enabled: '1', node: 'auto', acl_enable: '0', dns_redirect: '0', client_proxy: '1' };
-let f = { tcp_proxy_way: 'tproxy', prefer_nft: '1', ipv6_tproxy: '0' };
+let f = { tcp_proxy_way: 'tproxy', prefer_nft: '1', ipv6_tproxy: '1' };
 let nodes = [
 	{ '.name': 'auto', protocol: '_urltest', type: 'sing-box', remarks: 'Auto' },
 	{ '.name': 'edge', protocol: 'socks', type: 'sing-box', address: '198.51.100.1', port: '1080', remarks: 'Lab' },
@@ -161,6 +161,9 @@ function choose(r, choice) {
 	return err;
 }
 assert(inspect(u, false, {}).issue == 'absent' && !read().issue, 'optional PassWall');
+f.ipv6_tproxy = '0';
+assert(read().issue == 'profile', 'no device policy without IPv6 interception');
+f.ipv6_tproxy = '1';
 g.enabled = '0';
 assert(choose(laptop, 'edge') == 'disabled' && !length(rules), 'no global activation');
 g.enabled = '1';

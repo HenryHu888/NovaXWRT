@@ -19,7 +19,7 @@ cp "$project"/luci/brand/* feeds/vantage/luci-theme-vantage/htdocs/luci-static/v
 cp "$project/luci/novax-notices.ut" feeds/luci/modules/luci-base/ucode/template/
 if [[ ${2:-} == --views ]]; then exit 0; fi
 
-for package in "$project"/packages/luci-app-*; do
+for package in "$project"/packages/luci-app-* "$project"/packages/xwrt-ipv6; do
 	dir="package/${package##*/}"
 	mkdir -p "$dir"
 	cp -a "$package/." "$dir/"

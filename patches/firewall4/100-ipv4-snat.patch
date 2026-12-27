@@ -1,0 +1,55 @@
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -2003,7 +2003,7 @@
+ 			masq_src: [ "network", null, PARSE_LIST ],
+ 			masq_dest: [ "network", null, PARSE_LIST ],
+ 
+-			masq6: [ "bool" ],
++			masq6: [ "bool", null, UNSUPPORTED ],
+ 
+ 			extra: [ "string", null, UNSUPPORTED ],
+ 			extra_src: [ "string", null, UNSUPPORTED ],
+@@ -2676,6 +2676,15 @@
+ 			redir.target = "dnat";
+ 		}
+ 
++		// Keep local IPv6 DNS redirects, but never synthesize IPv6 SNAT.
++		if (redir.target == "snat") {
++			if (redir.family == 6) {
++				this.warn_section(data, "IPv6 SNAT is unavailable");
++				return;
++			}
++			redir.family = 4;
++		}
++
+ 		switch (this.parse_bool(redir.log)) {
+ 		case true:
+ 			redir.log = `${redir.name}: `;
+@@ -3071,6 +3080,12 @@
+ 			return;
+ 		}
+ 
++		if (snat.family == 6) {
++			this.warn_section(data, "IPv6 SNAT is unavailable");
++			return;
++		}
++		snat.family = 4;
++
+ 		if (!(snat.target in ["accept", "snat", "masquerade"])) {
+ 			this.warn_section(data, "has invalid target specified, defaulting to masquerade");
+ 			snat.target = "masquerade";
+--- a/root/usr/share/firewall4/templates/ruleset.uc
++++ b/root/usr/share/firewall4/templates/ruleset.uc
+@@ -344,12 +344,5 @@
+ {%     endfor %}
+ {%    endfor %}
+ {%   endif %}
+-{%   if (zone.masq6): %}
+-{%    for (let saddrs in zone.masq6_src_subnets): %}
+-{%     for (let daddrs in zone.masq6_dest_subnets): %}
+-		{%+ include("zone-masq.uc", { fw4, zone, family: 6, saddrs, daddrs }) %}
+-{%     endfor %}
+-{%    endfor %}
+-{%   endif %}
+ {%   fw4.includes('chain-append', `srcnat_${zone.name}`) %}
+ 	}

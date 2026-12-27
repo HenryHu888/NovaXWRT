@@ -12,8 +12,8 @@ function run_cmd(cmd) {
 	return { code, out: trim(out) };
 }
 
-function parse_nft_set(set_name) {
-	let res = run_cmd(`nft -j list set inet fw4 ${set_name} 2>/dev/null`);
+function parse_nft_set(set_name, clients) {
+	let res = run_cmd(`nft -j list set inet xwrt ${set_name} 2>/dev/null`);
 	if (res.code !== 0 || !res.out)
 		return { count: 0, entries: [] };
 
@@ -24,35 +24,27 @@ function parse_nft_set(set_name) {
 		return { count: 0, entries: [] };
 	}
 
-	let entries = [];
+	let entries = [], count = 0;
 	for (let item in (parsed?.nftables || [])) {
 		let elems = item?.set?.elem;
 		if (!elems || type(elems) != 'array')
 			continue;
 		for (let el in elems) {
-			if (type(el) == 'string') {
-				push(entries, el);
-			} else if (type(el) == 'object') {
-				if (el.prefix) {
-					push(entries, `${el.prefix.addr}/${el.prefix.len}`);
-				} else if (el.elem) {
-					let v = el.elem.val;
-					let addr = (type(v) == 'object' && v.prefix)
-						? `${v.prefix.addr}/${v.prefix.len}`
-						: `${v}`;
-					if (el.elem.expires != null)
-						push(entries, `${addr} (TTL ${el.elem.expires}s)`);
-					else
-						push(entries, addr);
-				}
-			}
+			let v = el?.elem?.val ?? el, addr;
+			if (type(v) == 'string') addr = v;
+			else if (v?.prefix) addr = `${v.prefix.addr}/${v.prefix.len}`;
+			else if (v?.concat && length(v.concat) == 2) {
+				let mac = v.concat[0], ip = v.concat[1];
+				if (clients) push(clients[ip] ||= [], mac);
+				addr = `${mac} → ${ip}`;
+			} else continue;
+			if (++count > 100 || clients) continue;
+			let ttl = el?.elem?.expires;
+			push(entries, ttl == null ? addr : `${addr} (TTL ${ttl}s)`);
 		}
 	}
 
-	return {
-		count: length(entries),
-		entries: slice(entries, 0, 100)
-	};
+	return { count, entries };
 }
 
 function check_port_listening(port) {
@@ -77,10 +69,10 @@ function check_port_listening(port) {
 	return false;
 }
 
-function check_nft_hit(set_name, ip6) {
+function check_static(ip6) {
 	if (!ip6 || !match(ip6, /^[0-9a-fA-F:]+$/))
 		return false;
-	let r = run_cmd(`nft get element inet fw4 ${set_name} "{ ${ip6} }" >/dev/null 2>&1`);
+	let r = run_cmd(`nft get element inet xwrt ipv6_allow_static "{ ${ip6} }" >/dev/null 2>&1`);
 	return (r.code === 0);
 }
 
@@ -103,11 +95,22 @@ const methods = {
 
 			let static_set = parse_nft_set('ipv6_allow_static');
 			let dyn_set = parse_nft_set('ipv6_allow_dyn');
+			let live = {};
+			try { live = json(readfile('/var/run/xwrt-ipv6.json') || '{}'); } catch (e) {}
+			let fake_pid = trim(readfile('/var/run/xwrt-fake.ready', 32) || ''), fake_needed = false;
+			cur.foreach('v6dns_policy', 'whitelist_domain', rule => {
+				if (rule.enabled != '0') fake_needed = true;
+			});
 
 			let last_apply = readfile('/var/run/v6dns-policy.state') || '';
 
 			return {
 				enabled: enabled === '1',
+				pd: live?.pd || '',
+				prefix: live?.prefix || '',
+				ra: !!live?.ra,
+				fake_needed,
+				fake_ready: !!(match(fake_pid, /^[1-9][0-9]*$/) && stat('/proc/' + fake_pid) && check_port_listening(15064)),
 				mosdns_running: mosdns_running,
 				mosdns_pid: pid_res.out || '',
 				mosdns_port: mosdns_port,
@@ -160,7 +163,10 @@ const methods = {
 				mosdns_port = '5335';
 
 			let query = function(port, qtype) {
-				let r = run_cmd(`dig +short +time=2 +tries=1 @127.0.0.1 -p ${port} ${domain} ${qtype}`);
+				// dnsmasq supplies the router identity on :53. Direct backend
+				// diagnostics must use the same read-only identity.
+				let identity = port == '53' ? '' : '+ednsopt=65001:000000000000';
+				let r = run_cmd(`dig +short +time=2 +tries=1 ${identity} @127.0.0.1 -p ${port} ${domain} ${qtype}`);
 				if (r.code !== 0 || !length(r.out))
 					return [];
 				let lines = [];
@@ -177,7 +183,8 @@ const methods = {
 			let p5335_a = query(mosdns_port, 'A');
 			let p5335_aaaa = query(mosdns_port, 'AAAA');
 
-			let ip6_seen = {};
+			let ip6_seen = {}, clients = {};
+			if (length(p53_aaaa) || length(p5335_aaaa)) parse_nft_set('ipv6_allow_dyn', clients);
 			let fw_hits = [];
 			for (let addr in [ ...p53_aaaa, ...p5335_aaaa ]) {
 				if (!match(addr, /^[0-9a-fA-F:]+$/) || ip6_seen[addr])
@@ -185,8 +192,9 @@ const methods = {
 				ip6_seen[addr] = true;
 				push(fw_hits, {
 					ip6: addr,
-					in_static: check_nft_hit('ipv6_allow_static', addr),
-					in_dyn: check_nft_hit('ipv6_allow_dyn', addr)
+					in_static: check_static(addr),
+					in_dyn: !!length(clients[addr]),
+					clients: clients[addr] || []
 				});
 			}
 

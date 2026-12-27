@@ -6,11 +6,11 @@
 
 | 平台 | 镜像 | 使用范围 |
 | --- | --- | --- |
-| GL.iNet GL-MT3600BE | `*-sysupgrade.bin` | 仅限板型、分区和升级通道匹配的系统。先备份，除下述情况外建议不保留配置。原厂直刷未验证 |
+| GL.iNet GL-MT3600BE | `*-sysupgrade.bin` | 仅限板型、分区和升级通道匹配的系统。全新安装，取消保留配置。原厂直刷未验证 |
 | GL.iNet GL-MT3600BE | `*-initramfs-kernel.bin` | 临时内存启动 |
 | x86_64 UEFI | `*-efi.img.gz`、`*-efi.qcow2` | 整盘镜像与虚拟机磁盘。写盘会覆盖原数据 |
 
-从同机型 XWRT `4dac528` 升级到仅包含本次 DNS 修复的版本，可使用标准「保留配置」。先用 `sysupgrade -l` 确认备份包含 `/etc/config/passwall`、`/etc/passwall/rules/` 下的自定义规则，不包含 `/usr/share/passwall/` 下的旧脚本和规则表。避免恢复整个 overlay。升级后请核对 LAN、WireGuard 和 DNS 设置，首次启动脚本会重新应用部分默认值。
+MT3600BE 本版更改了地址分配、防火墙和 DNS 配置。安装时不要导入旧配置或恢复旧 overlay。
 
 ## 首次连接
 
@@ -21,6 +21,20 @@
 国内解析首选 `https://dns.alidns.com/dns-query`，直连 `223.5.5.5:443` 并按域名校验证书。查询出错时立即尝试备用 `https://1.12.12.12/dns-query`，正常等待 150 毫秒仍未收到答复时也会启动备用。两个上游中先返回的有效应答生效，下一次未命中缓存时仍先查阿里。
 
 启用代理后，默认分流优先采用自定义规则，其次是 GFWList，再匹配国内域名表，未命中时经代理解析。固件内置和 PassWall 自动更新的 `chnlist` 都只保留 [`.cn` 和 `.中国` 两条顶级域名规则](files-common/usr/share/passwall/chnlist-tlds)。`www.itdog.cn` 默认走国内，GFWList 中的 `google.cn` 仍走代理。`.top`、`.wang`、`.公司`、`.网络` 按具体域名分流。后缀只用于选择 DNS 线路，不能据此确定返回 IP 的位置。
+
+## MT3600BE 的 IPv6 策略
+
+同一 LAN 内所有设备保留 IPv4 和 ULA。上行请求 DHCPv6-PD /60，netifd 给 LAN 分配 /64。全局 RA 和 DHCPv6 仅分配 ULA。在「设备管理」为指定 MAC 开启公网 IPv6 后，路由器向该设备单播公网前缀和默认路由。无可用 PD 时停止原生公网授权，保留 IPv4 NAT 和 ULA。固件关闭 IPv6 源地址转换。
+
+| IPv6 白名单 | 普通设备 | 获得原生公网授权的设备 |
+| --- | --- | --- |
+| 未命中 | 仅真实 A | 仅真实 A |
+| 允许 | 优先真实 A，只有 AAAA 时返回局部 FakeIP | 真实 A 和 AAAA |
+| 强制 | 局部 FakeIP 转到实际 AAAA | 仅真实 AAAA |
+
+动态放行按设备 MAC、目标地址及 DNS 有效期绑定。静态 IPv6 地址或网段只授权该目标。局部 FakeIP 使用 `198.18.0.0/16`，由原设备的 PassWall 策略决定出口。代理规则尚未就绪时，无法确认直连的公网 TCP/UDP 暂停转发。可在「IPv6 与 DNS」查看 PD、定向 RA、FakeIP 和白名单状态。
+
+入站默认关闭。在「设备管理」填写 TCP、UDP 或两者的端口并应用，确认该设备的公网地址已由邻居发现关联。入站及回包直连，设备主动发起的连接仍受白名单和分流策略限制。关闭公网 IPv6 会清除该设备的入站授权。部分终端会保留已弃用地址，路由器同时撤销转发权限。使用随机 MAC 的终端应为此网络保持同一 MAC。
 
 ## 构建与验证
 

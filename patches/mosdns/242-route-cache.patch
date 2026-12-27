@@ -78,7 +78,7 @@
  )
  
  type key string
-@@ -38,21 +38,35 @@
+@@ -38,21 +38,40 @@
  func (k key) Sum() uint64 {
  	return maphash.String(seed, string(k))
  }
@@ -87,12 +87,17 @@
 +	adBit = 1 << iota
 +	cdBit
 +	doBit
++	nativeBit
 +)
  
  // getMsgKey returns a string key for the query msg, or an empty
  // string if query should not be cached.
  func getMsgKey(q *dns.Msg) string {
 -	if q.Response || q.Opcode != dns.OpcodeQuery || len(q.Question) != 1 {
++	return scopedKey(q, false)
++}
++
++func scopedKey(q *dns.Msg, native bool) string {
 +	if q.Response || q.Opcode != dns.OpcodeQuery || len(q.Question) != 1 || !q.RecursionDesired ||
 +		q.Truncated || q.Authoritative || q.RecursionAvailable || q.Zero || q.Rcode != 0 ||
 +		len(q.Answer) != 0 || len(q.Ns) != 0 || len(q.Extra) > 1 {
@@ -121,9 +126,13 @@
  	buf := make([]byte, 1+2+1+len(question.Name)) // bits + qtype + qname length + qname
  	b := byte(0)
  	// RFC 6840 5.7: The AD bit in a query as a signal
-@@ -68,10 +82,17 @@
+@@ -67,11 +86,21 @@
+ 	if opt := q.IsEdns0(); opt != nil && opt.Do() {
  		b = b | doBit
  	}
++	if native {
++		b |= nativeBit
++	}
  	buf[0] = b
 -	buf[1] = byte(question.Qtype << 8)
 +	buf[1] = byte(question.Qtype >> 8)
@@ -141,7 +150,7 @@
  	return utils.BytesToStringUnsafe(buf)
  }
  
-@@ -80,6 +101,8 @@
+@@ -80,6 +109,8 @@
  	storedTime     time.Time
  	expirationTime time.Time
  	hitCount       atomic.Uint32
@@ -150,7 +159,7 @@
  }
  
  func copyNoOpt(m *dns.Msg) *dns.Msg {
-@@ -87,123 +110,114 @@
+@@ -87,123 +118,115 @@
  		return nil
  	}
  
@@ -360,7 +369,8 @@
 -	backend.Store(key(msgKey), v, now.Add(cacheTtl))
 +	expiry := now.Add(time.Duration(ttl) * time.Second)
 +	keep := expiry
-+	if !negative && lazyCacheTtl > 0 && msgKey[0]&doBit == 0 {
++	// Never extend address grants by serving expired AAAA. Hit prefetch remains active.
++	if !negative && r.Question[0].Qtype != dns.TypeAAAA && lazyCacheTtl > 0 && msgKey[0]&doBit == 0 {
 +		if stale := now.Add(time.Duration(lazyCacheTtl) * time.Second); stale.After(keep) {
 +			keep = stale
 +		}
@@ -511,6 +521,7 @@
  	c.queryTotal.Inc()
  	q := qCtx.Q()
  
+-	msgKey := getMsgKey(q)
 +	// Per-client EDNS options (in particular ECS) cannot share entries.
 +	if opt := qCtx.ClientOpt(); opt != nil {
 +		if opt.Version() != 0 {
@@ -527,7 +538,7 @@
 +			qCtx.QOpt().SetDo()
 +		}
 +	}
- 	msgKey := getMsgKey(q)
++	msgKey := scopedKey(q, qCtx.NativeIPv6)
  	if len(msgKey) == 0 { // skip cache
  		return next.ExecNext(ctx, qCtx)
  	}
@@ -684,7 +695,7 @@
  }
  
  func (c *Cache) startPrefetchLoop() {
-@@ -315,52 +427,22 @@
+@@ -315,52 +427,23 @@
  	}()
  }
  
@@ -746,14 +757,15 @@
 +	if msgKey[0]&doBit != 0 {
 +		refresh.QOpt().SetDo()
 +	}
-+	if getMsgKey(refresh.Q()) != msgKey || !c.reserve(v) {
++	refresh.NativeIPv6 = msgKey[0]&nativeBit != 0
++	if scopedKey(refresh.Q(), refresh.NativeIPv6) != msgKey || !c.reserve(v) {
 +		return
 +	}
 +	go c.refresh(msgKey, v, refresh, *next, true)
  }
  
  func (c *Cache) Close() error {
-@@ -507,6 +589,7 @@
+@@ -507,6 +590,7 @@
  			Key:                 []byte(k),
  			CacheExpirationTime: cacheExpirationTime.Unix(),
  			MsgExpirationTime:   v.expirationTime.Unix(),

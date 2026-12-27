@@ -43,6 +43,10 @@ function chain(name) {
 	return f.close() == 0 ? (data || '') : '';
 }
 
+function paths() {
+	return [ split(chain('PSW_MANGLE'), '\n'), split(chain('PSW_MANGLE_V6'), '\n') ];
+}
+
 function listeners() {
 	let ports = { tcp: {}, udp: {} };
 	for (let proto in [ 'tcp', 'udp' ]) {
@@ -66,10 +70,10 @@ function defaults(rules, port, ports) {
 	if (!ports.tcp[port] || !ports.udp[port]) return false;
 	let ok = {};
 	for (let line in rules) {
-		let proto = match(line, /ip protocol (tcp|udp)/);
+		let proto = match(line, /(ip protocol|meta l4proto) (tcp|udp)/);
 		if (!proto || !forwards(line, port) || index(line, 'comment "默认"') < 0 ||
 		    match(line, /\b(iif|iifname|saddr|daddr|ether|sport|dport)\b/)) continue;
-		ok[proto[1]] = true;
+		ok[proto[2]] = true;
 	}
 	return ok.tcp && ok.udp;
 }
@@ -78,14 +82,14 @@ function defaults(rules, port, ports) {
 // Kernel counters change while the policy is being applied.
 function manual(prior, rules, dns, ports) {
 	if (!prior.acl || !length(prior.external)) return '';
-	let lines = [ ...rules, ...split(dns, '\n'), ...split(chain('PSW_MANGLE_V6'), '\n') ];
+	let lines = [ ...rules[0], ...split(dns, '\n'), ...rules[1] ];
 	let result = [];
 	for (let m in prior.external) {
 		let found = false;
 		for (let line in lines) {
 			if (index(lc(line), m) < 0) continue;
-			let forward = match(line, /ip protocol (tcp|udp).*tproxy .*to :([0-9]+) /);
-			if (forward && !ports[forward[1]][forward[2]]) return null;
+			let forward = match(line, /(ip protocol|meta l4proto) (tcp|udp).*tproxy .*to :([0-9]+) /);
+			if (forward && !ports[forward[2]][forward[3]]) return null;
 			push(result, replace(trim(line), /counter packets [0-9]+ bytes [0-9]+/g, 'counter'));
 			found = true;
 		}
@@ -105,11 +109,11 @@ function rule_active(m, choice, lan, v, rules, dns, ports) {
 	for (let line in ours) {
 		if (index(line, 'ether saddr') < 0 || index(lc(line), m) < 0 ||
 		    (index(line, 'iifname "' + lan + '"') < 0 && index(line, 'iifname ' + lan + ' ') < 0)) return false;
-		let proto = match(line, /ip protocol (tcp|udp)/);
+		let proto = match(line, /(ip protocol|meta l4proto) (tcp|udp)/);
 		if (!proto) continue;
 		if (choice == 'direct' && index(line, 'tproxy') >= 0) return false;
 		if (choice == 'direct' ? index(line, 'return') >= 0 && index(line, 'dport') < 0 :
-		    forwards(line, port)) ok[proto[1]] = true;
+		    forwards(line, port)) ok[proto[2]] = true;
 	}
 	return ok.tcp && ok.udp;
 }
@@ -128,15 +132,17 @@ function verify(m, choice, lan, expect_dns, prior) {
 		           !ports.tcp[expect_dns.socks] || !ports.tcp[expect_dns.port] ||
 		           !ports.udp[expect_dns.port] || !ports.udp[53] || !ports.tcp[53]) return false;
 	}
-	let rules = split(chain('PSW_MANGLE'), '\n'), dns = chain('PSW_DNS');
-	if (!defaults(rules, v.ACL_GLOBAL_redir_port, ports) || !dns ||
-	    manual(prior, rules, dns, ports) !== prior.manual ||
-	    !rule_active(m, choice, lan, v, rules, dns, ports)) return false;
-	if (prior.acl)
+	let both = paths(), dns = chain('PSW_DNS');
+	if (!dns || manual(prior, both, dns, ports) !== prior.manual) return false;
+	for (let rules in both) {
+		if (!defaults(rules, v.ACL_GLOBAL_redir_port, ports) ||
+		    !rule_active(m, choice, lan, v, rules, dns, ports)) return false;
+		if (!prior.acl) continue;
 		for (let other, selected in prior.ours) {
 			if (other == m || (selected != 'direct' && !prior.nodes[selected])) continue;
 			if (!rule_active(other, selected, lan, v, rules, dns, ports)) return false;
 		}
+	}
 	return true;
 }
 
@@ -165,9 +171,10 @@ function apply() {
 	if (p.issue && loaded) return p.issue;
 	let dns;
 	if (loaded) {
-		let ports = listeners(), rules = split(chain('PSW_MANGLE'), '\n');
-		if (!defaults(rules, p.running.ACL_GLOBAL_redir_port, ports)) return 'stopped';
-		p.manual = manual(p, rules, chain('PSW_DNS'), ports);
+		let ports = listeners(), both = paths();
+		for (let rules in both)
+			if (!defaults(rules, p.running.ACL_GLOBAL_redir_port, ports)) return 'stopped';
+		p.manual = manual(p, both, chain('PSW_DNS'), ports);
 		if (p.manual == null || p.broad) return 'conflict';
 		if (access('/usr/sbin/v6dns-policy-apply')) {
 			dns = { disabled: c.get('v6dns_policy', 'global', 'enabled') == '0',

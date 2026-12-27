@@ -72,7 +72,7 @@ for (let item in [ ['ok','applied',1], ['global','restored',2], ['dns-fail','res
                    ['global-tcp','restored',2], ['global-udp','restored',2], ['udp-node','restored',2],
                    ['udp-global','restored',2], ['manual','restored',2], ['dns-stale','restored',2],
                    ['start-fail','restored',2], ['stop-fail','restored',1], ['restore-fail','verify',2],
-                   ['failure','restored',2], ['missing-peer','restored',2],
+                   ['failure','restored',2], ['missing-peer','restored',2], ['no-v6','restored',2],
                    ['concurrent','concurrent',1], ['dirty','changed',0] ]) {
     scenario = item[0];
     stops = syncs = reloads = 0;
@@ -83,5 +83,5 @@ for (let item in [ ['ok','applied',1], ['global','restored',2], ['dns-fail','res
     assert(mem[systemFile] == (scenario == 'ok' ? originalConfig + 'applied\n' :
         scenario == 'concurrent' ? 'unrelated changes' : originalConfig), 'file after ' + scenario);
 }
-print('PASS staged ACL >384 bytes, stop/start, fresh DNS, global and peer TCP/UDP, manual ACL, rollback failure, concurrent edit, dirty UCI\n');
+print('PASS staged ACL >384 bytes, stop/start, fresh DNS, dual-stack global and peer TCP/UDP, manual ACL, rollback failure, concurrent edit, dirty UCI\n');
 """)

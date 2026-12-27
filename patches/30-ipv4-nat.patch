@@ -1,0 +1,62 @@
+--- a/feeds/luci/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/zones.js
++++ b/feeds/luci/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/zones.js
+@@ -241,20 +241,6 @@
+ 		o.modalonly = true;
+ 		o.multiple = true;
+ 
+-		if (fw4) {
+-			o = s.taboption('advanced', form.Flag, 'masq6', _('IPv6 Masquerading'),
+-				_('Enable network address and port translation IPv6 (NAT6 or NAPT6) for outbound traffic on this zone.'));
+-			o.modalonly = true;
+-			o.tooltip = function(section_id) {
+-				const family = uci.get('firewall', section_id, 'family')
+-				const masq_src = uci.get('firewall', section_id, 'masq_src')
+-				const masq_dest = uci.get('firewall', section_id, 'masq_dest')
+-				if ((!family || family.indexOf('6') >= 0) && (masq_src || masq_dest))
+-					return _('Limited masquerading enabled');
+-				return null;
+-			};
+-		}
+-
+ 		o = s.taboption('advanced', form.ListValue, 'family', _('Restrict to address family'));
+ 		o.value('', _('IPv4 and IPv6'));
+ 		o.value('ipv4', _('IPv4 only'));
+--- a/feeds/luci/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/snats.js
++++ b/feeds/luci/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/snats.js
+@@ -214,23 +214,9 @@
+ 		if (fw4) {
+ 			o = s.taboption('general', form.ListValue, 'family', _('Restrict to address family'));
+ 			o.modalonly = true;
+-			o.rmempty = true;
+-			o.value('any', _('IPv4 and IPv6'));
++			o.rmempty = false;
++			o.default = 'ipv4';
+ 			o.value('ipv4', _('IPv4 only'));
+-			o.value('ipv6', _('IPv6 only'));
+-			o.value('', _('automatic'));  // infer from zone or used IP addresses
+-			o.cfgvalue = function(section_id) {
+-				const val = this.map.data.get(this.map.config, section_id, 'family');
+-
+-				if (!val)
+-					return '';
+-				else if (val == 'any' || val == 'all' || val == '*')
+-					return 'any';
+-				else if (val == 'inet' || String(val).indexOf('4') != -1)
+-					return 'ipv4';
+-				else if (String(val).indexOf('6') != -1)
+-					return 'ipv6';
+-			};
+ 			o.validate = function(section_id, value) {
+ 				fwtool.updateHostHints(this.map, section_id, 'src_ip', value, hosts);
+ 				fwtool.updateHostHints(this.map, section_id, 'dest_ip', value, hosts);
+--- a/package/network/config/firewall4/Makefile
++++ b/package/network/config/firewall4/Makefile
+@@ -5,7 +5,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=firewall4
+-PKG_RELEASE:=2
++PKG_RELEASE:=3
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL=$(PROJECT_GIT)/project/firewall4.git

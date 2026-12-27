@@ -76,6 +76,18 @@ stop)
 	kill "$(cat /tmp/mos.pid)" ;;
 esac
 SVC
+cat >/etc/init.d/xwrt-fake <<'SVC'
+#!/bin/sh
+case "$1" in
+start)
+	ln -sf /usr/bin/sing-box /tmp/fake-box
+	/tmp/fake-box run -c /usr/share/xwrt-ipv6/fake.json 8>&- >>/tmp/box.log 2>&1 &
+	echo $! >/var/run/xwrt-fake.ready ;;
+stop)
+	kill "$(cat /var/run/xwrt-fake.ready)"
+	rm -f /var/run/xwrt-fake.ready ;;
+esac
+SVC
 start_frontend() {
 	run_dnsmasq --server=127.0.0.1#15353 --local=/lan/ --address=/router.lan/10.77.0.1 &
 	front=$!
@@ -228,9 +240,10 @@ if [ "$scope" = split ]; then
 	if grep -q '^answer blocked.audit.cn ' /tmp/origin.log; then exit 1; fi
 	echo 'PASS domestic suffixes, GFWList, explicit DNS forwards and PassWall user groups'
 	expect dual.audit.example.org 3fff:0:1::1 53 +tcp AAAA
-	nft flush set inet fw4 ipv6_allow_dyn
+	nft flush set inet xwrt ipv6_allow_dyn
 	expect dual.audit.example.org 3fff:0:1::1 53 +notcp AAAA
-	nft get element inet fw4 ipv6_allow_dyn '{ 3fff:0:1::1 }' >/dev/null
+	# A loopback diagnostic must not grant any LAN device access.
+	if nft list set inet xwrt ipv6_allow_dyn | grep -q '3fff:0:1::1'; then exit 1; fi
 	expect force.audit.example.org 3fff:0:1::1 53 +notcp AAAA
 	for type in AAAA HTTPS SVCB; do empty blocked.audit.example.org "$type"; done
 	for type in A HTTPS SVCB; do empty force.audit.example.org "$type"; done
@@ -305,11 +318,11 @@ if [ "$scope" = split ]; then
 		uci set v6dns_policy.labprefix.cidr=3fff:abcd::/64
 		uci commit v6dns_policy
 		/usr/sbin/v6dns-policy-apply apply
-		nft get element inet fw4 ipv6_allow_static '{ 3fff:abcd::2 }' >/dev/null
+		nft get element inet xwrt ipv6_allow_static '{ 3fff:abcd::2 }' >/dev/null
 		uci delete v6dns_policy.labprefix
 		uci commit v6dns_policy
 		/usr/sbin/v6dns-policy-apply apply
-		if nft get element inet fw4 ipv6_allow_static '{ 3fff:abcd::2 }' >/dev/null 2>&1; then exit 1; fi
+		if nft get element inet xwrt ipv6_allow_static '{ 3fff:abcd::2 }' >/dev/null 2>&1; then exit 1; fi
 		test "$old" = "$(cat /tmp/mos.pid)"
 		before=$(grep -c '^answer warm.audit.example.org ' /tmp/origin.log)
 		expect warm.audit.example.org "$via"

@@ -10,14 +10,17 @@ const method = (method, params = []) => rpc.declare({ object: 'luci.novax_device
 const list = method('list'), progress = method('progress');
 const rename = method('rename', ['id', 'mac', 'before', 'value']);
 const change = method('policy', ['id', 'mac', 'before', 'choice']);
+const ipv6 = method('ipv6', ['id', 'mac', 'before', 'enabled', 'ports']);
 const states = { online: '在线', stale: '陈旧', unknown: '待确认' };
 const reasons = {
 	absent: '未安装 PassWall。', disabled: 'PassWall 已关闭，当前不下发代理策略。',
 	empty: '没有可用节点，未开启代理。请先在 PassWall 添加节点或导入订阅。',
-	global: '全局节点不可用，请在 PassWall 检查。', profile: '当前配置与本固件的 IPv4 TProxy 或 DNS 路径不兼容。',
+	global: '全局节点不可用，请在 PassWall 检查。', profile: '当前配置与本固件的双栈 TProxy 或 DNS 路径不兼容。',
 	stopped: '未检测到正在运行的 PassWall 节点。', conflict: '已有外部 ACL 可能匹配此设备，请先在 PassWall 核对。',
 	dormant: '打开 ACL 会同时启用已有规则，请先在 PassWall 核对。',
 	identity: '需要在主 LAN 确认当前源 MAC。仅有租约、绑定、其他 VLAN 或链路地址时不可下发。',
+	port: '请输入 1 至 65535 的端口号，多个端口用逗号分隔。同一协议的端口不可重复。',
+	sync6: 'IPv6 已保存，运行状态未确认。请重新应用并检查「IPv6 与 DNS」。',
 	missing: '所选节点已失效，请重新选择或恢复继承。', name: '请使用不超过 72 字节的名称，不能包含控制符或尖括号。',
 	changed: '设备或配置已变化，请刷新后重试。', busy: '正在处理其他更改，请稍后重试。',
 	storage: '未能安全保存配置，请检查可用空间。', read: '暂时无法读取设备数据。',
@@ -35,6 +38,12 @@ const btn = (label, fn, cls) => E('button', { 'class': 'btn cbi-button ' + (cls 
 const arp = a => a.src === 'ARP' || a.src === 'NDP';
 const fresh = a => !['expired','reused','mismatch'].includes(a.state);
 const unique = a => Array.from(new Set(a));
+function publicStatus(r, data) {
+	if (!r.ipv6?.enabled) return '已关闭';
+	if (!data.prefix) return '等待可用的 PD 前缀';
+	if (!data.ra) return '定向 RA 未就绪';
+	return r.ipv6.addresses.length ? '已关联公网地址' : '等待确认设备地址';
+}
 function age(seconds) {
 	if (seconds == null) return '未确认';
 	if (seconds < 1) return '刚刚';
@@ -112,7 +121,7 @@ return view.extend({
 		const count = E('span', { 'class': 'nd-count', role: 'status' });
 		const search = E('input', { type: 'search', 'aria-label': '搜索设备', placeholder: '名称、地址、MAC 或端口', autocomplete: 'off' });
 		const select = E('select', { 'aria-label': '筛选设备' },
-			[['all','全部设备'], ['online','在线'], ['wireless','无线'], ['wired','有线 / 桥接'], ['unknown','待确认或陈旧'], ['custom','独立策略']]
+			[['all','全部设备'], ['online','在线'], ['wireless','无线'], ['wired','有线 / 桥接'], ['unknown','待确认或陈旧'], ['custom','独立策略'], ['public6','已授权公网 IPv6']]
 				.map(([v, n]) => E('option', { value: v }, [n])));
 		const tbody = E('tbody'), table = E('table', { 'class': 'table cbi-section-table', 'aria-label': '终端设备列表' }, [
 			E('thead', {}, [E('tr', { 'class': 'tr table-titles' }, ['设备', '地址', '接入', '分流'].map(s => E('th', { 'class': 'th', scope: 'col' }, [s])))]), tbody
@@ -123,6 +132,64 @@ return view.extend({
 		function message(code, success) {
 			info.textContent = reasons[code] || code || '';
 			info.classList.toggle('nd-error', !success);
+		}
+		function publicPanel(r, id) {
+			const v = r.ipv6, panel = E('section', { 'class': 'nd-ipv6' });
+			const detail = E('div', {}, [E('h4', {}, ['公网 IPv6']), E('strong', {}, [publicStatus(r, data)])]);
+			for (const ip of v.addresses) detail.append(field('bdi', 'nd-value', ip));
+			detail.append(small('主动访问仍受全局 IPv6 白名单和设备分流策略限制。'));
+			panel.append(detail);
+			if (ro || (!r.can_target && !v.enabled)) {
+				detail.append(small(ro ? '允许入站 · ' + (v.ports.join('、') || '无') : reasons.identity));
+				return panel;
+			}
+			const toggle = nx.input(id + '-public', v.enabled, 'checkbox');
+			detail.append(nx.line('允许公网 IPv6', toggle));
+			if (!r.can_target) detail.append(small('当前只能撤销授权或移除端口。'));
+			const fields = E('div', { 'class': 'nd-ports' }, [E('h4', {}, ['允许公网入站的端口'])]);
+			const groups = [['tcp', 'TCP'], ['udp', 'UDP'], ['both', 'TCP + UDP']].map(([proto, label]) => {
+				const values = v.ports.filter(entry => entry.startsWith(proto + ':')).map(entry => entry.split(':')[1]);
+				const input = nx.input(id + '-' + proto, values.join(', '), 'text', '留空不开放');
+				input.oninput = () => input.removeAttribute('aria-invalid');
+				fields.append(nx.line(label, input));
+				return { proto, input };
+			});
+			fields.append(small('多个端口用逗号分隔。入站和对应回包直连。关闭公网 IPv6 会移除全部入站授权。'));
+			const off = small('关闭并应用后会移除全部入站授权。');
+			function display() {
+				fields.hidden = !toggle.checked;
+				off.hidden = toggle.checked || !v.enabled;
+			}
+			toggle.onchange = display;
+			display();
+			const feedback = E('div', { 'class': 'nx-notice', role: 'status' });
+			const save = btn('应用 IPv6', async () => {
+				if (writing) return;
+				const ports = [], seen = new Set();
+				if (toggle.checked) for (const { proto, input } of groups) {
+					for (const port of input.value.trim().split(/[，,\s]+/).filter(Boolean)) {
+						const keys = (proto === 'both' ? ['tcp', 'udp'] : [proto]).map(p => p + ':' + port);
+						if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535 || keys.some(k => seen.has(k))) {
+							input.setAttribute('aria-invalid', 'true');
+							input.focus();
+							return nx.report(feedback, reasons.port, true);
+						}
+						keys.forEach(k => seen.add(k));
+						ports.push(proto + ':' + port);
+					}
+				}
+				writing = save.disabled = true;
+				try {
+					const res = await ipv6(r.id, r.mac, v.before, toggle.checked, ports);
+					if (!res.ok && res.error !== 'sync6') return nx.report(feedback, reasons[res.error] || reasons.storage, true);
+					writing = false;
+					await update(true);
+					message(res.ok ? '设备 IPv6 策略已应用。' : 'sync6', res.ok);
+				} catch (_) { nx.report(feedback, '无法确认结果，请刷新。', true); }
+				finally { writing = save.disabled = false; }
+			}, 'cbi-button-apply nx-primary');
+			panel.append(E('div', {}, [fields, off, E('div', { 'class': 'nx-actions' }, [save]), feedback]));
+			return panel;
 		}
 		function rowDetails(r, id) {
 			const p = r.policy, proxy = data.proxy;
@@ -201,20 +268,23 @@ return view.extend({
 			if (p.inactive && !p.missing) box.append(small('已保存，尚未确认启用。'));
 			box.append(feedback);
 			if (proxy.installed) {
-				const scope = small('仅处理主 LAN 中已确认源 MAC 的 IPv4 新连接。IPv6 白名单与系统 DNS 沿用原策略。');
+				const scope = small('按主 LAN 的源 MAC 分流 IPv4 新连接、原生 IPv6 和 FakeIP 流量。系统 DNS 统一执行 IPv6 白名单。');
 				scope.id = id + '-scope';
 				box.querySelector('select')?.setAttribute('aria-describedby', scope.id);
 				box.append(scope);
 			}
-			return E('div', { 'class': 'nd-body' }, [title, E('div', { 'class': 'nd-details' }, [addresses(r, data.now), connections(r), box])]);
+			const details = E('div', { 'class': 'nd-details' }, [addresses(r, data.now), connections(r), box]);
+			if (r.ipv6) details.append(publicPanel(r, id));
+			return E('div', { 'class': 'nd-body' }, [title, details]);
 		}
 		function draw() {
 			if (!data?.ok) return message('read');
 			const devices = data.devices || [], q = search.value.trim().toLowerCase();
 			const rows = devices.filter(r => {
 				const match = { all: true, online: r.state === 'online', wireless: !!r.links.length,
-					wired: !r.links.length && !!r.ports.length, unknown: r.state !== 'online', custom: r.policy.choice !== 'inherit' };
+					wired: !r.links.length && !!r.ports.length, unknown: r.state !== 'online', custom: r.policy.choice !== 'inherit', public6: r.ipv6?.enabled };
 				const text = [r.name, r.alias, r.mac, r.network, ...r.ports, ...r.addresses.map(a => a.ip),
+					...(r.ipv6?.addresses || []), ...(r.ipv6?.ports || []),
 					...r.links.map(l => l.mac), policyName(r, data.proxy)].join(' ').toLowerCase();
 				return match[select.value] && (!q || text.includes(q));
 			});
@@ -248,7 +318,7 @@ return view.extend({
 				]);
 				const summaryRow = E('tr', { 'class': 'tr nd-summary' }, [
 					E('td', { 'class': 'td' }, [device, stamp]),
-					E('td', { 'class': 'td' }, summary(r)),
+					E('td', { 'class': 'td' }, [...summary(r), ...(r.ipv6?.enabled ? [small('公网 IPv6 · ' + publicStatus(r, data))] : [])]),
 					E('td', { 'class': 'td' }, [E('span', {}, [transport]), small((r.mld ? 'MLO · ' : '') + (r.links.length ? r.links.length + ' 条链路' : r.network))]),
 					E('td', { 'class': 'td' }, [policy, ...(r.policy.inactive ? [small('未确认启用')] : [])])
 				]);

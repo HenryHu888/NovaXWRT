@@ -141,6 +141,13 @@ if [[ "$target" == x86_64 ]]; then
 	cp *-efi.img.gz *-efi.qcow2 "$out/"
 else
 	test -x "$root/usr/sbin/fanctrl-daemon"
+	grep -Fq 'snat.family = 4;' "$root/usr/share/ucode/fw4.uc"
+	if grep -q 'zone-masq.uc.*family: 6' "$root/usr/share/firewall4/templates/ruleset.uc"; then exit 1; fi
+	grep -q '^xwrt-ipv6 - ' *.manifest
+	test -x "$root/usr/sbin/xwrt6ctl"
+	for service in S17xwrt-passwall-guard S18xwrt-ipv6 S97xwrt-fake; do
+		test -L "$root/etc/rc.d/$service"
+	done
 	require_one *gl-mt3600be-initramfs-kernel.bin
 	require_one *gl-mt3600be-squashfs-sysupgrade.bin
 	grep -q '^kmod-mt_wifi7 - ' *.manifest

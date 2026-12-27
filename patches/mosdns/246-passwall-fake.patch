@@ -1,0 +1,131 @@
+--- /dev/null
++++ b/plugin/executable/xwrt/passwall.go
+@@ -0,0 +1,128 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package xwrt
++
++import (
++	"errors"
++	"net/netip"
++	"os"
++	"strings"
++	"time"
++
++	"github.com/IrineSistiana/mosdns/v5/coremain"
++	"github.com/google/nftables"
++	"github.com/mdlayher/netlink"
++	"github.com/spf13/cobra"
++	"golang.org/x/sys/unix"
++)
++
++// Ask the kernel for one interval, never dump the CHN routes into MosDNS.
++func hasTarget(c *netlink.Conn, set string, addr netip.Addr) (bool, error) {
++	a := netlink.NewAttributeEncoder()
++	a.String(unix.NFTA_SET_ELEM_LIST_TABLE, "passwall")
++	a.String(unix.NFTA_SET_ELEM_LIST_SET, set)
++	a.Nested(unix.NFTA_SET_ELEM_LIST_ELEMENTS, func(list *netlink.AttributeEncoder) error {
++		list.Nested(unix.NFTA_LIST_ELEM, func(elem *netlink.AttributeEncoder) error {
++			elem.Nested(unix.NFTA_SET_ELEM_KEY, func(key *netlink.AttributeEncoder) error {
++				key.Bytes(unix.NFTA_DATA_VALUE, addr.AsSlice())
++				return nil
++			})
++			return nil
++		})
++		return nil
++	})
++	data, err := a.Encode()
++	if err != nil {
++		return false, err
++	}
++	reply, err := c.Execute(netlink.Message{
++		Header: netlink.Header{Type: unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_GETSETELEM, Flags: netlink.Request},
++		Data:   append([]byte{unix.NFPROTO_INET, 0, 0, 0}, data...),
++	})
++	if errors.Is(err, unix.ENOENT) {
++		return false, nil
++	}
++	return len(reply) != 0, err
++}
++
++// ChinaDNS already tags the synthetic A by domain. Project the real address's
++// static memberships too, leaving precedence and per-MAC exceptions to PassWall.
++// Never run on an ordinary A/AAAA lookup.
++func classifyFake(ip, target netip.Addr, ttl uint32) error {
++	if _, err := os.Stat("/tmp/etc/passwall/PSW_RULE.nft"); err != nil {
++		if os.IsNotExist(err) {
++			return nil
++		}
++		return err
++	}
++	c, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
++	if err != nil {
++		return err
++	}
++	defer c.Close()
++	ready, err := hasTarget(c, "psw_fake_ready", ip)
++	if err != nil {
++		return err
++	}
++	table := &nftables.Table{Family: nftables.TableFamilyINet, Name: "passwall"}
++	var batch nftables.Conn
++	lifetime := time.Duration(ttl)*time.Second + time.Second
++	elem := nftables.SetElement{Key: ip.AsSlice(), Timeout: lifetime}
++	end := nftables.SetElement{Key: ip.Next().AsSlice(), IntervalEnd: true}
++	write := func(name string, entries ...nftables.SetElement) error {
++		set := &nftables.Set{Table: table, Name: name, HasTimeout: true}
++		if ready {
++			if err := batch.SetDeleteElements(set, entries); err != nil {
++				return err
++			}
++		}
++		return batch.SetAddElements(set, entries)
++	}
++	for _, kind := range []string{"block", "white", "black", "chn", "shunt"} {
++		match, err := hasTarget(c, "psw_"+kind+"6_static", target)
++		if err != nil {
++			return err
++		}
++		if match {
++			if err := write("psw_"+kind+"_static", elem, end); err != nil {
++				return err
++			}
++		}
++	}
++	if err := write("psw_fake_ready", elem); err != nil {
++		return err
++	}
++	return batch.Flush()
++}
++
++// PassWall replaces its static sets on restart. Restore just the active
++// aliases; never enumerate the entire address pool or flush DNS caches.
++func init() {
++	coremain.AddSubCmd(&cobra.Command{
++		Use: "xwrt-reclassify", Hidden: true, Args: cobra.NoArgs,
++		RunE: func(*cobra.Command, []string) error {
++			var c nftables.Conn
++			set := &nftables.Set{Table: &nftables.Table{Family: nftables.TableFamilyINet, Name: "xwrt"}, Name: "fake_allow"}
++			entries, err := c.GetSetElements(set)
++			if err != nil {
++				return err
++			}
++			for _, entry := range entries {
++				if len(entry.Key) != 12 || entry.Expires <= 0 {
++					continue
++				}
++				ip := netip.AddrFrom4([4]byte(entry.Key[8:]))
++				raw, err := os.ReadFile(fakeDir + "/" + ip.String())
++				if err != nil {
++					continue
++				}
++				target, err := netip.ParseAddr(strings.TrimSpace(string(raw)))
++				if err == nil && target.Is6() {
++					if err := classifyFake(ip, target, uint32(entry.Expires/time.Second)+1); err != nil {
++						return err
++					}
++				}
++			}
++			return nil
++		},
++	})
++}

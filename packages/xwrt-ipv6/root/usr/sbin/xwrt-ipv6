@@ -1,0 +1,306 @@
+#!/usr/bin/ucode
+'use strict';
+
+import { access, popen, readfile, writefile, rename, mkdir, unlink } from 'fs';
+import { connect } from 'ubus';
+import { cursor } from 'uci';
+import * as loop from 'uloop';
+import * as rt from 'rtnl';
+
+const statefile = '/var/run/xwrt-ipv6.json';
+const hnat = '/sys/kernel/debug/hnat/hnat_entry';
+const ctl = '/usr/sbin/xwrt6ctl';
+const C = rt.const;
+const current = () => clock(true)[0];
+
+function ensure() {
+	mkdir('/var/run/xwrt-fake', 0700);
+	if (system('nft list set inet xwrt lan >/dev/null 2>&1') == 0) return true;
+	return system('nft -f /usr/share/xwrt-ipv6/policy.nft') == 0;
+}
+
+function valid_mac(m) {
+	return type(m) == 'string' && !!match(m, /^[a-f0-9][02468ace](:[a-f0-9]{2}){5}$/) && m != '00:00:00:00:00:00';
+}
+function global_ip(ip) {
+	let b = iptoarr(ip || '');
+	return length(b) == 16 && (b[0] & 224) == 32;
+}
+function net64(ip) {
+	let b = iptoarr(ip);
+	return arrtoip([ ...slice(b, 0, 8), 0,0,0,0,0,0,0,0 ]);
+}
+function valid_dev(dev) {
+	return type(dev) == 'string' && !!match(dev, /^[a-zA-Z0-9_.-]{1,15}$/);
+}
+function nft(lines) {
+	if (!length(lines)) return true;
+	let f = popen('nft -f -', 'w');
+	if (!f) return false;
+	f.write(join('\n', lines) + '\n');
+	return f.close() == 0;
+}
+function replace_set(lines, name, list) {
+	push(lines, 'flush set inet xwrt ' + name);
+	if (length(list)) push(lines, 'add element inet xwrt ' + name + ' { ' + join(', ', list) + ' }');
+}
+
+// Delete only bindings owned by changed clients. Do not evict other users'
+// answers or disturb other traffic during a device edit.
+function forget(lines, set, clients) {
+	if (!length(clients)) return;
+	let f = popen('nft -j list set inet xwrt ' + set);
+	let rows = json(f.read('all')).nftables;
+	assert(f.close() == 0, 'Cannot inspect DNS bindings');
+	for (let row in rows) for (let el in row?.set?.elem) {
+		let pair = (el?.elem?.val ?? el)?.concat;
+		if (clients[pair?.[0]] && iptoarr(pair[1]))
+			push(lines, 'destroy element inet xwrt ' + set + ' { ' + pair[0] + ' . ' + pair[1] + ' }');
+	}
+}
+function revoke(addresses, remote) {
+	let ips = uniq(filter(addresses, global_ip));
+	if (!length(ips)) return true;
+	let ok = system([ctl, 'revoke', remote || '*', ...ips]) == 0;
+	if (access(hnat)) for (let ip in ips) {
+		// MTK's command 10 invalidates the address on all PPEs and clears their caches.
+		let cmd = '10 ' + ip;
+		if (writefile(hnat, cmd) != length(cmd)) ok = false;
+	}
+	if (!ok) warn('IPv6 connection cleanup failed\n');
+	return ok;
+}
+
+function saved() {
+	try { return json(readfile(statefile) || '{}'); } catch (e) { return {}; }
+}
+
+function recheck() {
+	let addresses = [];
+	for (let mac, d in saved().devices) for (let ip in d.addresses) push(addresses, ip);
+	return revoke(addresses, 'out');
+}
+
+function flush() {
+	return nft(['flush set inet xwrt ipv6_allow_dyn', 'flush set inet xwrt fake_allow']) && recheck();
+}
+
+function expire() {
+	let devices = saved().devices, ok = true;
+	for (let i = 1; i + 1 < length(ARGV); i += 2) {
+		let m = ARGV[i], target = ARGV[i+1];
+		if (!valid_mac(m) || !global_ip(target) || !length(devices?.[m]?.addresses)) continue;
+		if (system(['nft', 'get', 'element', 'inet', 'xwrt', 'ipv6_allow_dyn',
+		            '{ ' + m + ' . ' + target + ' }']) == 0) continue;
+		if (system(['nft', 'get', 'element', 'inet', 'xwrt', 'ipv6_allow_static',
+		            '{ ' + target + ' }']) == 0) continue;
+		if (!revoke(devices[m].addresses, target)) ok = false;
+	}
+	return ok;
+}
+
+function devices(c) {
+	let rows = {};
+	c.foreach('novax_devices', 'device', s => {
+		let mac = s.mac;
+		if (s.public6 != '1' || !valid_mac(mac) || s['.name'] != 'nxdev_' + replace(mac, /:/g, '')) return;
+		let ports = [];
+		for (let value in s.inbound6) {
+			let p = match(value, /^(tcp|udp|both):([1-9][0-9]{0,4})$/);
+			if (!p || int(p[2]) > 65535) continue;
+			for (let proto in (p[1] == 'both' ? ['tcp', 'udp'] : [p[1]]))
+				push(ports, proto + ' . ' + int(p[2]));
+		}
+		rows[mac] = { ports: uniq(ports), addresses: [], linklocal: '' };
+	});
+	return rows;
+}
+
+function network(c, dump) {
+	let lan, next = { lan: '', wan: [], pd: '', prefix: '', ra: false, devices: devices(c) };
+	for (let i in dump?.interface) {
+		if (!i.up || !valid_dev(i.l3_device)) continue;
+		if (i.interface == 'lan') {
+			lan = i;
+			next.lan = i.l3_device;
+		}
+		if (!(i.interface in ['wan', 'wan6', 'wwan', 'wwan6'])) continue;
+		push(next.wan, i.l3_device);
+		if (!(i.interface in ['wan6', 'wwan6'])) continue;
+		for (let pd in i['ipv6-prefix']) {
+			let subnet = pd.assigned?.lan;
+			let ttl = min(pd.preferred ?? 86400, pd.valid ?? 86400);
+			if (!global_ip(pd.address) || pd.mask > 64 || !ttl || subnet?.mask != 64 ||
+			    !global_ip(subnet.address) || ttl <= (next.ttl || 0)) continue;
+			next.pd = pd.address + '/' + pd.mask;
+			next.prefix = net64(subnet.address) + '/64';
+			next.ttl = ttl;
+		}
+	}
+	next.wan = uniq(next.wan);
+	if (!lan || c.get('dhcp','lan','ignore') == '1' || !next.ttl) {
+		next.prefix = '';
+		return next;
+	}
+	// A deprecated second link-local source keeps odhcpd's multicast
+	// lifetime zero independent of the router advertised to authorized hosts.
+	let mac = trim(readfile('/sys/class/net/' + next.lan + '/address') || '');
+	if (!valid_mac(mac)) { next.prefix = ''; return next; }
+	let hex = replace(mac, /:/g, '');
+	next.source = 'fe80::6:' + substr(hex, 0, 4) + ':' + substr(hex, 4, 4) + ':' + substr(hex, 8);
+	next.expires = current() + next.ttl;
+	return next;
+}
+
+let state = saved(), owners = {};
+function discover(next) {
+	owners = {};
+	if (!next.lan || !length(next.devices)) return;
+	let neighbors = rt.request(C.RTM_GETNEIGH, C.NLM_F_DUMP, { family: C.AF_INET6 });
+	for (let n in neighbors) {
+		let mac = lc(n.lladdr || ''), d = next.devices[mac];
+		if (!d || n.dev != next.lan || !(n.state & (C.NUD_REACHABLE|C.NUD_STALE|C.NUD_DELAY|C.NUD_PROBE|C.NUD_PERMANENT))) continue;
+		if (match(n.dst, /^fe80:/)) {
+			if (!d.linklocal || n.state == C.NUD_REACHABLE) d.linklocal = n.dst;
+		} else if (next.prefix && global_ip(n.dst) && net64(n.dst) + '/64' == next.prefix)
+			push(d.addresses, n.dst);
+		else continue;
+		owners[n.dst] = mac;
+	}
+	for (let mac, d in next.devices) sort(d.addresses);
+}
+
+function advertise(s, targets, ttl) {
+	if (!s.prefix || !length(targets)) return true;
+	return system([ctl, 'ra', s.lan, s.source, split(s.prefix, '/')[0], '' + ttl, ...targets]) == 0;
+}
+
+let expiry, heartbeat, pending, bus, started = false;
+function send_periodic() {
+	if (!state.ra || !state.prefix) return;
+	let targets = [], ttl = min(300, state.expires - current());
+	for (let mac, d in state.devices) if (d.linklocal) push(targets, d.linklocal);
+	if (ttl > 0 && length(targets)) {
+		advertise(state, targets, ttl);
+		heartbeat.set(90000);
+	}
+}
+
+function sync(full) {
+	let next;
+	if (full) {
+		let c = cursor();
+		assert(c.load('novax_devices'), 'Device configuration unavailable');
+		next = network(c, bus.call('network.interface', 'dump', {}));
+		if (next.prefix) {
+			next.ra = system(['ip', '-6', 'addr', 'replace', next.source + '/64', 'dev',
+			                  next.lan, 'preferred_lft', '0', 'nodad', 'noprefixroute']) == 0;
+			if (!next.ra) next.prefix = '';
+		}
+	} else {
+		next = { ...state, devices: {} };
+		for (let m, d in state.devices) next.devices[m] = { ports: d.ports, addresses: [], linklocal: '' };
+	}
+	discover(next);
+	let changed = state.prefix != next.prefix || state.lan != next.lan || state.source != next.source;
+	let withdrawn = [], granted = [], removed = {}, dropped = [], ports = [];
+	for (let m, d in state.devices) {
+		let n = next.devices[m];
+		if (!n || changed) removed[m] = true;
+		if ((!n || changed || n.linklocal != d.linklocal) && d.linklocal) push(withdrawn, d.linklocal);
+		for (let ip in d.addresses) {
+			if (!n || changed || !(ip in n.addresses) || length(filter(d.ports, p => !(p in n.ports))))
+				push(dropped, ip);
+		}
+	}
+	for (let m, d in next.devices) {
+		// The newly native view cannot inherit previous synthetic answers.
+		if (next.prefix && (changed || !state.devices?.[m])) removed[m] = true;
+		if (d.linklocal && (changed || d.linklocal != state.devices?.[m]?.linklocal)) push(granted, d.linklocal);
+		for (let ip in d.addresses) for (let port in d.ports) push(ports, ip + ' . ' + port);
+	}
+
+	let lines = [];
+	if (full) {
+		replace_set(lines, 'lan', [sprintf('%J', next.lan || 'br-lan')]);
+		replace_set(lines, 'wan', map(next.wan, d => sprintf('%J', d)));
+		replace_set(lines, 'lan64', next.prefix ? [next.prefix + ' timeout ' + min(next.ttl, 2592000) + 's'] : []);
+		replace_set(lines, 'public6', next.prefix ? keys(next.devices) : []);
+	}
+	replace_set(lines, 'inbound6', ports);
+	forget(lines, 'ipv6_allow_dyn', removed);
+	forget(lines, 'fake_allow', removed);
+	assert(nft(lines), 'Failed to publish IPv6 permissions');
+	// Commit the gate before emitting any RA or making the new DNS view visible.
+	advertise(state, withdrawn, 0);
+	if (changed && state.source && (state.source != next.source || state.lan != next.lan))
+		system(['ip', '-6', 'addr', 'del', state.source + '/64', 'dev', state.lan]);
+	let ok = revoke(dropped);
+	state = next;
+	let serialized = sprintf('%J', state);
+	assert(writefile(statefile + '.new', serialized) == length(serialized) && rename(statefile + '.new', statefile),
+	       'Cannot publish IPv6 state');
+	if (full && state.prefix) expiry.set(min(state.ttl, 86400) * 1000);
+	if (changed || !started) {
+		send_periodic();
+		started = true;
+	} else if (length(granted) && state.ra) {
+		advertise(state, granted, min(300, max(0, state.expires - current())));
+		if (heartbeat.remaining() <= 0) heartbeat.set(90000);
+	}
+	return ok;
+}
+
+function update(full) {
+	try { return sync(full); }
+	catch (e) {
+		warn('IPv6 policy: ', e, '\n');
+		// Do not retain an old permission snapshot after a failed edit.
+		nft(['flush set inet xwrt public6', 'flush set inet xwrt inbound6', 'flush set inet xwrt lan64']);
+		let addresses = [], hosts = [];
+		for (let m, d in state.devices) {
+			if (d.linklocal) push(hosts, d.linklocal);
+			push(addresses, ...d.addresses);
+		}
+		advertise(state, hosts, 0);
+		revoke(addresses);
+		state = {};
+		unlink(statefile);
+		expiry.set(2000);
+		return false;
+	}
+}
+
+function daemon() {
+	loop.init();
+	bus = connect();
+	let service = connect();
+	let obj = service.publish('xwrt.ipv6', {
+		sync: { call: req => req.reply({ ok: update(true) }) }
+	});
+	assert(obj, 'Failed to register IPv6 service');
+	heartbeat = loop.timer(-1, send_periodic);
+	expiry = loop.timer(-1, () => update(true));
+	pending = loop.timer(-1, () => update(false));
+	let listener = rt.listener(ev => {
+		let n = ev.msg;
+		if (n?.family != C.AF_INET6 || n.dev != state.lan || !n.dst ||
+		    !(match(n.dst, /^fe80:/) || (state.prefix && global_ip(n.dst) && net64(n.dst) + '/64' == state.prefix))) return;
+		let mac = lc(n.lladdr || '');
+		let usable = ev.cmd == C.RTM_NEWNEIGH && !(n.state & (C.NUD_FAILED|C.NUD_INCOMPLETE)) && state.devices?.[mac];
+		if ((usable ? mac : null) != (owners[n.dst] || null)) pending.set(80);
+	}, [C.RTM_NEWNEIGH, C.RTM_DELNEIGH], [C.RTNLGRP_NEIGH]);
+	assert(listener, 'Failed to subscribe to IPv6 neighbors');
+	update(true);
+	loop.run();
+}
+
+switch (ARGV[0]) {
+case 'ensure': exit(ensure() ? 0 : 1);
+case 'daemon': daemon(); break;
+case 'recheck': exit(recheck() ? 0 : 1);
+case 'flush': exit(flush() ? 0 : 1);
+case 'expire': exit(expire() ? 0 : 1);
+case 'sync': exit(connect()?.call('xwrt.ipv6', 'sync', {})?.ok ? 0 : 1);
+default: exit(2);
+}

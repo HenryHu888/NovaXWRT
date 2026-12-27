@@ -97,7 +97,7 @@ export function inspect(c, installed, runtime) {
 	else if (!p.active) p.issue = count ? 'disabled' : 'empty';
 	else if (!count) p.issue = 'empty';
 	else if (!p.nodes[p.global]) p.issue = 'global';
-	else if (f.tcp_proxy_way != 'tproxy' || f.prefer_nft != '1' || f.ipv6_tproxy == '1' ||
+	else if (f.tcp_proxy_way != 'tproxy' || f.prefer_nft != '1' || f.ipv6_tproxy != '1' ||
 	         g.dns_redirect != '0' || g.dnsmasq_dns_redirect || g.flush_set == '1' ||
 	         c.get('dhcp', '@dnsmasq[0]', 'dns_redirect') == '1' ||
 	         g.client_proxy != '1' || g.tcp_proxy_mode == 'disable' || g.udp_proxy_mode == 'disable') p.issue = 'profile';

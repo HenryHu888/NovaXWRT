@@ -6,7 +6,9 @@
 
 return view.extend({
 	render: function() {
-		const m = new form.Map('v6dns_policy', _('Forced DNS Records'));
+		const m = new form.Map('v6dns_policy', _('Forced DNS Records'),
+			nx.t('强制解析只指定地址。AAAA 记录仍需在 IPv6 白名单中授权域名。',
+				'Overrides set the address only. AAAA records still require an IPv6 domain whitelist entry.'));
 
 		const s = m.section(form.GridSection, 'override', _('Forced A / AAAA Override Rules'));
 		s.addremove = true;
@@ -57,12 +59,6 @@ return view.extend({
 		o = s.option(form.Flag, 'block_other_family', _('Block Other Family'));
 		o.modalonly = true;
 		o.default = '0';
-		o.rmempty = false;
-
-		o = s.option(form.Flag, 'allow_fw_ipv6', _('Sync to Firewall IPv6 Allowlist'));
-		o.modalonly = true;
-		o.default = '1';
-		o.depends('record_type', 'AAAA');
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'remark', _('Remark'));

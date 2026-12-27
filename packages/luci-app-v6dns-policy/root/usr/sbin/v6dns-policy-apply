@@ -85,6 +85,22 @@ stop_resolver() {
 		pidof mosdns >/dev/null 2>&1 && return 1
 	fi
 	rm -f /tmp/mosdns_cache.dump
+	# No process can publish a stale answer once these bindings are removed.
+	/usr/sbin/xwrt-ipv6 flush || return 1
+	rm -f /var/run/xwrt-fake.dirty
+	rm -rf /var/run/xwrt-fake
+	mkdir -m 0700 /var/run/xwrt-fake
+}
+
+sync_fake() {
+	local pid
+	pid="$(cat /var/run/xwrt-fake.ready 2>/dev/null)"
+	if [ -s "$RUNTIME_DIR/rules/ipv6_allowed_domains.txt" ]; then
+		[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return 0
+		/etc/init.d/xwrt-fake start
+	elif [ -n "$pid" ]; then
+		/etc/init.d/xwrt-fake stop
+	fi
 }
 
 start_resolver() {
@@ -135,7 +151,7 @@ sync_dnsmasq_rebind() {
 	local changed="0"
 
 	local opt value
-	for opt in dns_redirect=0 noresolv=1 cachesize=0 filter_aaaa=0 rebind_protection=1 localuse=1 cachelocal=1; do
+	for opt in dns_redirect=0 noresolv=1 cachesize=0 addmac=1 filter_aaaa=0 rebind_protection=1 localuse=1 cachelocal=1; do
 		value=${opt#*=}
 		opt=${opt%=*}
 		if [ "$(uci -q get "dhcp.@dnsmasq[0].$opt")" != "$value" ]; then
@@ -188,7 +204,11 @@ sync_dnsmasq_rebind() {
 }
 
 do_reload_fw() {
-	# fw4 starts before the first policy generation.
+	# Normal fw4 reloads leave the separate table and timers intact.
+	if ! nft list set inet xwrt lan64 >/dev/null 2>&1; then
+		/usr/sbin/xwrt-ipv6 ensure || return 1
+		/usr/sbin/xwrt-ipv6 sync || return 1
+	fi
 	[ -e "$RUNTIME_DIR/static_ip6.nft" ] || return 0
 	sync_nft_static_set || return 1
 	log_msg "Reloaded static IPv6 firewall allowlist"
@@ -275,6 +295,7 @@ do_apply() {
 		   [ ! -e /var/run/v6dns-policy.fw-pending ] &&
 		   [ ! -e /var/run/v6dns-policy.dhcp-pending ] && live="$(receipt 2>/dev/null)" &&
 		   [ "$prev" = "$stamp:$live" ]; then
+			sync_fake || return 1
 			frontend_ready || wait_resolver "$mosdns_port" || return 1
 			publish_state "$result passwall_socks=$pw_active proxy_required=$pw_required"
 			return $?
@@ -303,7 +324,7 @@ do_apply() {
 		return 1
 	fi
 
-	if ! nft -c -f "$stage_dir/static_ip6.nft"; then
+	if ! /usr/sbin/xwrt-ipv6 ensure || ! nft -c -f "$stage_dir/static_ip6.nft"; then
 		rm -rf "$stage_dir"
 		return 1
 	fi
@@ -314,10 +335,14 @@ do_apply() {
 	# Static prefix and device edits do not invalidate DNS answers. Compare
 	# every input consumed by the resolver, including the verified lists.
 	if [ "$running" = 1 ] && same_resolver "$stage_dir"; then
+		local static_changed=0
+		cmp -s "$stage_dir/static_ip6.nft" "$RUNTIME_DIR/static_ip6.nft" || static_changed=1
 		mv -f "$stage_dir/static_ip6.nft" "$RUNTIME_DIR/" &&
 			mv -f "$stage_dir/rebind_domains.list" "$RUNTIME_DIR/" || { rm -rf "$stage_dir"; return 1; }
 		rm -rf "$stage_dir"
 		sync_nft_static_set || return 1
+		if [ "$static_changed" = 1 ]; then /usr/sbin/xwrt-ipv6 recheck || return 1; fi
+		sync_fake || return 1
 	else
 		stop_resolver || { rm -rf "$stage_dir"; return 1; }
 		local old="$RUNTIME_DIR.previous"
@@ -326,8 +351,7 @@ do_apply() {
 		mv "$stage_dir" "$RUNTIME_DIR" || return 1
 		mv -f "$RUNTIME_DIR/mosdns-v6dns.yaml" "$CONF_TARGET" || return 1
 		rm -rf "$old"
-		# Drop revoked dynamic exceptions together with the prefix update.
-		{ echo 'flush set inet fw4 ipv6_allow_dyn'; cat "$RUNTIME_DIR/static_ip6.nft"; } | nft -f - || return 1
+		sync_nft_static_set && sync_fake || return 1
 		if ! managed_config; then
 			uci -q batch <<-EOF || return 1
 				set mosdns.config.enabled='1'
@@ -358,7 +382,6 @@ do_flush() {
 	local port
 	port="$(uci -q get v6dns_policy.global.mosdns_port || echo 5335)"
 	stop_resolver && start_resolver "$port" || return 1
-	nft flush set inet fw4 ipv6_allow_dyn || return 1
 	sync_nft_static_set || return 1
 	log_msg "Flushed DNS cache and dynamic IPv6 allowlist"
 	return 0

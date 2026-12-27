@@ -14,15 +14,14 @@ sh /etc/uci-defaults/93-dnsmasq-mosdns
 sh /etc/uci-defaults/zz-novax-passwall
 max_forwards=$(uci get 'dhcp.@dnsmasq[0].dnsforwardmax')
 run_dnsmasq() {
-	exec dnsmasq -d --log-facility=- -C /dev/null --user=root --no-resolv --no-hosts --cache-size=0 \
+	exec dnsmasq -d --log-facility=- -C /dev/null --user=root --no-resolv --no-hosts --add-mac --cache-size=0 \
 		--dns-forward-max="$max_forwards" --interface=lo "$@" >>/tmp/dns.log 2>&1
 }
 echo '11.0.0.1 cp.cloudflare.com' >> /etc/hosts
 echo 'nameserver 127.0.0.1' > /tmp/resolv.conf
 echo 'nameserver 198.51.100.1' >/tmp/resolv.conf.d/resolv.conf.auto
 nft add table inet fw4
-nft 'add set inet fw4 ipv6_allow_static { type ipv6_addr; flags interval; auto-merge; }'
-nft 'add set inet fw4 ipv6_allow_dyn { type ipv6_addr; flags timeout; timeout 7200s; }'
+/usr/sbin/xwrt-ipv6 ensure
 nft add table inet passwall
 nft 'add set inet passwall psw_chn { type ipv4_addr; flags interval; }'
 nft 'add set inet passwall psw_chn6 { type ipv6_addr; flags interval; }'

@@ -6,8 +6,8 @@
 return view.extend({
 	render: function() {
 		const m = new form.Map('v6dns_policy', _('IPv6 Access & Resolution Whitelist'),
-			nx.t('启用域名并保存应用后允许查询 AAAA。强制 IPv6 会额外屏蔽 A 记录。',
-				'Enable a domain and Save & Apply to allow AAAA. Force IPv6 also suppresses A records.'));
+			nx.t('白名单内，公网 IPv6 设备可获取 A 和 AAAA，普通设备优先使用 A，仅在没有 A 时使用 FakeIP。强制 IPv6 后，前者只获取 AAAA，后者使用 FakeIP，均不回退 IPv4。',
+				'For listed domains, public IPv6 devices receive A and AAAA. Other devices use FakeIP only when A is absent. Force IPv6 requires AAAA or FakeIP respectively, with no IPv4 fallback.'));
 
 		const s1 = m.section(form.GridSection, 'whitelist_domain', _('Table A — Whitelisted IPv6 Domains'));
 		s1.addremove = true;
@@ -32,7 +32,7 @@ return view.extend({
 		o.datatype = 'hostname';
 		o.rmempty = false;
 
-		o = s1.option(form.Flag, 'force_ipv6', _('Force IPv6 (Block A Record)'));
+		o = s1.option(form.Flag, 'force_ipv6', _('Force IPv6'));
 		o.default = '0';
 		o.editable = true;
 		o.rmempty = false;

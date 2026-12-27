@@ -6,7 +6,9 @@
 
 return view.extend({
 	render: function() {
-		const m = new form.Map('v6dns_policy', _('Custom DNS Forwards'));
+		const m = new form.Map('v6dns_policy', _('Custom DNS Forwards'),
+			nx.t('自定义转发只选择解析线路。IPv6 权限由白名单统一管理。',
+				'Forwarding selects the DNS upstream. The whitelist controls IPv6 access.'));
 
 		const s = m.section(form.GridSection, 'forward', _('Custom Forwarding Rules'));
 		s.addremove = true;
@@ -68,10 +70,6 @@ return view.extend({
 		o.placeholder = '192.0.2.53';
 		o.modalonly = true;
 		o.rmempty = true;
-
-		o = s.option(form.Flag, 'allow_aaaa', _('Allow IPv6 (AAAA)'));
-		o.default = '0';
-		o.rmempty = false;
 
 		o = s.option(form.Flag, 'allow_private', _('Allow Private IP (Rebind Exempt)'));
 		o.modalonly = true;

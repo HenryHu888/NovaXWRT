@@ -16,6 +16,9 @@ msgstr ""
 msgid "IPv6 Whitelist"
 msgstr ""
 
+msgid "Force IPv6"
+msgstr ""
+
 msgid "Global Switches"
 msgstr ""
 

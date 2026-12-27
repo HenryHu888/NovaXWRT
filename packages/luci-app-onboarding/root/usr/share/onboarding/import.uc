@@ -112,7 +112,7 @@ function activate(data, port) {
 	    !clean(data) || system(app + 'start')) return false;
 	for (let i = 0; i < 5; i++) {
 		if (!clean(data)) return false;
-		if (forwarding(running()) && system('pidof sing-box >/dev/null') == 0 &&
+		if (forwarding(running()) && system("busybox pgrep -f 'sing-box run -c /tmp/etc/passwall/acl/default/global[.]json' >/dev/null") == 0 &&
 		    system('test "$(curl -q -s --socks5-hostname 127.0.0.1:' + port +
 		           ' --max-time 5 -w "%{http_code}" -o /dev/null https://connect.rom.miui.com/generate_204)" = 204') == 0)
 			return clean(data) && dns(1) && probe('cp.cloudflare.com');

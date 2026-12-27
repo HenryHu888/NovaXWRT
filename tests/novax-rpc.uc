@@ -1,5 +1,5 @@
 // Deterministic I/O for the real RPC methods. No system or ubus calls.
-let fakeNow = 1800000001, tasks = [], commands = [], sent = [], saved = '';
+let fakeNow = 1800000001, tasks = [], commands = [], sent = [], clients = {}, offline = false, syncs = 0;
 let sampleMac = '02:00:00:00:01:01', api;
 function fakeTime() { return fakeNow; }
 function task(fn, reply) {
@@ -8,11 +8,20 @@ function task(fn, reply) {
 }
 function cursor() {
 	return {
-		get_all: () => null, load: () => true, changes: () => ({}), commit: () => true,
-		get: (cfg, id, key) => cfg != 'novax_devices' ? null : (key ? saved : !!saved),
-		set: (cfg, id, key, value) => { if (key == 'alias') saved = value; return true; },
-		delete: () => { saved = ''; return true; },
+		get_all: (cfg, id) => cfg == 'novax_devices' ? clients[id] : null, load: () => true, changes: () => ({}), commit: () => true,
+		get: (cfg, id, key) => cfg == 'novax_devices' ? clients[id]?.[key || '.type'] : null,
+		set: (cfg, id, key, value) => {
+			assert(cfg == 'novax_devices', 'only local device writes');
+			if (value == null) clients[id] = { '.name': id, '.type': key };
+			else clients[id][key] = value;
+			return true;
+		},
+		delete: (cfg, id, key) => {
+			if (key) delete clients[id][key]; else delete clients[id];
+			return true;
+		},
 		foreach: (cfg, kind, cb) => {
+			if (kind == 'device') for (let k, v in clients) cb(v);
 			if (kind == 'wifi-iface') cb({ mode: 'ap', mlo: '1' });
 			if (kind == 'dnsmasq') cb({ leasefile: '/tmp/dhcp.leases' });
 			if (kind == 'zone') cb({ name: 'lan', network: [ 'lan' ] });
@@ -21,6 +30,8 @@ function cursor() {
 }
 function readfile(path, limit) {
 	if (path == '/tmp/dhcp.leases') return '1800000100 02:00:00:00:01:02 192.0.2.42 <script> *\n';
+	if (path == '/var/run/xwrt-ipv6.json' && !offline)
+		return '{"ra":true,"prefix":"2001:db8::/64","devices":{"02:00:00:00:01:01":{"addresses":["2001:db8::1"]}}}';
 	return '';
 }
 function writefile(path, value) { die('unexpected write'); }
@@ -29,7 +40,11 @@ function readlink(path) { return ''; }
 function unlink(path) { die('unexpected delete'); }
 function mkdir(path) { die('unexpected mkdir'); }
 function rmdir(path) { die('unexpected rmdir'); }
-function fakeSystem(cmd) { die('unexpected command'); }
+function fakeSystem(cmd) {
+	assert(cmd == '/usr/sbin/xwrt-ipv6 sync >/dev/null 2>&1', 'IPv6 sync only');
+	syncs++;
+	return 0;
+}
 function connect(path, timeout) {
 	assert(timeout == 1, 'ubus timeout');
 	return {
@@ -47,7 +62,7 @@ function connect(path, timeout) {
 			case 'info':
 				assert(params.device == 'ra0', 'downstream AP only');
 				return { mode: 'Master', channel: 6, frequency: 2437, bssid: '02:00:00:00:20:01' };
-			case 'assoclist': return { results: [ { mac: sampleMac, signal: -64 } ] };
+			case 'assoclist': return { results: offline ? [] : [ { mac: sampleMac, signal: -64 } ] };
 			case 'devices': return { devices: [ 'ra0' ] };
 			case 'ipv6leases': return { device: {} };
 			}
@@ -61,7 +76,7 @@ function popen(cmd) {
 	let data;
 	switch (cmd) {
 	case 'timeout 2 ip -j -s neigh show 2>/dev/null':
-		data = '[{"dev":"br-lan","dst":"192.0.2.17","lladdr":"02:00:00:00:01:01","confirmed":1,"state":["REACHABLE"]}]';
+		data = offline ? '[]' : '[{"dev":"br-lan","dst":"192.0.2.17","lladdr":"02:00:00:00:01:01","confirmed":1,"state":["REACHABLE"]}]';
 		break;
 	case 'timeout 2 bridge -j -s fdb show 2>/dev/null': data = '[]'; break;
 	case 'timeout 2 /usr/sbin/mwctl dev ra0 dump con_sta_mld all 2>/dev/null': data = 'no connected sta mld get from driver'; break;
@@ -82,18 +97,51 @@ function runChecks() {
 	let args = { id: client.id, mac: client.mac, before: '', value: '<script>' };
 	assert(api.rename.call({ args }).error == 'name', 'malformed alias');
 	args.value = 'Lab';
-	assert(api.rename.call({ args }).ok && saved == 'Lab', 'save alias');
+	let key = 'nxdev_020000000101';
+	assert(api.rename.call({ args }).ok && clients[key].alias == 'Lab', 'save alias');
 	assert(api.list.call(req) == 'deferred', 'invalidate after write');
 	shift(tasks)();
 	assert(sent[1].devices[0].alias == 'Lab', 'reload alias');
 	assert(api.rename.call({ args }).error == 'changed', 'concurrent alias change');
-	args.before = 'Lab';
-	args.value = '';
-	assert(api.rename.call({ args }).ok && !saved, 'revoke alias');
+	assert(api.policy.call({ args: { ...args, before: 'inherit', choice: 'direct' } }).error == 'absent', 'no proxy writes');
+	assert(!client.ipv6.enabled && !length(client.ipv6.ports) && !length(client.ipv6.addresses), 'IPv6 off by default');
+	let change6 = { id: client.id, mac: client.mac, before: client.ipv6.before, enabled: true, ports: [] };
+	for (let invalid in [ [ 'udp:0' ], [ 'tcp:65536' ], [ 'tcp:80', 'both:80' ], [ 'bad:1' ], [ 'udp:1\n' ] ])
+		assert(api.ipv6.call({ args: { ...change6, ports: invalid } }).error == 'port', 'invalid ports');
+	change6.ports = [ 'both:1234', 'udp:65535' ];
+	assert(api.ipv6.call({ ...req, args: change6 }) == 'deferred', 'async IPv6 grant without proxy');
+	assert(api.rename.call({ args }).error == 'busy', 'serialize alias');
+	shift(tasks)();
+	assert(sent[-1].ok && clients[key].public6 == '1' && clients[key].alias == 'Lab' && clients[key].inbound6[0] == 'both:1234', 'saved grant');
 	api.list.call(req);
 	shift(tasks)();
-	assert(api.policy.call({ args: { ...args, before: 'inherit', choice: 'direct' } }).error == 'absent', 'no proxy writes');
+	let v = sent[-1].devices[0].ipv6;
+	assert(v.enabled && v.addresses[0] == '2001:db8::1', 'bound address');
+	assert(api.ipv6.call({ ...req, args: change6 }).error == 'changed', 'stale IPv6 write');
+	args.before = 'Lab';
+	args.value = '';
+	assert(api.rename.call({ args }).ok && !clients[key].alias && clients[key].public6 == '1', 'remove alias only');
+	offline = true;
+	api.list.call(req);
+	shift(tasks)();
+	let gone = filter(sent[-1].devices, d => d.mac == sampleMac)[0];
+	assert(gone.ipv6.enabled && !gone.can_target && !length(gone.ipv6.addresses), 'offline grant remains visible');
+	change6.before = v.before;
+	change6.ports = [ 'tcp:123' ];
+	assert(api.ipv6.call({ ...req, args: change6 }).error == 'identity', 'no new offline ports');
+	change6.ports = [ 'tcp:1234' ];
+	assert(api.ipv6.call({ ...req, args: change6 }) == 'deferred', 'offline protocol restriction');
+	shift(tasks)();
+	assert(sent[-1].ok && syncs == 2 && join(',', clients[key].inbound6) == 'tcp:1234', 'sync before success');
+	api.list.call(req);
+	shift(tasks)();
+	change6.before = filter(sent[-1].devices, d => d.mac == sampleMac)[0].ipv6.before;
+	assert(api.ipv6.call({ ...req, args: { ...change6, enabled: false, ports: [] } }) == 'deferred', 'offline revoke');
+	shift(tasks)();
+	assert(sent[-1].ok && !clients[key] && syncs == 3, 'clear device and ports');
+	api.list.call(req);
+	shift(tasks)();
 	fakeNow += 13;
 	assert(api.list.call(req) == 'deferred' && length(tasks) == 1, 'cache expiry');
-	print('PASS rpcd list, passive calls, cached reads, deferred concurrency, reversible alias and no proxy\n');
+	print('PASS rpcd list, cache, concurrency, aliases independent of IPv6 grants, port validation, offline revoke, no proxy\n');
 }

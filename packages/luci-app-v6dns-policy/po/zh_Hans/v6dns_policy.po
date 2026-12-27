@@ -150,12 +150,6 @@ msgstr "屏蔽另一协议记录"
 msgid "When checked, returns RCODE 0 empty answer for the opposite record type (e.g. blocks A when forcing AAAA so clients use IPv6 100%)."
 msgstr "勾选后，对同域名的另一协议栈查询返回 RCODE 0 空记录（如配置强制 AAAA 时屏蔽 A 记录，强制终端 100% 走指定 IPv6）。"
 
-msgid "Sync to Firewall IPv6 Allowlist"
-msgstr "自动同步放行防火墙 IPv6 白名单"
-
-msgid "Automatically add this IPv6 /128 address to @ipv6_allow_static (effective for AAAA records)."
-msgstr "自动将该 IPv6 /128 地址写入防火墙静态集合 @ipv6_allow_static（仅对 AAAA 记录生效）。"
-
 msgid "Remark"
 msgstr "备注"
 
@@ -189,12 +183,6 @@ msgstr "自定义上游地址"
 msgid "Examples: 10.0.0.53:53, [fd00:3600:be::1]:53, https://223.5.5.5/dns-query"
 msgstr "示例：10.0.0.53:53、[fd00:3600:be::1]:53、https://223.5.5.5/dns-query"
 
-msgid "Allow IPv6 (AAAA)"
-msgstr "允许解析并放行 IPv6 (AAAA)"
-
-msgid "Permit AAAA resolution for matched domains and dynamically add resolved IPv6 /128 addresses to @ipv6_allow_dyn."
-msgstr "放行命中域名的 AAAA 解析，并将解析出的 IPv6 /128 自动写入防火墙动态集合 @ipv6_allow_dyn。"
-
 msgid "Allow Private IP (Rebind Exempt)"
 msgstr "允许返回私网地址"
 
@@ -210,11 +198,8 @@ msgstr "默认拦截所有非白名单域名的 AAAA 查询（返回 RCODE 0 空
 msgid "Table A — Whitelisted IPv6 Domains"
 msgstr "表 A — 白名单域名"
 
-msgid "Force IPv6 (Block A Record)"
-msgstr "强制走 IPv6（屏蔽其 A 记录）"
-
-msgid "Default unchecked. When enabled, A queries return RCODE 0 empty answer so ULA LAN clients always prefer IPv6 instead of falling back to IPv4 per RFC 6724."
-msgstr "默认不勾选。勾选后对该域名的 A 查询返回 RCODE 0 空应答，解决内网纯 ULA 终端按 RFC 6724 默认优先走 IPv4 的问题。"
+msgid "Force IPv6"
+msgstr "强制 IPv6"
 
 msgid "Table B — Static Allowed Destination IPv6 / CIDR"
 msgstr "表 B — 静态放行目标 IPv6 / CIDR 网段"

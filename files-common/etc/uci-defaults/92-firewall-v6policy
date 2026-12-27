@@ -25,7 +25,7 @@ config_foreach find_lan_wan_fwd forwarding
 if [ -n "$WAN_ZONE" ]; then
 	uci -q batch <<-EOF
 		set firewall.${WAN_ZONE}.masq='1'
-		set firewall.${WAN_ZONE}.masq6='1'
+		delete firewall.${WAN_ZONE}.masq6
 		set firewall.${WAN_ZONE}.mtu_fix='1'
 	EOF
 fi
@@ -42,19 +42,7 @@ else
 	EOF
 fi
 
-# Dual fw4 native ipsets for IPv6 strict allowlist
 uci -q batch <<-EOF
-	set firewall.ipv6_allow_static=ipset
-	set firewall.ipv6_allow_static.name='ipv6_allow_static'
-	set firewall.ipv6_allow_static.family='ipv6'
-	set firewall.ipv6_allow_static.match='dest_net'
-
-	set firewall.ipv6_allow_dyn=ipset
-	set firewall.ipv6_allow_dyn.name='ipv6_allow_dyn'
-	set firewall.ipv6_allow_dyn.family='ipv6'
-	set firewall.ipv6_allow_dyn.match='dest_ip'
-	set firewall.ipv6_allow_dyn.timeout='7200'
-
 	# LAN port 53 transparent DNS hijack (unified under fw4)
 	set firewall.v6dns_hijack_53=redirect
 	set firewall.v6dns_hijack_53.name='Intercept-LAN-DNS-53'
@@ -114,36 +102,27 @@ uci -q batch <<-EOF
 	set firewall.v6dns_block_853.target='REJECT'
 	set firewall.v6dns_block_853.enabled='1'
 
-	# 2. Allow ICMPv6 for PMTU discovery and diagnostics
-	set firewall.v6dns_allow_icmpv6=rule
-	set firewall.v6dns_allow_icmpv6.name='Allow-LAN-WAN-ICMPv6'
-	set firewall.v6dns_allow_icmpv6.src='lan'
-	set firewall.v6dns_allow_icmpv6.dest='wan'
-	set firewall.v6dns_allow_icmpv6.family='ipv6'
-	set firewall.v6dns_allow_icmpv6.proto='icmpv6'
-	set firewall.v6dns_allow_icmpv6.target='ACCEPT'
+	# Only the early XWRT gate can set these bits, after validating
+	# source MAC, delegated prefix, destination and connection direction.
+	set firewall.v6dns_out=rule
+	set firewall.v6dns_out.name='Authorized-LAN-IPv6'
+	set firewall.v6dns_out.src='lan'
+	set firewall.v6dns_out.dest='wan'
+	set firewall.v6dns_out.family='ipv6'
+	set firewall.v6dns_out.proto='all'
+	set firewall.v6dns_out.mark='0x01000000/0x01000000'
+	set firewall.v6dns_out.target='ACCEPT'
 
-	# 3. Allow LAN -> WAN IPv6 matching @ipv6_allow_static
-	set firewall.v6dns_allow_static=rule
-	set firewall.v6dns_allow_static.name='Allow-LAN-WAN-IPv6-Static'
-	set firewall.v6dns_allow_static.src='lan'
-	set firewall.v6dns_allow_static.dest='wan'
-	set firewall.v6dns_allow_static.family='ipv6'
-	set firewall.v6dns_allow_static.proto='all'
-	set firewall.v6dns_allow_static.ipset='ipv6_allow_static'
-	set firewall.v6dns_allow_static.target='ACCEPT'
+	set firewall.v6dns_in=rule
+	set firewall.v6dns_in.name='Authorized-Inbound-IPv6'
+	set firewall.v6dns_in.src='wan'
+	set firewall.v6dns_in.dest='lan'
+	set firewall.v6dns_in.family='ipv6'
+	set firewall.v6dns_in.proto='tcp udp'
+	set firewall.v6dns_in.mark='0x02000000/0x02000000'
+	set firewall.v6dns_in.target='ACCEPT'
 
-	# 4. Allow LAN -> WAN IPv6 matching @ipv6_allow_dyn
-	set firewall.v6dns_allow_dyn=rule
-	set firewall.v6dns_allow_dyn.name='Allow-LAN-WAN-IPv6-Dynamic'
-	set firewall.v6dns_allow_dyn.src='lan'
-	set firewall.v6dns_allow_dyn.dest='wan'
-	set firewall.v6dns_allow_dyn.family='ipv6'
-	set firewall.v6dns_allow_dyn.proto='all'
-	set firewall.v6dns_allow_dyn.ipset='ipv6_allow_dyn'
-	set firewall.v6dns_allow_dyn.target='ACCEPT'
-
-	# 5. Default-deny all other LAN -> WAN IPv6 (proto all is mandatory!)
+	# Default-deny all other LAN -> WAN IPv6 (proto all is mandatory!)
 	set firewall.v6dns_reject_wan6=rule
 	set firewall.v6dns_reject_wan6.name='Reject-LAN-WAN-IPv6-Default'
 	set firewall.v6dns_reject_wan6.src='lan'
@@ -170,7 +149,7 @@ uci -q batch <<-EOF
 	set firewall.fwd_wg_lan.src='wg'
 	set firewall.fwd_wg_lan.dest='lan'
 
-	# Firewall reload hook to re-populate @ipv6_allow_static after fw4 restart/reload
+	# Also recover after an explicit ruleset flush.
 	set firewall.v6dns_policy_reload=include
 	set firewall.v6dns_policy_reload.type='script'
 	set firewall.v6dns_policy_reload.path='/usr/share/v6dns-policy/firewall-reload.sh'

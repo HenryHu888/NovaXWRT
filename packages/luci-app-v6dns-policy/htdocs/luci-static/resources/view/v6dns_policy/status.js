@@ -29,6 +29,10 @@ return view.extend({
 		const notice = E('p', { 'class': 'nx-notice', role: 'status' });
 		function draw(st) {
 			status.replaceChildren(nx.facts([
+				[t('公网 IPv6', 'Public IPv6'), st.prefix || t('无可用 LAN 前缀', 'No LAN prefix')],
+				[t('PD 前缀', 'Delegated prefix'), st.pd || t('未获取', 'Unavailable')],
+				[t('定向 RA', 'Unicast RA'), st.ra ? t('运行中', 'Active') : t('未就绪', 'Not ready')],
+				['FakeIP', st.fake_ready ? t('已就绪', 'Ready') : (st.fake_needed ? t('未就绪', 'Not ready') : t('按需启用', 'On demand'))],
 				['MosDNS', st.mosdns_running && st.mosdns_listening ? t('运行中', 'Active') + ' · ' + st.mosdns_port : t('未就绪', 'Not ready')],
 				['PassWall', st.passwall_socks_active ? 'SOCKS5 · ' + st.passwall_socks_port : (st.passwall_required ? t('等待代理，暂停外部解析', 'Waiting for proxy') : t('直连 DoH', 'Direct DoH'))],
 				[t('上次应用', 'Last apply'), st.last_apply || '—']
@@ -79,7 +83,8 @@ return view.extend({
 					for (const type of ['A','AAAA'])
 						lines.push(name + '  ' + type + '   ' + (result?.[type]?.join(', ') || '—'));
 				for (const h of (r.fw_hits || []))
-					lines.push(h.ip6 + '  ' + (h.in_static ? t('静态命中', 'Static match') : '—') + '  ' + (h.in_dyn ? t('动态命中', 'Dynamic match') : '—'));
+					lines.push(h.ip6 + '  ' + (h.in_static ? t('静态命中', 'Static match') : '—') + '  ' +
+						(h.in_dyn ? t('动态命中', 'Dynamic match') + ' ' + h.clients.join(', ') : '—'));
 				out.textContent = lines.join('\n');
 			} catch (_) { out.textContent = t('查询失败', 'Query failed'); }
 			finally { test.disabled = false; }

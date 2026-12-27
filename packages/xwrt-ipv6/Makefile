@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-only
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=xwrt-ipv6
+PKG_RELEASE:=1
+PKG_LICENSE:=GPL-2.0-only
+
+include $(INCLUDE_DIR)/package.mk
+
+define Package/xwrt-ipv6
+  SECTION:=net
+  CATEGORY:=Network
+  TITLE:=XWRT directed IPv6 advertisements and connection cleanup
+  DEPENDS:=+libnetfilter-conntrack +kmod-nf-conntrack-netlink +ucode-mod-rtnl +ucode-mod-uloop +ucode-mod-ubus +ip-full
+endef
+
+define Build/Compile
+	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_CPPFLAGS) -Wall -Wextra \
+		-o $(PKG_BUILD_DIR)/xwrt6ctl $(PKG_BUILD_DIR)/xwrt6ctl.c $(TARGET_LDFLAGS) -lnetfilter_conntrack
+endef
+
+define Package/xwrt-ipv6/install
+	$(INSTALL_DIR) $(1)/usr/sbin
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/xwrt6ctl $(1)/usr/sbin/
+	$(CP) ./root/* $(1)/
+endef
+
+$(eval $(call BuildPackage,xwrt-ipv6))

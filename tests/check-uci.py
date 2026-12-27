@@ -142,7 +142,10 @@ untouched({ ...a, wifi_profile:'keep',wifi_width:'keep' }, 'relay');
 untouched({ ...a, wifi_profile:'keep',wifi_width:'80' }, 'relay');
 assert(apply({ ...a, wifi_profile:'keep',wifi_width:'auto' }).ok && get('wireless','radio1','htmode') == 'EHT80' &&
   get('wireless','radio1','channel') == 'auto', 'other shared STA');
-assert(!get('firewall','uplink','fullcone') && get('firewall','uplink','masq') == '1' && get('firewall','uplink','masq6') == '1', 'masquerade');
+assert(!get('firewall','uplink','fullcone') && get('firewall','uplink','masq') == '1' && !get('firewall','uplink','masq6'), 'IPv4 masquerade only');
+assert(get('dhcp','lan','prefix_filter') == 'fc00::/7' && get('dhcp','lan','ra_default') == '0' &&
+       get('dhcp','lan','dhcpv6_pd') == '0' && get('network','wan6','reqprefix') == '60' &&
+       !get('network','lan','ip6class'), 'global ULA only and delegated LAN prefix');
 assert(length(filter(launched, s => s != 'apply' && s != 'wifi')) == 0, 'no downloads');
 print('PASS native UCI offline, DHCP, PPPoE, static, bypass, WISP, split, MLO, IoT, import gate\n');
 """)
@@ -173,9 +176,19 @@ config subscribe_list
         f.write("""config forward
  option domain 'explicit.example.org'
  option target_type 'passwall_proxy'
+ option allow_aaaa '1'
+config override
+ option domain 'override.example.org'
+ option record_type 'AAAA'
+ option target_ip '2001:db8:ee::1'
+ option allow_fw_ipv6 '1'
+ option block_other_family '1'
+config whitelist_ip6
+ option cidr '2001:db8:ff::/64'
 config whitelist_domain
  option domain 'dual.example.org'
  option enabled '1'
+ option force_ipv6 '1'
 config whitelist_domain
  option domain 'disabled.example.org'
  option enabled '0'
@@ -189,14 +202,25 @@ config whitelist_domain
         assert ("socks5:" in yaml) == active
         assert ("exec: reject 2" in yaml) != active
         assert (stage/'rules/ipv6_allowed_domains.txt').read_text() == 'domain:dual.example.org\n'
+        assert (stage/'rules/force_ipv6_domains.txt').read_text() == 'domain:dual.example.org\n'
+        assert (stage/'static_ip6.nft').read_text() == ('flush set inet xwrt ipv6_allow_static\n'
+            'add element inet xwrt ipv6_allow_static { 2001:db8:ff::/64 }\n'
+            'flush set inet xwrt hijack_dns\nflush set inet xwrt block_dot\n'
+            'add element inet xwrt hijack_dns { 53 }\nadd element inet xwrt block_dot { 853 }\n')
         assert (stage/'rules/proxy_endpoints.txt').read_text() == ('full:edge.example.org\n' if active else '')
 
         def plugin(tag, source=yaml):
             return source.split("  - tag: " + tag + "\n", 1)[1].split("  - tag: ", 1)[0]
 
         policy = plugin("policy")
-        assert "qtype 28" in policy and "qtype 64 65" in policy and "qtype 1 64 65" in policy
-        assert "ipv6_allow_dyn" in yaml and "dump_file" not in yaml
+        assert "qtype 28" in policy and "black_hole 2001:db8:ee::1" in policy
+        assert "qname $ipv6_allowed_domains" in policy and "qtype 1 64 65" in policy
+        guard = plugin("ipv6_policy")
+        assert "type: xwrt_ipv6" in guard and "allowed: ipv6_allowed_domains" in guard and "forced: force_ipv6_domains" in guard
+        assert "exec: nftset" not in yaml and "dump_file" not in yaml
+        for entry in (["main", "china", "trust"] if active else ["main"]):
+            listener = plugin(entry + "_sequence")
+            assert listener.index(f"$ipv6_policy {entry}_sequence") < listener.index("jump policy") < listener.index("goto ")
         domestic = plugin("upstream_domestic_doh")
         assert yaml.count("failover_ms:") == 1 and "failover_ms: 150" in domestic
         assert yaml.count("hedge_ms:") == int(active) and "hedge_ms:" not in domestic
@@ -213,7 +237,7 @@ config whitelist_domain
                 continue
             chain = plugin(route + "_route")
             assert chain.count("exec: $upstream_") == 1
-            assert chain.index("$" + route + "_cache") < chain.index("!has_resp") < chain.index("$upstream_" + upstream) < chain.index("$record_ipv6_allow_dyn")
+            assert chain.index("$" + route + "_cache") < chain.index("!has_resp") < chain.index("$upstream_" + upstream)
         if active:
             assert 'socks5: "127.0.0.1:1070"' in plugin("upstream_overseas_proxy")
             assert "socks5:" not in plugin("upstream_domestic_doh")

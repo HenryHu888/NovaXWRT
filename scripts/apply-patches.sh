@@ -53,6 +53,10 @@ for diff in "$project"/patches/*.patch; do
 	}
 done
 cp "$project"/patches/mosdns/*.patch package/mosdns/patches/
+cp "$project"/patches/dnsmasq/*.patch package/network/services/dnsmasq/patches/
+cp "$project"/patches/firewall4/*.patch package/network/config/firewall4/patches/
+mkdir -p feeds/packages/net/sing-box/patches
+cp "$project"/patches/sing-box/*.patch feeds/packages/net/sing-box/patches/
 mkdir -p package/network/services/uhttpd/patches
 cp "$project"/patches/uhttpd/*.patch package/network/services/uhttpd/patches/
 "$project/scripts/install-luci.sh" "$PWD"

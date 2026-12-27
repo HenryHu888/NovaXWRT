@@ -1,2 +1,2 @@
-# Local display names only. PassWall owns its acl_rule sections.
+# Local display names and per-MAC IPv6 grants. PassWall owns its ACLs.
 config devices 'settings'

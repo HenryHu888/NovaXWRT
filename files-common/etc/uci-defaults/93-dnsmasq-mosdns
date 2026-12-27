@@ -6,6 +6,7 @@ uci -q batch <<-EOF
 	set dhcp.@dnsmasq[0].localuse='1'
 	set dhcp.@dnsmasq[0].cachelocal='1'
 	set dhcp.@dnsmasq[0].cachesize='0'
+	set dhcp.@dnsmasq[0].addmac='1'
 	set dhcp.@dnsmasq[0].dnsforwardmax='512'
 	set dhcp.@dnsmasq[0].filter_aaaa='0'
 	set dhcp.@dnsmasq[0].rebind_protection='1'

@@ -1,0 +1,935 @@
+--- a/pkg/query_context/context.go
++++ b/pkg/query_context/context.go
+@@ -64,6 +64,7 @@
+ 	// ServerMeta contains some meta info from the server.
+ 	// It is read-only.
+ 	ServerMeta ServerMeta
++	NativeIPv6 bool     // Access class for route caches. Never sent to an upstream.
+ 	query      *dns.Msg // always has one question.
+ 	clientOpt  *dns.OPT // may be nil
+ 
+@@ -187,6 +188,30 @@
+ 	return ctx.clientOpt
+ }
+ 
++// TakeDeviceMAC consumes the trusted local hop option before any copies,
++// coalescing or cache checks. Upstream queries already have a fresh OPT.
++func (ctx *Context) TakeDeviceMAC() (mac [6]byte, ok bool) {
++	opt := ctx.clientOpt
++	if opt == nil || !ctx.ServerMeta.ClientAddr.IsLoopback() {
++		return mac, false
++	}
++	var count int
++	keep := opt.Option[:0]
++	for _, o := range opt.Option {
++		if o.Option() != 65001 {
++			keep = append(keep, o)
++			continue
++		}
++		count++
++		if v, valid := o.(*dns.EDNS0_LOCAL); valid && len(v.Data) == len(mac) {
++			copy(mac[:], v.Data)
++			ok = mac[0]&1 == 0
++		}
++	}
++	opt.Option = keep
++	return mac, ok && count == 1
++}
++
+ // SetResponse sets m as response. It takes the ownership of m.
+ // If m is nil. It removes existing response.
+ func (ctx *Context) SetResponse(m *dns.Msg) {
+@@ -242,6 +267,7 @@
+ 	d.startTime = ctx.startTime
+ 
+ 	d.ServerMeta = ctx.ServerMeta
++	d.NativeIPv6 = ctx.NativeIPv6
+ 	d.query = ctx.query.Copy()
+ 	d.clientOpt = ctx.clientOpt
+ 
+--- a/plugin/enabled_plugins.go
++++ b/plugin/enabled_plugins.go
+@@ -64,6 +64,7 @@
+ 	_ "github.com/IrineSistiana/mosdns/v5/plugin/executable/sleep"
+ 	_ "github.com/IrineSistiana/mosdns/v5/plugin/executable/stats_api"
+ 	_ "github.com/IrineSistiana/mosdns/v5/plugin/executable/ttl"
++	_ "github.com/IrineSistiana/mosdns/v5/plugin/executable/xwrt"
+ 
+ 	// executable and matcher
+ 	_ "github.com/IrineSistiana/mosdns/v5/plugin/mark"
+--- /dev/null
++++ b/plugin/executable/xwrt/devices.go
+@@ -0,0 +1,77 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package xwrt
++
++import (
++	"encoding/json"
++	"net"
++	"os"
++	"path/filepath"
++	"sync/atomic"
++
++	"github.com/fsnotify/fsnotify"
++)
++
++const stateFile = "/var/run/xwrt-ipv6.json"
++
++type devices struct {
++	current atomic.Pointer[map[mac]bool]
++	watcher *fsnotify.Watcher
++}
++
++func (d *devices) native(m mac) bool {
++	devices := d.current.Load()
++	return devices != nil && (*devices)[m]
++}
++
++func (d *devices) refresh() {
++	var snapshot struct {
++		Prefix  string
++		Devices map[string]struct{}
++	}
++	b, err := os.ReadFile(stateFile)
++	if err != nil || json.Unmarshal(b, &snapshot) != nil || snapshot.Prefix == "" {
++		d.current.Store(nil)
++		return
++	}
++	allowed := make(map[mac]bool, len(snapshot.Devices))
++	for s := range snapshot.Devices {
++		if hw, err := net.ParseMAC(s); err == nil && len(hw) == 6 {
++			allowed[mac(hw)] = true
++		}
++	}
++	d.current.Store(&allowed)
++}
++
++func (d *devices) watch() error {
++	w, err := fsnotify.NewWatcher()
++	if err != nil {
++		return err
++	}
++	// Watch the parent to catch atomic replacement, even before first PD.
++	if err := w.Add(filepath.Dir(stateFile)); err != nil {
++		w.Close()
++		return err
++	}
++	d.watcher = w
++	d.refresh()
++	go func() {
++		defer d.current.Store(nil)
++		for {
++			select {
++			case e, ok := <-w.Events:
++				if !ok {
++					return
++				}
++				if e.Name == stateFile {
++					d.refresh()
++				}
++			case _, ok := <-w.Errors:
++				if !ok {
++					return
++				}
++				d.refresh()
++			}
++		}
++	}()
++	return nil
++}
+--- /dev/null
++++ b/plugin/executable/xwrt/fake.go
+@@ -0,0 +1,116 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package xwrt
++
++import (
++	"encoding/binary"
++	"errors"
++	"net/netip"
++	"os"
++	"path/filepath"
++
++	"golang.org/x/sys/unix"
++)
++
++type fakeKey struct {
++	source           mac
++	listener, domain string
++	target           netip.Addr
++}
++
++const fakeDir = "/var/run/xwrt-fake"
++
++// ChinaDNS keeps routing tags for two days. Reserve each issued address
++// until both the DNS answer and those tags have expired, across restarts.
++// Four bytes per slot, demand-paged in tmpfs only when FakeIP is in use.
++type fakePool struct {
++	dir    string
++	until  []byte
++	byKey  map[fakeKey]uint16
++	bySlot map[uint16]fakeKey
++	next   uint16
++}
++
++func (p *fakePool) open() error {
++	if p.dir == "" {
++		p.dir = fakeDir
++	}
++	f, err := os.OpenFile(p.dir+".seq", os.O_RDWR|os.O_CREATE, 0600)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++	const size = 65536 * 4
++	if err := f.Truncate(size); err != nil {
++		return err
++	}
++	p.until, err = unix.Mmap(int(f.Fd()), 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
++	if err != nil {
++		return err
++	}
++	p.byKey = make(map[fakeKey]uint16)
++	p.bySlot = make(map[uint16]fakeKey)
++	return nil
++}
++
++func (p *fakePool) close() {
++	if p.until != nil {
++		unix.Munmap(p.until)
++		p.until = nil
++	}
++}
++
++func fakeAddr(id uint16) netip.Addr {
++	return netip.AddrFrom4([4]byte{198, 18, byte(id >> 8), byte(id)})
++}
++
++func (p *fakePool) reserve(k fakeKey, ttl uint32) (netip.Addr, error) {
++	if p.until == nil {
++		if err := p.open(); err != nil {
++			return netip.Addr{}, err
++		}
++	}
++	// Wall time can jump at boot when NTP synchronizes.
++	var ts unix.Timespec
++	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
++		return netip.Addr{}, err
++	}
++	now := uint32(ts.Sec)
++	until := now + max(ttl, 2*86400) + 2
++	id := p.byKey[k]
++	if id == 0 {
++		for range 65534 {
++			p.next++
++			if p.next == 65535 {
++				p.next = 1
++			}
++			if binary.LittleEndian.Uint32(p.until[int(p.next)*4:]) <= now {
++				id = p.next
++				break
++			}
++		}
++		if id == 0 {
++			return netip.Addr{}, errors.New("no unreserved FakeIP")
++		}
++		if old, exists := p.bySlot[id]; exists {
++			delete(p.byKey, old)
++		}
++		p.byKey[k], p.bySlot[id] = id, k
++	}
++	slot := p.until[int(id)*4:]
++	binary.LittleEndian.PutUint32(slot, max(until, binary.LittleEndian.Uint32(slot)))
++	return fakeAddr(id), nil
++}
++
++// A reservation outlives the file. Recreate it only on the first grant
++// after expiry; hot hits never touch the mapping file.
++func (p *fakePool) publish(ip, target netip.Addr) error {
++	path := filepath.Join(p.dir, ip.String())
++	if err := os.WriteFile(path+".new", []byte(target.String()+"\n"), 0600); err != nil {
++		return err
++	}
++	return os.Rename(path+".new", path)
++}
++
++func (p *fakePool) remove(ip netip.Addr) {
++	os.Remove(filepath.Join(p.dir, ip.String()))
++}
+--- /dev/null
++++ b/plugin/executable/xwrt/grants.go
+@@ -0,0 +1,213 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package xwrt
++
++import (
++	"errors"
++	"net"
++	"net/netip"
++	"os"
++	"os/exec"
++	"sync"
++	"time"
++
++	"github.com/google/nftables"
++	"go.uber.org/zap"
++)
++
++const (
++	helper = "/usr/sbin/xwrt-ipv6"
++	dirty  = "/var/run/xwrt-fake.dirty"
++)
++
++type endpoint struct {
++	source mac
++	ip     netip.Addr
++}
++
++type grants struct {
++	mu       sync.Mutex
++	closed   bool
++	conn     *nftables.Conn
++	pool     fakePool
++	logger   *zap.Logger
++	start    time.Time
++	expiries map[time.Duration]map[endpoint]struct{}
++	until    map[endpoint]time.Duration
++}
++
++func openGrants(logger *zap.Logger) (*grants, error) {
++	// The normal stop path clears grants before removing this marker.
++	// After an unexpected exit there are no timers for the previous leases.
++	file, err := os.OpenFile(dirty, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
++	if errors.Is(err, os.ErrExist) {
++		if err := exec.Command(helper, "flush").Run(); err != nil {
++			return nil, err
++		}
++	} else if err != nil {
++		return nil, err
++	} else {
++		file.Close()
++	}
++	return &grants{logger: logger, start: time.Now(),
++		expiries: make(map[time.Duration]map[endpoint]struct{}),
++		until:    make(map[endpoint]time.Duration)}, nil
++}
++
++func (g *grants) close() {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	g.closed = true
++	g.pool.close()
++	if g.conn != nil {
++		g.conn.CloseLasting()
++	}
++}
++
++// nft concatenations use a whole number of 32-bit registers per field.
++func element(m mac, a answer) nftables.SetElement {
++	key := make([]byte, 8+a.ip.BitLen()/8)
++	copy(key, m[:])
++	copy(key[8:], a.ip.AsSlice())
++	return nftables.SetElement{Key: key, Timeout: time.Duration(a.ttl) * time.Second}
++}
++
++// One synchronous netlink transaction for all the answers, including hits.
++// Never claim a device can reach an address if the kernel refused the grant.
++func (g *grants) permit(name string, values []nftables.SetElement, renew bool) error {
++	if g.conn == nil {
++		conn, err := nftables.New(nftables.AsLasting())
++		if err != nil {
++			return err
++		}
++		g.conn = conn
++	}
++	set := &nftables.Set{Table: &nftables.Table{Family: nftables.TableFamilyINet, Name: "xwrt"}, Name: name, HasTimeout: true}
++	if err := g.conn.SetAddElements(set, values); err != nil {
++		return err
++	}
++	// A plain add with the same timeout does not reset the kernel's
++	// expiration. If this is a renewal, replace in the same transaction.
++	// The initial add also covers expiry or revocation between requests.
++	if renew {
++		if err := g.conn.SetDeleteElements(set, values); err != nil {
++			return err
++		}
++		if err := g.conn.SetAddElements(set, values); err != nil {
++			return err
++		}
++	}
++	if err := g.conn.Flush(); err != nil {
++		g.conn.CloseLasting()
++		g.conn = nil
++		return err
++	}
++	return nil
++}
++
++func (g *grants) native(m mac, addrs []answer) error {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	if g.closed {
++		return os.ErrClosed
++	}
++	values := make([]nftables.SetElement, len(addrs))
++	renew := false
++	for i, a := range addrs {
++		values[i] = element(m, a)
++		renew = renew || g.until[endpoint{m, a.ip}] != 0
++	}
++	if err := g.permit("ipv6_allow_dyn", values, renew); err != nil {
++		return err
++	}
++	for i, a := range addrs {
++		g.schedule(endpoint{m, a.ip}, values[i].Timeout)
++	}
++	return nil
++}
++
++// The kernel timeout is authoritative. Group offload and file cleanup by
++// expiry second; no periodic scans when there is nothing to revoke.
++func (g *grants) schedule(e endpoint, ttl time.Duration) {
++	now := time.Since(g.start)
++	at := (now + ttl).Truncate(time.Second) + time.Second
++	if old := g.until[e]; old != 0 {
++		if old == at {
++			return
++		}
++		delete(g.expiries[old], e)
++	}
++	if g.expiries[at] == nil {
++		g.expiries[at] = make(map[endpoint]struct{})
++		time.AfterFunc(at-now, func() { g.expire(at) })
++	}
++	g.expiries[at][e] = struct{}{}
++	g.until[e] = at
++}
++
++func (g *grants) expire(at time.Duration) {
++	g.mu.Lock()
++	if g.closed {
++		g.mu.Unlock()
++		return
++	}
++	expired := g.expiries[at]
++	delete(g.expiries, at)
++	for e := range expired {
++		delete(g.until, e)
++		if e.ip.Is4() {
++			g.pool.remove(e.ip)
++			delete(expired, e)
++		}
++	}
++	g.mu.Unlock()
++
++	// The helper rechecks nft before purging a flow that may have renewed.
++	args := []string{"expire"}
++	for e := range expired {
++		args = append(args, net.HardwareAddr(e.source[:]).String(), e.ip.String())
++		if len(args) == 257 {
++			g.revoke(args)
++			args = args[:1]
++		}
++	}
++	if len(args) > 1 {
++		g.revoke(args)
++	}
++}
++
++func (g *grants) revoke(args []string) {
++	if err := exec.Command(helper, args...).Run(); err != nil {
++		g.logger.Error("IPv6 flow cleanup failed", zap.Error(err))
++	}
++}
++
++func (g *grants) fake(key fakeKey, ttl uint32) (netip.Addr, error) {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	if g.closed {
++		return netip.Addr{}, os.ErrClosed
++	}
++	ip, err := g.pool.reserve(key, ttl)
++	if err != nil {
++		return ip, err
++	}
++	if err := classifyFake(ip, key.target, ttl); err != nil {
++		return netip.Addr{}, err
++	}
++	e := endpoint{key.source, ip}
++	renew := g.until[e] != 0
++	if !renew {
++		if err := g.pool.publish(ip, key.target); err != nil {
++			return netip.Addr{}, err
++		}
++	}
++	value := element(key.source, answer{ip, ttl})
++	if err := g.permit("fake_allow", []nftables.SetElement{value}, renew); err != nil {
++		if !renew {
++			g.pool.remove(ip)
++		}
++		return netip.Addr{}, err
++	}
++	g.schedule(e, value.Timeout)
++	return ip, nil
++}
+--- /dev/null
++++ b/plugin/executable/xwrt/policy.go
+@@ -0,0 +1,262 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Package xwrt applies LAN permissions around the entire resolver continuation.
++// Cached records are always genuine DNS answers. Client grants and FakeIP
++// synthesis happen only on the way back to the requesting device.
++package xwrt
++
++import (
++	"context"
++	"errors"
++	"net/netip"
++	"slices"
++	"strings"
++
++	"github.com/IrineSistiana/mosdns/v5/coremain"
++	"github.com/IrineSistiana/mosdns/v5/pkg/matcher/domain"
++	"github.com/IrineSistiana/mosdns/v5/pkg/query_context"
++	"github.com/IrineSistiana/mosdns/v5/plugin/data_provider"
++	"github.com/IrineSistiana/mosdns/v5/plugin/executable/sequence"
++	"github.com/miekg/dns"
++)
++
++type mac = [6]byte
++
++type args struct {
++	Allowed string
++	Forced  string
++}
++
++type policy struct {
++	allowed, forced domain.Matcher[struct{}]
++	state           devices
++	grants          permissions
++}
++
++type permissions interface {
++	native(mac, []answer) error
++	fake(fakeKey, uint32) (netip.Addr, error)
++	close()
++}
++
++func init() {
++	coremain.RegNewPluginFunc("xwrt_ipv6", setup, func() any { return new(args) })
++}
++
++func setup(bp *coremain.BP, raw any) (any, error) {
++	opts := raw.(*args)
++	a, _ := bp.M().GetPlugin(opts.Allowed).(data_provider.DomainMatcherProvider)
++	f, _ := bp.M().GetPlugin(opts.Forced).(data_provider.DomainMatcherProvider)
++	if a == nil || f == nil {
++		return nil, errors.New("missing IPv6 domain sets")
++	}
++	p := &policy{allowed: a.GetDomainMatcher(), forced: f.GetDomainMatcher()}
++	if err := p.state.watch(); err != nil {
++		return nil, err
++	}
++	g, err := openGrants(bp.L())
++	if err != nil {
++		p.state.watcher.Close()
++		return nil, err
++	}
++	p.grants = g
++	return p, nil
++}
++
++func (p *policy) Close() error {
++	p.grants.close()
++	return p.state.watcher.Close()
++}
++
++// Each listener retains its route even when an A lookup requires a second
++// AAAA query. A failed or negative proxy answer never starts another route.
++func (p *policy) QuickConfigureExec(listener string) (any, error) {
++	return &gate{p, listener}, nil
++}
++
++type gate struct {
++	*policy
++	listener string
++}
++
++func empty(q *query_context.Context, code int) error {
++	q.SetResponse(new(dns.Msg).SetRcode(q.Q(), code))
++	return nil
++}
++
++func (g *gate) Exec(ctx context.Context, q *query_context.Context, next sequence.ChainWalker) error {
++	m, known := q.TakeDeviceMAC()
++	router := known && m == mac{}
++	q.NativeIPv6 = known && (router || g.state.native(m))
++	question := q.QQuestion()
++	name, typ := question.Name, question.Qtype
++	_, allowed := g.allowed.Match(name)
++	allowed = allowed && question.Qclass == dns.ClassINET
++	force := false
++	if allowed {
++		_, force = g.forced.Match(name)
++	}
++	native := allowed && q.NativeIPv6
++	hints := native && !force && (typ == dns.TypeSVCB || typ == dns.TypeHTTPS)
++
++	switch typ {
++	case dns.TypeAAAA:
++		if !native {
++			return empty(q, dns.RcodeSuccess)
++		}
++	case dns.TypeSVCB, dns.TypeHTTPS:
++		if !hints {
++			return empty(q, dns.RcodeSuccess)
++		}
++	case dns.TypeA:
++		if force {
++			if native || !known {
++				return empty(q, dns.RcodeSuccess)
++			}
++			return g.synthesize(ctx, q, next, m)
++		}
++	}
++
++	if err := next.ExecNext(ctx, q); err != nil {
++		return err
++	}
++	r := q.R()
++	if r == nil {
++		return nil
++	}
++	// This also removes hints from ANY and glue from unrelated responses.
++	keep6 := native && typ == dns.TypeAAAA && r.Rcode == dns.RcodeSuccess && !r.Truncated
++	sanitize(r, keep6, hints, force)
++	if keep6 {
++		addrs := targets(r, name)
++		if !router && len(addrs) != 0 {
++			if !g.state.native(m) {
++				return empty(q, dns.RcodeSuccess)
++			}
++			return g.grants.native(m, addrs)
++		}
++	} else if typ == dns.TypeA && known && allowed && !native && !r.Truncated &&
++		(r.Rcode == dns.RcodeSuccess || r.Rcode == dns.RcodeNameError) {
++		// A locally configured AAAA may exist even when the upstream
++		// reports NXDOMAIN for A. Never retry on SERVFAIL or timeout.
++		for _, rr := range r.Answer {
++			if rr.Header().Rrtype == dns.TypeA {
++				return nil
++			}
++		}
++		return g.synthesize(ctx, q, next, m)
++	}
++	return nil
++}
++
++func (g *gate) synthesize(ctx context.Context, q *query_context.Context, next sequence.ChainWalker, m mac) error {
++	// Keep the original A question intact, including its transaction ID.
++	q6 := q.Copy()
++	q6.SetResponse(nil)
++	q6.Q().Question[0].Qtype = dns.TypeAAAA
++	if err := next.ExecNext(ctx, q6); err != nil {
++		return err
++	}
++	r := q6.R()
++	if r == nil || r.Truncated {
++		return empty(q, dns.RcodeServerFailure)
++	}
++	if r.Rcode != dns.RcodeSuccess {
++		return empty(q, r.Rcode)
++	}
++	name := q.QQuestion().Name
++	addrs := targets(r, name)
++	if len(addrs) == 0 || g.state.native(m) {
++		return empty(q, dns.RcodeSuccess)
++	}
++	key := fakeKey{m, g.listener, dns.CanonicalName(name), addrs[0].ip}
++	ttl := addrs[0].ttl
++	ip, err := g.grants.fake(key, ttl)
++	if err != nil {
++		return err
++	}
++	resp := new(dns.Msg).SetReply(q.Q())
++	resp.Answer = []dns.RR{&dns.A{
++		Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: ttl},
++		A:   ip.AsSlice(),
++	}}
++	q.SetResponse(resp)
++	return nil
++}
++
++// Apply to all sections, even when the original question wasn't for an IP.
++// Never propagate AD after changing any part of an authenticated answer.
++func sanitize(r *dns.Msg, keep6, hints, force bool) {
++	drop := func(rr dns.RR) bool {
++		switch rr.Header().Rrtype {
++		case dns.TypeAAAA:
++			return !keep6
++		case dns.TypeHTTPS, dns.TypeSVCB:
++			return !hints
++		case dns.TypeA:
++			return force
++		}
++		return false
++	}
++	n := len(r.Answer) + len(r.Ns) + len(r.Extra)
++	r.Answer = slices.DeleteFunc(r.Answer, drop)
++	keep6, hints = false, false
++	r.Ns = slices.DeleteFunc(r.Ns, drop)
++	r.Extra = slices.DeleteFunc(r.Extra, drop)
++	if n != len(r.Answer)+len(r.Ns)+len(r.Extra) {
++		r.AuthenticatedData = false
++	}
++}
++
++type answer struct {
++	ip  netip.Addr
++	ttl uint32
++}
++
++// Only grant the endpoint of the requested CNAME chain. Unrelated records,
++// IPv4-mapped addresses and zero-lifetime answers cannot grant access.
++func targets(r *dns.Msg, name string) []answer {
++	limit := uint32(1<<31 - 1)
++	for depth := 0; ; depth++ {
++		if depth == 16 {
++			r.Answer = nil
++			r.AuthenticatedData = false
++			return nil
++		}
++		i := slices.IndexFunc(r.Answer, func(rr dns.RR) bool {
++			c, ok := rr.(*dns.CNAME)
++			return ok && c.Hdr.Class == dns.ClassINET && strings.EqualFold(c.Hdr.Name, name)
++		})
++		if i < 0 {
++			break
++		}
++		alias := r.Answer[i].(*dns.CNAME)
++		name = alias.Target
++		limit = min(limit, alias.Hdr.Ttl)
++	}
++	var result []answer
++	r.Answer = slices.DeleteFunc(r.Answer, func(rr dns.RR) bool {
++		a, ok := rr.(*dns.AAAA)
++		if !ok {
++			return false
++		}
++		ip, valid := netip.AddrFromSlice(a.AAAA)
++		ttl := min(a.Hdr.Ttl, limit)
++		if !valid || !ip.Is6() || ip.Is4In6() || (!ip.IsPrivate() && ip.As16()[0]&0xe0 != 0x20) || ttl == 0 ||
++			a.Hdr.Class != dns.ClassINET || !strings.EqualFold(a.Hdr.Name, name) {
++			r.AuthenticatedData = false
++			return true
++		}
++		a.Hdr.Ttl = ttl
++		if !ip.IsPrivate() {
++			for i := range result {
++				if result[i].ip == ip {
++					result[i].ttl = min(result[i].ttl, ttl)
++					return false
++				}
++			}
++			result = append(result, answer{ip, ttl})
++		}
++		return false
++	})
++	return result
++}
+--- /dev/null
++++ b/plugin/executable/xwrt/policy_test.go
+@@ -0,0 +1,193 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package xwrt
++
++import (
++	"context"
++	"net/netip"
++	"os"
++	"path/filepath"
++	"slices"
++	"testing"
++
++	"github.com/IrineSistiana/mosdns/v5/pkg/matcher/domain"
++	"github.com/IrineSistiana/mosdns/v5/pkg/query_context"
++	"github.com/IrineSistiana/mosdns/v5/plugin/executable/cache"
++	"github.com/IrineSistiana/mosdns/v5/plugin/executable/sequence"
++	"github.com/miekg/dns"
++)
++
++type record struct {
++	n []endpoint
++	f []fakeKey
++}
++
++func (r *record) native(m mac, answers []answer) error {
++	for _, a := range answers {
++		r.n = append(r.n, endpoint{m, a.ip})
++	}
++	return nil
++}
++func (r *record) fake(key fakeKey, _ uint32) (netip.Addr, error) {
++	r.f = append(r.f, key)
++	return fakeAddr(1), nil
++}
++func (r *record) close() {}
++
++func request(name string, typ uint16, source byte) *query_context.Context {
++	q := new(dns.Msg).SetQuestion(name, typ).SetEdns0(1232, false)
++	if source != 0xff {
++		q.IsEdns0().Option = []dns.EDNS0{&dns.EDNS0_LOCAL{Code: 65001, Data: []byte{2, 0, 0, 0, 0, source}}}
++	}
++	ctx := query_context.NewContext(q)
++	ctx.ServerMeta.ClientAddr = netip.MustParseAddr("127.0.0.1")
++	return ctx
++}
++
++func TestXWRTPolicy(t *testing.T) {
++	allowed, forced := domain.NewDomainMixMatcher(), domain.NewDomainMixMatcher()
++	allowed.Add("domain:allowed.test", struct{}{})
++	forced.Add("full:force.allowed.test", struct{}{})
++	r := new(record)
++	g := gate{&policy{allowed: allowed, forced: forced, grants: r}, "trust"}
++	g.state.current.Store(&map[mac]bool{{2, 0, 0, 0, 0, 2}: true})
++	c := cache.NewCache(&cache.Args{CoalesceMisses: true}, cache.Opts{})
++	defer c.Close()
++	var calls []uint16
++	next := sequence.NewChainWalker([]*sequence.ChainNode{
++		{RE: c},
++		{E: sequence.ExecutableFunc(func(_ context.Context, q *query_context.Context) error {
++			if q.R() != nil {
++				return nil
++			}
++			if len(q.QOpt().Option) != 0 || len(q.ClientOpt().Option) != 0 {
++				t.Fatal("device identity escaped into the lookup")
++			}
++			question := q.QQuestion()
++			calls = append(calls, question.Qtype)
++			resp := new(dns.Msg).SetReply(q.Q())
++			rr := "A 192.0.2.1"
++			if question.Qtype == dns.TypeAAAA {
++				rr = "AAAA 2001:db8::1"
++			}
++			if question.Name == "error.allowed.test." {
++				resp.Rcode = dns.RcodeServerFailure
++			} else if question.Name != "only.allowed.test." || question.Qtype != dns.TypeA {
++				a, _ := dns.NewRR(question.Name + " 120 IN " + rr)
++				resp.Answer = []dns.RR{a}
++			}
++			q.SetResponse(resp)
++			return nil
++		})},
++	}, nil)
++	test := func(source byte, name string, typ uint16, want string, lookups ...uint16) {
++		t.Helper()
++		calls = nil
++		q := request(name, typ, source)
++		if err := g.Exec(context.Background(), q, next); err != nil {
++			t.Fatal(err)
++		}
++		got := ""
++		if q.R().Rcode == dns.RcodeServerFailure {
++			got = "SERVFAIL"
++		}
++		for _, rr := range q.R().Answer {
++			switch a := rr.(type) {
++			case *dns.A:
++				got += a.A.String()
++			case *dns.AAAA:
++				got += a.AAAA.String()
++			}
++		}
++		if got != want || !slices.Equal(calls, lookups) || q.R().Question[0].Qtype != typ {
++			t.Fatalf("%d %s %d got %s via %v, want %s via %v", source, name, typ, got, calls, want, lookups)
++		}
++	}
++	test(2, "excluded.test.", dns.TypeAAAA, "")
++	test(2, "excluded.test.", dns.TypeHTTPS, "")
++	test(1, "dual.allowed.test.", dns.TypeAAAA, "")
++	test(1, "dual.allowed.test.", dns.TypeA, "192.0.2.1", dns.TypeA)
++	test(1, "dual.allowed.test.", dns.TypeA, "192.0.2.1")
++	test(2, "dual.allowed.test.", dns.TypeA, "192.0.2.1", dns.TypeA)
++	test(2, "dual.allowed.test.", dns.TypeAAAA, "2001:db8::1", dns.TypeAAAA)
++	test(1, "only.allowed.test.", dns.TypeA, "198.18.0.1", dns.TypeA, dns.TypeAAAA)
++	test(1, "error.allowed.test.", dns.TypeA, "SERVFAIL", dns.TypeA)
++	test(1, "force.allowed.test.", dns.TypeA, "198.18.0.1", dns.TypeAAAA)
++	test(2, "force.allowed.test.", dns.TypeA, "")
++	test(2, "force.allowed.test.", dns.TypeAAAA, "2001:db8::1", dns.TypeAAAA)
++	test(2, "force.allowed.test.", dns.TypeSVCB, "")
++	test(0xff, "force.allowed.test.", dns.TypeA, "")
++	g.state.current.Store(nil)
++	test(2, "force.allowed.test.", dns.TypeAAAA, "")
++	test(2, "force.allowed.test.", dns.TypeA, "198.18.0.1")
++	if len(r.n) != 2 || len(r.f) != 3 || r.n[0].source[5] != 2 || r.f[0].source[5] != 1 || r.f[2].source[5] != 2 || r.f[2].listener != "trust" {
++		t.Fatalf("wrong grant source or route: %+v", r)
++	}
++}
++
++func TestXWRTAnswers(t *testing.T) {
++	a := func(s string) dns.RR {
++		rr, err := dns.NewRR(s)
++		if err != nil {
++			t.Fatal(err)
++		}
++		return rr
++	}
++	r := &dns.Msg{Answer: []dns.RR{
++		a("a.test. 15 IN CNAME target.test."),
++		a("bad.test. 900 IN AAAA 2001:db8::2"),
++		a("target.test. 300 IN AAAA 2001:db8::1"),
++		a("target.test. 300 IN AAAA ::ffff:192.0.2.3"),
++		a("target.test. 0 IN AAAA 2001:db8::4"),
++	}, Extra: []dns.RR{
++		a("glue.test. 30 IN AAAA 2001:db8::3"),
++		a("hint.test. 30 IN HTTPS 1 . ipv6hint=2001:db8::4"),
++	}}
++	r.AuthenticatedData = true
++	sanitize(r, true, false, true)
++	got := targets(r, "a.test.")
++	if len(got) != 1 || got[0].ttl != 15 || got[0].ip.String() != "2001:db8::1" || len(r.Answer) != 2 || len(r.Extra) != 0 || r.AuthenticatedData {
++		t.Fatal("unexpected grant", got, r)
++	}
++}
++
++func TestXWRTReservations(t *testing.T) {
++	dir := filepath.Join(t.TempDir(), "fake")
++	if err := os.Mkdir(dir, 0700); err != nil {
++		t.Fatal(err)
++	}
++	p := fakePool{dir: dir}
++	key := fakeKey{mac{2, 0, 0, 0, 0, 1}, "main", "a.test.", netip.MustParseAddr("2001:db8::1")}
++	allocate := func() netip.Addr {
++		ip, err := p.reserve(key, 60)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if err := p.publish(ip, key.target); err != nil {
++			t.Fatal(err)
++		}
++		b, err := os.ReadFile(filepath.Join(dir, ip.String()))
++		if err != nil || string(b) != key.target.String()+"\n" {
++			t.Fatal("bad mapping")
++		}
++		return ip
++	}
++	ip := allocate()
++	p.remove(ip)
++	if _, err := os.Stat(filepath.Join(dir, ip.String())); !os.IsNotExist(err) {
++		t.Fatal("expired mapping retained")
++	}
++	if ip != allocate() {
++		t.Fatal("unstable mapping")
++	}
++	key.source[5] = 2
++	other := allocate()
++	if ip == other {
++		t.Fatal("shared address across devices")
++	}
++	p.close()
++	p = fakePool{dir: dir}
++	defer p.close()
++	if fresh := allocate(); fresh == ip || fresh == other {
++		t.Fatal("reused live routing tag after restart")
++	}
++}

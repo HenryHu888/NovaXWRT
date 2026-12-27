@@ -9,6 +9,7 @@ import { read_policy, section, describe, plan } from 'novax.policy';
 
 const job = '/var/run/novax-devices-job';
 const state = '/var/run/novax-devices-state';
+const config = 'novax_devices';
 let cached, prior, last, pending;
 
 function fail(error) { return { ok: false, error }; }
@@ -16,6 +17,17 @@ function fail(error) { return { ok: false, error }; }
 function progress() {
 	let current = trim(readfile(state, 96) || '');
 	return { phase: access(job) ? 'running' : (current || 'idle') };
+}
+
+function grant(s) {
+	let enabled = s?.public6 === '1';
+	let ports = enabled && type(s.inbound6) == 'array' ? s.inbound6 : [];
+	return { enabled, ports, before: (enabled ? '1/' : '0/') + join(',', ports) };
+}
+
+function device(c, key, m) {
+	if (c.get(config, key)) return c.get(config, key) == 'device' && c.get(config, key, 'mac') == m;
+	return c.set(config, key, 'device') && c.set(config, key, 'mac', m);
 }
 
 // iwinfo and this object are hosted by the same rpcd. Yield the bus
@@ -28,14 +40,27 @@ function snapshot(req) {
 	pending = task(() => {
 		try {
 			let c = cursor(), p = read_policy(c);
-			let snap = collect(c, keys(p.ours), cached && now >= cached.now && now - cached.now < 90 ? prior : null);
+			let live = {}, clients = {}, saved = keys(p.ours);
+			try { live = json(readfile('/var/run/xwrt-ipv6.json') || '{}'); } catch (e) {}
+			c.foreach(config, 'device', s => {
+				let m = mac(s.mac);
+				if (!m || m != s.mac || section(m) != s['.name']) return;
+				clients[m] = s;
+				if (s.public6 == '1') push(saved, m);
+			});
+			let snap = collect(c, uniq(saved), cached && now >= cached.now && now - cached.now < 90 ? prior : null);
 			for (let r in snap.devices) {
 				r.policy = describe(r, p, snap.lan);
-				if (r.mac && r.dev == snap.lan)
-					r.alias = c.get('novax_devices', section(r.mac), 'alias') || '';
+				if (r.mac && r.dev == snap.lan) {
+					r.alias = clients[r.mac]?.alias || '';
+					r.ipv6 = grant(clients[r.mac]);
+					let peer = live?.devices?.[r.mac];
+					r.ipv6.addresses = r.ipv6.enabled && live?.prefix ? peer?.addresses || [] : [];
+				}
 			}
 			return {
 				ok: true, phase, devices: snap.devices, now, errors: snap.errors, lan: snap.lan, counters: snap.counters,
+				prefix: live?.prefix || '', ra: !!live?.ra,
 				proxy: { issue: p.issue, nodes: values(p.nodes), installed: p.installed, active: p.active }
 			};
 		} catch (e) { return fail('read'); }
@@ -60,15 +85,65 @@ function rename(req) {
 	if (!snap?.ok || !length(filter(snap.devices, r => r.id == a.id && r.dev == snap.lan && r.mac == m)))
 		return fail('identity');
 	let c = cursor(), key = section(m);
-	if (!c.load('novax_devices') || length(c.changes('novax_devices'))) return fail('busy');
-	if ((c.get('novax_devices', key, 'alias') || '') !== a.before) return fail('changed');
+	if (!c.load(config) || length(c.changes(config))) return fail('busy');
+	if ((c.get(config, key, 'alias') || '') !== a.before) return fail('changed');
+	if (value === a.before) return { ok: true };
+	if (!device(c, key, m)) return fail('storage');
 	if (value) {
-		if (!c.set('novax_devices', key, 'client') || !c.set('novax_devices', key, 'alias', value))
-			return fail('storage');
-	} else if (c.get('novax_devices', key)) c.delete('novax_devices', key);
-	if (!c.commit('novax_devices')) return fail('storage');
+		if (!c.set(config, key, 'alias', value)) return fail('storage');
+	} else if (c.get(config, key, 'public6') == '1') {
+		if (!c.delete(config, key, 'alias')) return fail('storage');
+	} else if (!c.delete(config, key)) return fail('storage');
+	if (!c.commit(config)) return fail('storage');
 	cached = null;
 	return { ok: true };
+}
+
+function ipv6(req) {
+	if (pending && !pending.finished()) return fail('busy');
+	let a = req.args, m = mac(a.mac), snap = cached;
+	if (!snap?.ok) return fail('changed');
+	let row = filter(snap.devices, r => r.id == a.id && r.dev == snap.lan && r.mac == m)[0];
+	if (!m || m !== a.mac || !row?.ipv6) return fail('identity');
+	if (row.ipv6.before !== a.before) return fail('changed');
+	if (type(a.enabled) != 'bool' || type(a.ports) != 'array' || (!a.enabled && length(a.ports))) return fail('port');
+	// A saved MAC can relinquish access even after its leases are gone.
+	// Reducing a TCP+UDP grant to a single protocol also counts as revocation.
+	let seen = {}, previous = row.ipv6.ports, extend = a.enabled && !row.ipv6.enabled;
+	for (let entry in a.ports) {
+		let parts = type(entry) == 'string' && match(entry, /^(tcp|udp|both):([1-9][0-9]{0,4})$/);
+		if (!parts || parts[0] !== entry || int(parts[2]) > 65535) return fail('port');
+		for (let proto in (parts[1] == 'both' ? [ 'tcp', 'udp' ] : [ parts[1] ])) {
+			let id = proto + ':' + parts[2];
+			if (seen[id]) return fail('port');
+			seen[id] = true;
+			if (!(id in previous) && !(('both:' + parts[2]) in previous)) extend = true;
+		}
+	}
+	if (extend && !row.can_target) return fail('identity');
+	pending = task(() => {
+		let key = section(m), c = cursor();
+		if (extend && (time() < snap.now || time() - snap.now >= 12)) {
+			let fresh = collect(c, [ m ]);
+			if (!length(filter(fresh.devices, r => r.id == a.id && r.mac == m && r.can_target))) return fail('identity');
+		}
+		if (!c.load(config) || length(c.changes(config))) return fail('busy');
+		let s = c.get_all(config, key);
+		if (grant(s).before !== a.before) return fail('changed');
+		if (!device(c, key, m)) return fail('storage');
+		if (a.enabled) {
+			if (!c.set(config, key, 'public6', '1')) return fail('storage');
+			if (length(a.ports) && !c.set(config, key, 'inbound6', a.ports)) return fail('storage');
+		} else if (s?.public6 && !c.delete(config, key, 'public6')) return fail('storage');
+		if (!length(a.ports) && s?.inbound6 && !c.delete(config, key, 'inbound6')) return fail('storage');
+		if (!a.enabled && !s?.alias && !c.delete(config, key)) return fail('storage');
+		if (!c.commit(config)) return fail('storage');
+		return system('/usr/sbin/xwrt-ipv6 sync >/dev/null 2>&1') == 0 ? { ok: true } : fail('sync6');
+	}, result => {
+		pending = cached = null;
+		try { req.reply(result || fail('sync6')); } catch (e) {}
+	});
+	return pending ? req.defer() : fail('storage');
 }
 
 function policy(req) {
@@ -99,6 +174,7 @@ return {
 		list: { call: snapshot },
 		progress: { call: progress },
 		rename: { args: { id: '', mac: '', before: '', value: '' }, call: rename },
+		ipv6: { args: { id: '', mac: '', before: '', enabled: false, ports: [] }, call: ipv6 },
 		policy: { args: { id: '', mac: '', before: '', choice: '' }, call: policy }
 	}
 };

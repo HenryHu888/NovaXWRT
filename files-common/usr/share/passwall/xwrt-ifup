@@ -12,7 +12,7 @@ fingerprint() {
 	[ "$(uci -q get passwall.novax_auto.protocol)" = _urltest ] || return 1
 	[ "$(uci -q get passwall.@global[0].node_socks_bind_local)" = 1 ] || return 1
 	[ "$(uci -q get passwall.@global[0].socks_enabled)" != 1 ] || return 1
-	[ "$(uci -q get passwall.@global_forwarding[0].ipv6_tproxy)" = 0 ] || return 1
+	[ "$(uci -q get passwall.@global_forwarding[0].ipv6_tproxy)" = 1 ] || return 1
 	[ ! -d "$TMP_ROUTE_PATH" ] || [ -z "$(ls -A "$TMP_ROUTE_PATH")" ] || return 1
 	[ ! -d "$TMP_IFACE_PATH" ] || [ -z "$(ls -A "$TMP_IFACE_PATH")" ] || return 1
 	local dev addr route
@@ -36,13 +36,20 @@ case "$1" in
 		[ -s "$state" ] || exit 1
 		fp="$(fingerprint)" && [ "$fp" = "$(cat "$state")" ] || exit 1
 		grep -qx 'bind-addr 127.0.0.1' "$TMP_ACL_PATH/default/chinadns_ng.conf"
-		for proc in sing-box chinadns-ng mosdns dnsmasq; do pidof "$proc" >/dev/null; done
+		# The independent FakeIP adapter runs another sing-box process.
+		busybox pgrep -f "sing-box run -c $TMP_ACL_PATH/default/global[.]json" >/dev/null
+		for proc in chinadns-ng mosdns dnsmasq; do pidof "$proc" >/dev/null; done
 		ip -4 rule show | grep -q 'fwmark 0x50005731 lookup 999'
 		ip -4 route show table 999 | grep -q '^local default dev lo'
+		ip -6 rule show | grep -q 'fwmark 0x50005731 lookup 999'
+		ip -6 route show table 999 | grep -q '^local default dev lo'
+		nft list chain inet xwrt_psw classified >/dev/null
 		nft list chain inet passwall PSW_MANGLE | grep -q tproxy
+		nft list chain inet passwall PSW_MANGLE_V6 | grep -q tproxy
 		nft list chain inet passwall mangle_prerouting | grep -q PSW_DIVERT
 		/usr/sbin/v6dns-policy-apply sync
 		grep -q '^ok passwall_socks=1 ' /var/run/v6dns-policy.state
+		"$APP_PATH/nftables.sh" update_wan_sets
 		wan="$(get_wan_ips ip4)"
 		[ -n "$wan" ] || exit 1
 		for addr in $wan; do nft get element inet passwall psw_wan "{ $addr }" >/dev/null; done

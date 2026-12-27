@@ -5,7 +5,7 @@
 [ "$(uci -q get passwall.novax_auto)" = nodes ] && exit 0
 [ "$(uci -q get passwall.@global[0].enabled)" = 1 ] && exit 0
 
-# MosDNS checks AAAA before cache and writes approved IPv6 answers to fw4.
+# MosDNS checks AAAA before cache and grants IPv6 destinations per device.
 # Do not filter them a second time at the PassWall DNS frontend.
 uci -q batch <<-EOF
 	# Cold-boot safe: stays off until first subscription imports >=1 real node
@@ -33,10 +33,10 @@ uci -q batch <<-EOF
 	set passwall.@global[0].use_gfw_list='1'
 	set passwall.@global[0].client_proxy='1'
 
-	# Optimal TProxy forwarding with DNS 53/853 bypass & IPv4-only proxy
+	# Apply the same client policy on both families. The DNS service owns 53/853.
 	set passwall.@global_forwarding[0].prefer_nft='1'
 	set passwall.@global_forwarding[0].tcp_proxy_way='tproxy'
-	set passwall.@global_forwarding[0].ipv6_tproxy='0'
+	set passwall.@global_forwarding[0].ipv6_tproxy='1'
 	set passwall.@global_forwarding[0].lan_ip_direct='1'
 	set passwall.@global_forwarding[0].tcp_no_redir_ports='53,853'
 	set passwall.@global_forwarding[0].udp_no_redir_ports='53,853'

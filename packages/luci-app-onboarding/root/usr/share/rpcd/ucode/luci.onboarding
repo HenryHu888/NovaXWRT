@@ -146,7 +146,7 @@ function ensure_wan_zone_integrity(cur, with_wwan) {
 	if (!zone)
 		return;
 	cur.set('firewall', zone, 'masq', '1');
-	cur.set('firewall', zone, 'masq6', '1');
+	cur.delete('firewall', zone, 'masq6');
 	cur.set('firewall', zone, 'mtu_fix', '1');
 
 	let nets = cur.get('firewall', zone, 'network');
@@ -450,7 +450,9 @@ function network_setup(cur, a) {
 	} else {
 		if (cur.get('onboarding', 'config', 'mode') == 'bypass')
 			set_options(cur, 'network', 'lan', { ipaddr: cur.get('onboarding', 'config', 'lan_ip'), gateway: null, dns: null });
-		set_options(cur, 'dhcp', 'lan', { ignore: null, ra: 'server', dhcpv6: 'server', ra_slaac: '1' });
+		set_options(cur, 'dhcp', 'lan', { ignore: null, ra: 'server', dhcpv6: 'server', ra_slaac: '1',
+			ra_default: '0', prefix_filter: 'fc00::/7', dhcpv6_pd: '0' });
+		set_options(cur, 'network', 'lan', { ip6assign: '64', ip6class: null });
 	}
 	for (let name in [ 'wan', 'wan6' ]) {
 		if (!cur.get('network', name)) cur.set('network', name, 'interface');
@@ -460,7 +462,7 @@ function network_setup(cur, a) {
 		cur.set('network', 'wwan', 'interface');
 		cur.set('network', 'wwan6', 'interface');
 		set_options(cur, 'network', 'wwan', { proto: 'dhcp', metric: '10', peerdns: '0' });
-		set_options(cur, 'network', 'wwan6', { proto: 'dhcpv6', device: '@wwan', peerdns: '0', reqaddress: 'try', reqprefix: 'auto', sourcefilter: '0' });
+		set_options(cur, 'network', 'wwan6', { proto: 'dhcpv6', device: '@wwan', peerdns: '0', reqaddress: 'try', reqprefix: '60', sourcefilter: '0' });
 		cur.set('wireless', 'onboarding_wisp', 'wifi-iface');
 		set_options(cur, 'wireless', 'onboarding_wisp', {
 			mode: 'sta', device: a.wisp_radio, network: 'wwan', ssid: a.wisp_ssid, key: a.wisp_key,
@@ -477,7 +479,7 @@ function network_setup(cur, a) {
 		});
 		if (!fixed || !a.keep_static_dns)
 			set_options(cur, 'network', 'wan', { dns: fixed && a.static_dns ? [ a.static_dns ] : null });
-		set_options(cur, 'network', 'wan6', { proto: 'dhcpv6', device: '@wan', sourcefilter: '0' });
+		set_options(cur, 'network', 'wan6', { proto: 'dhcpv6', device: '@wan', reqprefix: '60', sourcefilter: '0' });
 	}
 	cur.set('onboarding', 'config', 'mode', mode);
 	ensure_wan_zone_integrity(cur, wisp);

@@ -100,6 +100,18 @@
 .nx-devices .nd-policy .nd-editor { margin-block: var(--nx-step); }
 .nx-devices .nd-policy .nd-editor button:disabled { cursor: default; }
 .nx-devices .nd-policy:focus-visible { background: var(--nx-paper); border-radius: var(--nx-r); outline: none; }
+.nx-devices .nd-details .nd-ipv6 {
+	grid-column: 1 / -1;
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--nx-space);
+	padding-top: var(--nx-space);
+	border-top: 1px solid var(--nx-hover);
+}
+.nx-devices .nd-ipv6 .nd-value { display: block; overflow-wrap: anywhere; }
+.nx-devices .nd-ipv6 .nx-actions { margin-top: var(--nx-gap); }
+.nx-devices .nd-ports .nx-row { grid-template-columns: 6rem minmax(0, 1fr); }
+.nx-devices .nd-ports .nx-field input { background: var(--nx-paper); }
 .nx-devices .nd-result:not(:empty), .nx-devices .nd-status:not(:empty) {
 	margin-block: var(--nx-step);
 	padding: var(--nx-gap);
@@ -140,7 +152,7 @@
 	.nx-devices .nd-summary .td:first-child { grid-column: 1; grid-row: 1; }
 	.nx-devices .nd-list .table .nd-summary > .td:nth-child(4) { grid-column: 2; grid-row: 1; text-align: end; }
 	.nx-devices .nd-stamp { gap: var(--v-sp-1, .25rem); }
-	.nx-devices .nd-details { grid-template-columns: minmax(0, 1fr); gap: var(--nx-space); }
+	.nx-devices .nd-details, .nx-devices .nd-details .nd-ipv6 { grid-template-columns: minmax(0, 1fr); gap: var(--nx-space); }
 	.nx-devices .nd-body { padding-block: var(--nx-step) var(--nx-space); }
 	.nx-devices .nd-body .nd-editor { flex: 1 1 100%; }
 	.nx-devices .nd-editor input { flex: 1 1 8rem; }

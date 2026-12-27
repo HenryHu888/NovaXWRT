@@ -58,7 +58,7 @@ let cur = cursor();
 assert(cur.load('v6dns_policy'), 'Missing DNS policy');
 
 let mosdns_port = cur.get('v6dns_policy', 'global', 'mosdns_port') || '5335';
-let reserved = [53, 5336, 5337, 9091, 15353];
+let reserved = [53, 5336, 5337, 9091, 15064, 15353];
 if (!valid_port(mosdns_port) || int(mosdns_port) in reserved)
 	die('Invalid managed DNS port');
 if (proxy_required && (!valid_port(passwall_port) || int(passwall_port) in reserved || passwall_port == mosdns_port))
@@ -114,7 +114,6 @@ cur.foreach('v6dns_policy', 'override', function(s) {
 
 	let mtype = (s.match_type === 'domain') ? 'domain' : 'full';
 	let block_other = (s.block_other_family === '1');
-	let allow_fw = (s.allow_fw_ipv6 ?? (rtype === 'AAAA' ? '1' : '0')) === '1';
 
 	push(overrides, {
 		expr: rule_expr(mtype, dom),
@@ -122,9 +121,6 @@ cur.foreach('v6dns_policy', 'override', function(s) {
 		target_ip: ip,
 		block_other: block_other
 	});
-
-	if (rtype === 'AAAA' && allow_fw)
-		push(static_ip6_entries, `${ip}/128`);
 });
 
 // Tab 3: Custom DNS forwards
@@ -141,7 +137,6 @@ cur.foreach('v6dns_policy', 'forward', function(s) {
 	let upstream = trim(s.upstream || '');
 	let dial = ttype === 'custom' ? doh_target(upstream, s.dial_ip) : null;
 
-	let allow_aaaa = (s.allow_aaaa === '1');
 	let allow_private = (s.allow_private === '1');
 
 	let expr = rule_expr(mtype, dom);
@@ -156,8 +151,6 @@ cur.foreach('v6dns_policy', 'forward', function(s) {
 		route = proxy_required ? 'goto proxy_route' : 'reject 2';
 	push(forwards, { expr, route });
 
-	if (allow_aaaa)
-		push(allow_aaaa_rules, expr);
 	if (allow_private && mtype !== 'keyword')
 		push(rebind_domains, dom);
 });
@@ -198,9 +191,16 @@ list('rules/proxy_endpoints.txt', endpoints);
 list('rebind_domains.list', rebind_domains);
 
 // nft commits a complete batch or leaves the old set intact.
-let batch = 'flush set inet fw4 ipv6_allow_static\n';
+let batch = 'flush set inet xwrt ipv6_allow_static\n';
 if (length(static_ip6_entries))
-	batch += 'add element inet fw4 ipv6_allow_static { ' + join(', ', uniq(static_ip6_entries)) + ' }\n';
+	batch += 'add element inet xwrt ipv6_allow_static { ' + join(', ', uniq(static_ip6_entries)) + ' }\n';
+// Apply the LAN DNS switches before either transparent proxy can intercept.
+let managed = setting('enabled', 1, 0, 1);
+batch += 'flush set inet xwrt hijack_dns\nflush set inet xwrt block_dot\n';
+if (managed && setting('hijack_dns53', 1, 0, 1))
+	batch += 'add element inet xwrt hijack_dns { 53 }\n';
+if (managed && setting('block_dot853', 1, 0, 1))
+	batch += 'add element inet xwrt block_dot { 853 }\n';
 save('static_ip6.nft', batch);
 
 // Build MosDNS v5 YAML
@@ -321,14 +321,13 @@ if (proxy_required) {
 	forward('upstream_overseas_proxy', [doh('1.1.1.1'), doh('8.8.8.8')], 20, true);
 }
 
-// Reusable nftset /128 writer for approved AAAA responses
-push(y, '  - tag: record_ipv6_allow_dyn');
-push(y, '    type: sequence');
+// Wrap each listener once. The same continuation serves real and synthetic
+// lookups, including overrides, per-route caches and terminal failures.
+push(y, '  - tag: ipv6_policy');
+push(y, '    type: xwrt_ipv6');
 push(y, '    args:');
-push(y, '      - matches:');
-push(y, '          - has_resp');
-push(y, '          - qtype 28');
-push(y, '        exec: nftset inet,fw4,ipv6_allow_dyn,ipv6_addr,128');
+push(y, '      allowed: ipv6_allowed_domains');
+push(y, '      forced: force_ipv6_domains');
 push(y, '');
 
 function sequence(name) {
@@ -345,7 +344,6 @@ function route(name, upstream, cached) {
 		push(y, `      - exec: $${name}_cache`);
 	push(y, '      - matches: "!has_resp"');
 	push(y, `        exec: $${upstream}`);
-	push(y, '      - exec: $record_ipv6_allow_dyn');
 }
 route('domestic', 'upstream_domestic_doh', true);
 if (proxy_required)
@@ -355,7 +353,8 @@ for (let k in custom)
 
 sequence('policy');
 
-// Step 1: Forced static DNS overrides (qtype isolated)
+// Overrides may narrow an allowed answer, never grant IPv6. An override
+// excluded by the whitelist must not suppress the permitted family either.
 for (let ov in overrides) {
 	let target_qtype = (ov.record_type === 'AAAA') ? '28' : '1';
 	let other_qtype = (ov.record_type === 'AAAA') ? '1' : '28';
@@ -371,28 +370,13 @@ for (let ov in overrides) {
 	if (ov.block_other) {
 		push(y, '      - matches:');
 		push(y, `          - qname ${ov.expr}`);
+		push(y, ov.record_type === 'AAAA'
+			? '          - qname $ipv6_allowed_domains'
+			: '          - "!qname $force_ipv6_domains"');
 		push(y, `          - qtype ${other_qtype} 64 65`);
 		push(y, '        exec: reject 0');
 	}
 }
-
-// Step 2: Block SVCB and HTTPS (qtypes 64 and 65) for non-whitelisted domains to prevent ipv6hint bypass
-push(y, '      - matches:');
-push(y, '          - qtype 64 65');
-push(y, '          - "!qname $ipv6_allowed_domains"');
-push(y, '        exec: reject 0');
-
-// Step 3: Block AAAA (qtype 28) for non-whitelisted domains BEFORE cache & upstream
-push(y, '      - matches:');
-push(y, '          - qtype 28');
-push(y, '          - "!qname $ipv6_allowed_domains"');
-push(y, '        exec: reject 0');
-
-// Step 4: Force IPv6. Suppress A and HTTPS/SVCB ipv4hint as well.
-push(y, '      - matches:');
-push(y, '          - qtype 1 64 65');
-push(y, '          - qname $force_ipv6_domains');
-push(y, '        exec: reject 0');
 
 // Explicit rules are terminal, including a failed proxy or custom upstream.
 for (let fw in forwards) {
@@ -408,10 +392,13 @@ if (proxy_required) {
 	push(y, '          - qtype 1 28');
 	push(y, '        exec: goto domestic_route');
 }
+if (!length(overrides) && !length(forwards) && !proxy_required)
+	push(y, '      - exec: return');
 push(y, '');
 
 function listener(name, port, target) {
 	sequence(name);
+	push(y, `      - exec: $ipv6_policy ${name}`);
 	push(y, '      - exec: jump policy');
 	if (name === 'main_sequence') {
 		for (let rule in main_rules) {

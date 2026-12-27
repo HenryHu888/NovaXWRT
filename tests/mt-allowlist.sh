@@ -5,13 +5,12 @@ set -eu
 mkdir -p /tmp/.uci /tmp/run /var/etc/v6dns-policy
 policy=/var/etc/v6dns-policy
 apply=/usr/sbin/v6dns-policy-apply
-nft add table inet fw4
-nft 'add set inet fw4 ipv6_allow_static { type ipv6_addr; flags interval; auto-merge; }'
+/usr/sbin/xwrt-ipv6 ensure
 gen() {
 	/usr/share/v6dns-policy/gen-config.uc "$policy" 0 1070 >/dev/null
 }
 tick() { awk '{printf "%.0f\n", 100*$1}' /proc/uptime; }
-present() { nft get element inet fw4 ipv6_allow_static "{ $1 }" >/dev/null 2>&1; }
+present() { nft get element inet xwrt ipv6_allow_static "{ $1 }" >/dev/null 2>&1; }
 
 cp /etc/config/v6dns_policy /tmp/empty
 awk 'BEGIN { for (i=1; i<=1024; i++)
@@ -29,8 +28,8 @@ for run in 1 2 3; do
 	if present 2001:db8:401::1; then exit 1; fi
 done
 if [ -s "$policy/static_ip6.nft" ]; then
-	echo 'add element inet fw4 ipv6_allow_static { ::gg }' > /tmp/bad
-	printf 'flush set inet fw4 ipv6_allow_static\n' > "$policy/static_ip6.nft"
+	echo 'add element inet xwrt ipv6_allow_static { ::gg }' > /tmp/bad
+	printf 'flush set inet xwrt ipv6_allow_static\n' > "$policy/static_ip6.nft"
 	cat /tmp/bad >> "$policy/static_ip6.nft"
 	if "$apply" reload-fw 2>/dev/null; then exit 1; fi
 	present 2001:db8:1::1

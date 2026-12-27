@@ -1,0 +1,73 @@
+--- a/src/edns0.c
++++ b/src/edns0.c
+@@ -321,11 +321,24 @@
+   int maclen = 0, replace = 0;
+   unsigned char mac[DHCP_CHADDR_MAX];
+     
+-  if (option_bool(OPT_ADD_MAC) && (maclen = find_mac(l3, mac, 1, now)) != 0)
+-    {
++  if (option_bool(OPT_ADD_MAC))
++    {
++      /* The managed loopback upstream accepts only locally stamped MACs.
++         Never forward a client-supplied identity or coalesce unknown clients. */
++      int signed_query = 0;
++      if (ntohs(header->arcount) > 1 ||
++          (header->arcount && (!find_pseudoheader(header, plen, NULL, NULL, &signed_query, NULL) || signed_query)))
++        return 0;
+       *cacheablep = 0;
+-      if (option_bool(OPT_STRIP_MAC))
+-	replace = 1;
++      if ((l3->sa.sa_family == AF_INET && ntohl(l3->in.sin_addr.s_addr) == INADDR_LOOPBACK) ||
++          (l3->sa.sa_family == AF_INET6 && IN6_IS_ADDR_LOOPBACK(&l3->in6.sin6_addr)))
++        {
++          memset(mac, 0, 6);
++          maclen = 6;
++        }
++      else if (find_mac(l3, mac, 1, now) == 6)
++        maclen = 6;
++      replace = maclen ? 1 : 2;
+     }
+   else if (option_bool(OPT_STRIP_MAC))
+     replace = 2;
+@@ -562,7 +575,8 @@
+ {
+   *cacheable = 1;
+   
+-  plen  = add_mac(header, plen, outlen, source, now, cacheable);
++  if (!(plen = add_mac(header, plen, outlen, source, now, cacheable)))
++    return 0;
+   plen = add_dns_client(header, plen, outlen, source, now, cacheable);
+   
+   if (daemon->dns_client_id)
+--- a/src/forward.c
++++ b/src/forward.c
+@@ -192,7 +192,8 @@
+       old_reply = 1;
+       fwd_flags = forward->flags;
+     }
+-  else if (gotname && (forward = lookup_frec(now, daemon->namebuff, (int)rrclass, (int)rrtype, -1, fwd_flags,
++  else if (gotname && !(fwd_flags & FREC_NO_CACHE) &&
++           (forward = lookup_frec(now, daemon->namebuff, (int)rrclass, (int)rrtype, -1, fwd_flags,
+ 					     FREC_CHECKING_DISABLED | FREC_AD_QUESTION | FREC_DO_QUESTION |
+ 					     FREC_HAS_PHEADER | FREC_DNSKEY_QUERY | FREC_DS_QUERY | FREC_NO_CACHE)))
+     {
+@@ -1945,7 +1946,8 @@
+     {
+       int cacheable;
+ 
+-      n = add_edns0_config(header, n, daemon->edns_pktsz, &source_addr, now, &cacheable);
++      if (!(n = add_edns0_config(header, n, daemon->edns_pktsz, &source_addr, now, &cacheable)))
++        return;
+       saved_question = blockdata_alloc((char *) header, (size_t)n);
+ 
+       if (!cacheable)
+@@ -2479,7 +2481,8 @@
+ 	  out_header = bigbuff->iov_base;
+ 	  
+ 	  /* Add edns0 pheader to query */
+-	  size = add_edns0_config(header, size, daemon->packet_buff_sz, &peer_addr, now, &cacheable);
++	  if (!(size = add_edns0_config(header, size, daemon->packet_buff_sz, &peer_addr, now, &cacheable)))
++	    break;
+ 
+ 	  /* Clear buffer to avoid risk of information disclosure. */
+ 	  memset(bigbuff->iov_base, 0, bigbuff->iov_len);
