@@ -102,7 +102,7 @@ v6check() {
 	step v6-aaaa
 	ip netns exec client dig +short +tries=1 +time=8 @"$gw" dual.example.org AAAA |grep -qx '3fff:0:1::1'
 	step v6-dynamic
-	nft list set inet fw4 ipv6_allow_dyn |grep -q '3fff:0:1::1'
+	nft get element inet xwrt ipv6_allow_dyn "{ $client_mac . 3fff:0:1::1 }" >/dev/null
 	step v6-forward
 	ip netns exec client curl -6 -fsS -m8 -o /dev/null --resolve 'connect.rom.miui.com:443:[3fff:0:1::1]' https://connect.rom.miui.com/generate_204
 }
@@ -157,7 +157,7 @@ step devices-flow
 test "$(uci get passwall.nxdev_020000002002.mode)" = 0
 test "$(uci get passwall.nxdev_020000002004.node)" = labnode
 test "$(uci get passwall.@global[0].node)" = novax_auto
-test "$(uci get passwall.@global_forwarding[0].ipv6_tproxy)" = 0
+test "$(uci get passwall.@global_forwarding[0].ipv6_tproxy)" = 1
 test_flow client direct
 test_flow manual selected
 test_flow peer5 default
@@ -174,7 +174,7 @@ if [ "$1" = first ]; then
 	step v6-proxy-set
 	nft get element inet passwall psw_black '{ 11.0.0.1 }'
 	v6check
-	nft flush set inet fw4 ipv6_allow_dyn
+	nft flush set inet xwrt ipv6_allow_dyn
 	v6check
 	uci set v6dns_policy.lab.force_ipv6='1'
 	uci commit v6dns_policy
@@ -185,6 +185,34 @@ if [ "$1" = first ]; then
 	grep -q 'ANSWER: 0,' /tmp/forced-a
 	v6check
 	passed devices-v6
+	# The ordinary client on the same bridge must get a different answer
+	# and reach the same HTTPS endpoint through its own selected node.
+	step devices-fake
+	test -z "$(ip -n manual -6 route show default)"
+	ip netns exec manual dig +tries=1 +time=6 @"$gw" dual.example.org AAAA >/tmp/manual-aaaa
+	grep -q 'status: NOERROR' /tmp/manual-aaaa
+	grep -q 'ANSWER: 0,' /tmp/manual-aaaa
+	fake=$(ip netns exec manual dig +short +tries=1 +time=6 @"$gw" dual.example.org A)
+	case "$fake" in 198.18.*) ;; *) exit 1 ;; esac
+	nft get element inet xwrt fake_allow "{ 02:00:00:00:20:04 . $fake }" >/dev/null
+	nft get element inet passwall psw_fake_ready "{ $fake }" >/dev/null
+	test "$fake" = "$(ip netns exec manual dig +short +tries=1 +time=6 @"$gw" dual.example.org A)"
+	node_before=$(count_flow selected)
+	ip netns exec manual curl -4 -fsS -m8 -o /dev/null --resolve "connect.rom.miui.com:443:$fake" https://connect.rom.miui.com/generate_204
+	test "$(count_flow selected)" -gt "$node_before"
+	passed devices-fake
+	step devices-revoke
+	client_ipv6 1 false
+	if nft get element inet xwrt public6 "{ $client_mac }" 2>/dev/null; then exit 1; fi
+	if nft get element inet xwrt ipv6_allow_dyn "{ $client_mac . 3fff:0:1::1 }" 2>/dev/null; then exit 1; fi
+	nft get element inet xwrt fake_allow "{ 02:00:00:00:20:04 . $fake }" >/dev/null
+	test -z "$(ip -n client -6 route show default)"
+	if tcp6; then exit 1; fi
+	client_ipv6 0 true
+	for i in $(seq 1 15); do native_ready && break; sleep 1; done
+	native_ready
+	v6check
+	passed devices-revoke
 	step devices-shunt
 	set_client 04 labnode labshunt applied
 	nft add element inet passwall psw_chn '{ 11.0.9.9 }'

@@ -69,6 +69,8 @@ passed boot-services
 step boot-defaults
 test -d /sys/firmware/efi
 test "$(uci -q get passwall.novax_auto.protocol)" = _urltest
+test "$(uci get passwall.@global_forwarding[0].ipv6_tproxy)" = 1
+test "$(uci get passwall.@global_forwarding[0].udp_proxy_drop_ports)" = 443
 test "$(cat /etc/xwrt_version)" = "$(cat /tmp/revision)"
 test "$(uci get network.wan.device)" = eth1
 step boot-dns
@@ -89,6 +91,10 @@ if [ "$1" = first ]; then
 	step offline
 	test "$(uci get onboarding.config.completed)" = 0
 	test "$(uci get passwall.@global[0].enabled)" = 0
+	# The ISP's dnsmasq supplies IA_NA only. Use odhcp6c's USERPREFIX
+	# input for the routed /60. Leave LAN allocation and RA to the image.
+	uci add_list network.wan6.ip6prefix='3fff:0:20::/60'
+	uci commit network
 	method apply "{\"wan_mode\":\"dhcp\",\"admin_password\":\"$admin\"}" | grep -q '"ok": true'
 	sleep 3
 	phase applied
@@ -313,6 +319,35 @@ test -z "$(ip netns exec client dig +short +tries=1 +time=2 @"$gw" example.org A
 step dhcp-https
 test "$(ip netns exec client curl -4 -s -m6 -o /dev/null -w '%{http_code}' --resolve connect.rom.miui.com:443:11.0.0.1 https://connect.rom.miui.com/generate_204)" = 204
 passed dhcp
+step directed-ra
+client_mac=02:00:00:00:20:02
+link_local() {
+	ip -6 -o addr show dev "$1" scope link | awk '!/deprecated|tentative/ {split($4,a,"/");print a[1];exit}'
+}
+ip -n isp -6 route replace 3fff:0:20::/60 via "$(link_local eth1)" dev eth3
+test "$(jsonfilter -i /var/run/xwrt-ipv6.json -e '@.pd')" = '3fff:0:20::/60'
+test "$(jsonfilter -i /var/run/xwrt-ipv6.json -e '@.ra')" = true
+ip netns exec client ping -6 -w4 -c1 "$(link_local br-lan)%eth2"
+client_ipv6() {
+	ubus -t 15 call luci.novax_devices list >/dev/null
+	ubus -t 15 call luci.novax_devices ipv6 \
+		"{\"id\":\"br-lan/$client_mac\",\"mac\":\"$client_mac\",\"before\":\"$1/\",\"enabled\":$2,\"ports\":[]}" |
+		jsonfilter -e '@.ok' |grep -qx true
+}
+native_ready() {
+	ip -n client -6 route show default |grep -q '^default' &&
+		ip -n client -6 -o addr show dev eth2 |grep '3fff:0:20:' |grep -qvE 'deprecated|tentative'
+}
+if [ "$1" = first ]; then
+	ip -n client -6 addr show dev eth2 |grep -q 'fd00:3600:be:'
+	test -z "$(ip -n client -6 route show default)"
+	if ip -n client -6 addr show dev eth2 |grep -q '3fff:'; then exit 1; fi
+	client_ipv6 0 true
+fi
+for i in $(seq 1 15); do native_ready && break; sleep 1; done
+native_ready
+nft get element inet xwrt public6 "{ $client_mac }" >/dev/null
+passed directed-ra
 case "$profile" in
 	bench-*) . /tmp/profile.sh; measure direct ;;
 esac
@@ -387,12 +422,15 @@ if [ "$1" = first ]; then
 		ip netns exec client curl -6 -fsS -m4 -o /dev/null --resolve 'connect.rom.miui.com:443:[3fff:0:1::1]' https://connect.rom.miui.com/generate_204
 	}
 	if tcp6; then exit 1; fi
-	nft list chain inet fw4 forward_lan |grep 'Reject-LAN-WAN-IPv6-Default' |grep -Eq 'packets [1-9]'
-	nft add element inet fw4 ipv6_allow_static '{ 3fff:0:1::1 }'
+	nft list chain inet xwrt lan6 |grep -Eq '^[[:space:]]+counter packets [1-9].* drop'
+	nft list chain inet fw4 forward_lan |grep -q 'Reject-LAN-WAN-IPv6-Default'
+	ip netns exec isp nft 'add rule inet audit input iifname eth3 ip6 saddr 3fff:0:20::/60 tcp dport 443 counter comment "native"'
+	nft add element inet xwrt ipv6_allow_static '{ 3fff:0:1::1 }'
 	tcp6
-	nft list chain inet fw4 forward_lan |grep 'ipv6_allow_static' |grep -Eq 'packets [1-9]'
-	nft delete element inet fw4 ipv6_allow_static '{ 3fff:0:1::1 }'
-	if nft list ruleset | grep -Eq 'fullcone|flowtable'; then exit 1; fi
+	ip netns exec isp nft list chain inet audit input |grep -Eq 'packets [1-9].*"native"'
+	nft list chain inet fw4 forward_lan |grep 'Authorized-LAN-IPv6' |grep -Eq 'packets [1-9]'
+	nft delete element inet xwrt ipv6_allow_static '{ 3fff:0:1::1 }'
+	if nft list ruleset | grep -Eq 'fullcone|flowtable|nfproto ipv6 .*masquerade'; then exit 1; fi
 	passed firewall
 	# PassWall caches its parsed domain lists on first service startup.
 	if [ -d /sys/class/net/eth4 ]; then
@@ -496,7 +534,10 @@ step proxy
 agent proxy
 pidof sing-box
 step proxy-default
-nft list chain inet passwall PSW_MANGLE |grep -q tproxy
+for chain in PSW_MANGLE PSW_MANGLE_V6; do
+	nft list chain inet passwall "$chain" |grep -q tproxy
+	nft list chain inet passwall "$chain" |grep -q 'udp dport 443 .*reject'
+done
 step proxy-socks
 test "$(curl -s -m6 --socks5-hostname 127.0.0.1:1070 -o /dev/null -w '%{http_code}' https://connect.rom.miui.com/generate_204)" = 204
 step proxy-resolver

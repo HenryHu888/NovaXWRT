@@ -101,13 +101,13 @@ fresh() {
 }
 v6() {
 	step "$1-v6"
-	test "$(uci get passwall.@global_forwarding[0].ipv6_tproxy)" = 0
-	nft flush set inet fw4 ipv6_allow_dyn
+	test "$(uci get passwall.@global_forwarding[0].ipv6_tproxy)" = 1
+	nft flush set inet xwrt ipv6_allow_dyn
 	ip netns exec client dig +tries=1 +time=6 @"$gw" blocked.probe.audit.example.org AAAA >/tmp/denied
 	grep -q 'status: NOERROR' /tmp/denied
 	grep -q 'ANSWER: 0,' /tmp/denied
 	ip netns exec client dig +short +tries=1 +time=6 @"$gw" dual.probe.audit.example.org AAAA |grep -qx '3fff:0:1::1'
-	nft get element inet fw4 ipv6_allow_dyn '{ 3fff:0:1::1 }' >/dev/null
+	nft get element inet xwrt ipv6_allow_dyn "{ $client_mac . 3fff:0:1::1 }" >/dev/null
 	nft list chain inet fw4 forward_lan |grep -q 'Reject-LAN-WAN-IPv6-Default'
 	passed "$1-v6"
 }
