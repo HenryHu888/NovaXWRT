@@ -127,6 +127,7 @@ sleep 1
 uci show passwall | grep -q "\.port='1081'"
 test "$(uci get passwall.sub_novax.user_agent)" = Custom
 test "$(uci get passwall.@global[0].node)" = novax_auto
+test "$(uci get passwall.@global_forwarding[0].udp_proxy_drop_ports)" = 443
 test "$(cat /tmp/restarts)" = "restart cron"
 uci show passwall.manual | cmp - /tmp/manual
 state >/tmp/before

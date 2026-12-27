@@ -23,7 +23,7 @@ sid_a=nxdev_020000000101
 sid_b=nxdev_020000000102
 CONFIG=passwall ENABLED_ACLS=1 ENABLED_DEFAULT_ACL=1 CLIENT_PROXY=1 USE_TABLES=nftables NODE=main
 PROXY_IPV6=1 TCP_PROXY_WAY=tproxy TCP_PROXY_MODE=proxy UDP_PROXY_MODE=proxy
-TCP_REDIR_PORTS=1:65535 UDP_REDIR_PORTS=1:65535 TCP_PROXY_DROP_PORTS=disable UDP_PROXY_DROP_PORTS=disable
+TCP_REDIR_PORTS=1:65535 UDP_REDIR_PORTS=1:65535 TCP_PROXY_DROP_PORTS=disable UDP_PROXY_DROP_PORTS=443
 TCP_NO_REDIR_PORTS=53,853 UDP_NO_REDIR_PORTS=53,853 TMP_PATH=$PWD TMP_ACL_PATH=$PWD/acl
 NFTABLE_NAME="inet passwall" FWMARK=0x50005731 REDIR_PORT=1041 is_tproxy=1 nft_prerouting_chain=PSW_MANGLE
 DIRECT_DNSMASQ_PORT=11440 DNS_REDIRECT_PORT=11400 CHN_LIST=direct
@@ -120,6 +120,12 @@ for choice in ('node', 'shunt', 'missing', 'disabled', 'main'):
             assert all('iifname br-lan ether saddr {02:00:00:00:01:01}' in line and 'tproxy' not in line for line in direct)
             assert all('iifname br-lan ether saddr {02:00:00:00:01:02}' in line for line in second)
             assert not any('@psw_nxdev_' in line for line in second)
+            assert not any('udp dport {443}' in line for line in direct)
+            for policy in (second, [line for line in lines if 'nxdev_' not in line]):
+                reject = next(i for i, line in enumerate(policy) if 'udp dport {443} counter reject' in line)
+                assert any('@psw_white' + suffix + ' ' in line and 'return' in line for line in policy[:reject])
+                assert not any('jump PSW_RULE' in line and protocol + 'udp' in line for line in policy[:reject])
+                assert not any('tcp dport {443}' in line for line in policy)
             white = next(line for line in second if '@psw_white' + suffix + ' ' in line and 'return' in line)
             for proto in ('tcp', 'udp'):
                 assert any(protocol + proto in line and 'return' in line for line in direct)

@@ -167,6 +167,17 @@ config override
  option target_ip '3fff:0:100::2'
 CONFIG
 router /usr/share/v6dns-policy/gen-config.uc /var/etc/v6dns-policy 0 1070
+# Model the PassWall sets used by the packaged classifier in this netns.
+mkdir -p tmp/etc/passwall
+touch tmp/etc/passwall/PSW_RULE.nft
+pw() { router /usr/sbin/nft "$@"; }
+pw 'add table inet passwall'
+pw 'add set inet passwall psw_fake_ready { type ipv4_addr; flags timeout; }'
+for kind in block white black chn shunt; do
+	pw "add set inet passwall psw_${kind}6_static { type ipv6_addr; flags interval; }"
+	pw "add set inet passwall psw_${kind}_static { type ipv4_addr; flags interval,timeout; }"
+done
+pw 'add element inet passwall psw_chn6_static { 3fff:0:100::2 }'
 chroot . /usr/bin/mosdns start -c /var/etc/v6dns-policy/mosdns-v6dns.yaml -d /etc/mosdns >tmp/mos.log 2>&1 &
 chroot . /usr/sbin/dnsmasq -d --user=root -C /dev/null --no-resolv --no-hosts --add-mac \
 	--stop-dns-rebind --cache-size=0 --server=127.0.0.1#5335 >tmp/dns.log 2>&1 &
@@ -181,6 +192,33 @@ test -z "$(query native A)"
 test -z "$(query normal AAAA +ednsopt=65001:020000000001)"
 fake=$(query normal A +tcp)
 [[ $fake == 198.18.* ]]
+pw "get element inet passwall psw_chn_static { $fake }" >/dev/null
+# The marker must survive a hit, but the separate per-device grant must be
+# reinstalled if the controller removed it. Short markers must be renewed.
+marker() {
+	pw "delete element inet passwall psw_fake_ready { $fake }"
+	pw "add element inet passwall psw_fake_ready { $fake timeout $1 comment \"probe\" }"
+}
+ready() { pw "get element inet passwall psw_fake_ready { $fake }"; }
+marker 1d
+pw "delete element inet xwrt fake_allow { 02:00:00:00:00:02 . $fake }"
+test "$(query normal A)" = "$fake"
+[[ $(ready) == *probe* ]]
+pw "get element inet xwrt fake_allow { 02:00:00:00:00:02 . $fake }" >/dev/null
+marker 1s
+test "$(query normal A)" = "$fake"
+renewed=$(ready)
+[[ $renewed != *probe* ]]
+for set in psw_fake_ready psw_chn_static psw_chn6_static; do pw "flush set inet passwall $set"; done
+pw 'add element inet passwall psw_black6_static { 3fff:0:100::2 }'
+test "$(query normal A)" = "$fake"
+pw "get element inet passwall psw_black_static { $fake }" >/dev/null
+pw 'flush set inet passwall psw_fake_ready'
+pw 'flush set inet passwall psw_black_static'
+router /usr/bin/mosdns xwrt-reclassify
+ready >/dev/null
+pw "get element inet passwall psw_black_static { $fake }" >/dev/null
+echo 'PASS FakeIP classification reuse, independent grants, renewal and rule replacement'
 normal python3 tmp/peer.py "$fake"
 wait "$peer"
 native ping -6 -qc1 -W1 3fff:0:100::2 >/dev/null

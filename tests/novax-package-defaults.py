@@ -47,6 +47,7 @@ assert(c.get('passwall', 'novax_auto', 'protocol') == '_urltest', 'managed URLTe
 assert(c.get('passwall', 'novax_auto', 'urltest_tolerance') == '15', 'selection tolerance');
 assert(c.get('passwall', 'novax_auto', 'urltest_interrupt_exist_connections') == '0', 'retain established flows');
 assert(c.get('passwall', 'novax_auto', 'novax_fastpath') == '1', 'managed group');
+assert(c.get('passwall', '@global_forwarding[0]', 'udp_proxy_drop_ports') == '443', 'block proxied QUIC');
 if (ARGV[0] == 'seed') {
     let rules = '@global_rules[0]';
     assert(c.get('passwall', rules, 'update_week_mode') == '1' &&
