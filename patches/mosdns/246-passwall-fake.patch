@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/plugin/executable/xwrt/passwall.go
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,186 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package xwrt
 +
@@ -19,15 +19,29 @@
 +	"golang.org/x/sys/unix"
 +)
 +
++// Serialized by grants.mu or owned by the single reload pass. Closing a
++// netfilter socket per hit stalls subsequent lookups on MT. Only FakeIP
++// uses this socket and every lookup still reads the live kernel sets.
++type classifier struct {
++	conn *netlink.Conn
++}
++
++func (c *classifier) close() {
++	if c.conn != nil {
++		c.conn.Close()
++		c.conn = nil
++	}
++}
++
 +// Ask the kernel for one interval, never dump the CHN routes into MosDNS.
-+func lookupElement(c *netlink.Conn, set string, addr netip.Addr) ([]byte, error) {
++func (c *classifier) lookupElement(table, set string, value []byte) ([]byte, error) {
 +	a := netlink.NewAttributeEncoder()
-+	a.String(unix.NFTA_SET_ELEM_LIST_TABLE, "passwall")
++	a.String(unix.NFTA_SET_ELEM_LIST_TABLE, table)
 +	a.String(unix.NFTA_SET_ELEM_LIST_SET, set)
 +	a.Nested(unix.NFTA_SET_ELEM_LIST_ELEMENTS, func(list *netlink.AttributeEncoder) error {
 +		list.Nested(unix.NFTA_LIST_ELEM, func(elem *netlink.AttributeEncoder) error {
 +			elem.Nested(unix.NFTA_SET_ELEM_KEY, func(key *netlink.AttributeEncoder) error {
-+				key.Bytes(unix.NFTA_DATA_VALUE, addr.AsSlice())
++				key.Bytes(unix.NFTA_DATA_VALUE, value)
 +				return nil
 +			})
 +			return nil
@@ -38,7 +52,13 @@
 +	if err != nil {
 +		return nil, err
 +	}
-+	reply, err := c.Execute(netlink.Message{
++	if c.conn == nil {
++		c.conn, err = netlink.Dial(unix.NETLINK_NETFILTER, nil)
++		if err != nil {
++			return nil, err
++		}
++	}
++	reply, err := c.conn.Execute(netlink.Message{
 +		Header: netlink.Header{Type: unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_GETSETELEM, Flags: netlink.Request},
 +		Data:   append([]byte{unix.NFPROTO_INET, 0, 0, 0}, data...),
 +	})
@@ -46,21 +66,23 @@
 +		return nil, nil
 +	}
 +	if err != nil {
++		c.close()
 +		return nil, err
 +	}
 +	if len(reply) != 1 || len(reply[0].Data) < 4 {
++		c.close()
 +		return nil, unix.EPROTO
 +	}
 +	return reply[0].Data[4:], nil // skip nfgenmsg
 +}
 +
-+// GETSETELEM returns one element. Only the kernel's remaining lifetime
-+// counts: PassWall removes psw_fake_ready together with its static sets.
-+func coversTTL(data []byte, ttl uint32) bool {
++// GETSETELEM returns one element. Missing or invalid expiration forces
++// the caller to renew the entry before responding.
++func remainingMS(data []byte) uint64 {
 +	for _, kind := range [...]uint16{unix.NFTA_SET_ELEM_LIST_ELEMENTS, unix.NFTA_LIST_ELEM, unix.NFTA_SET_ELEM_EXPIRATION} {
 +		ad, err := netlink.NewAttributeDecoder(data)
 +		if err != nil {
-+			return false
++			return 0
 +		}
 +		data = nil
 +		for ad.Next() {
@@ -70,34 +92,32 @@
 +			}
 +		}
 +		if data == nil {
-+			return false
++			return 0
 +		}
 +	}
-+	return len(data) == 8 && binary.BigEndian.Uint64(data) >= (uint64(ttl)+1)*1000
++	if len(data) != 8 {
++		return 0
++	}
++	return binary.BigEndian.Uint64(data)
 +}
 +
 +// ChinaDNS already tags the synthetic A by domain. Project the real address's
 +// static memberships too, leaving precedence and per-MAC exceptions to PassWall.
 +// Never run on an ordinary A/AAAA lookup.
-+func classifyFake(ip, target netip.Addr, ttl uint32, renew bool) error {
++func (c *classifier) classifyFake(ip, target netip.Addr, ttl uint32, renew bool) error {
 +	if _, err := os.Stat("/tmp/etc/passwall/PSW_RULE.nft"); err != nil {
 +		if os.IsNotExist(err) {
 +			return nil
 +		}
 +		return err
 +	}
-+	c, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
-+	if err != nil {
-+		return err
-+	}
-+	defer c.Close()
-+	ready, err := lookupElement(c, "psw_fake_ready", ip)
++	ready, err := c.lookupElement("passwall", "psw_fake_ready", ip.AsSlice())
 +	if err != nil {
 +		return err
 +	}
 +	// The pool pins the alias to the MAC, listener, name and real address.
-+	// Skip only classification. The caller still commits fake_allow on every hit.
-+	if renew && ready != nil && coversTTL(ready, ttl) {
++	// PassWall removes psw_fake_ready together with its static sets.
++	if renew && ready != nil && remainingMS(ready) >= (uint64(ttl)+1)*1000 {
 +		return nil
 +	}
 +	table := &nftables.Table{Family: nftables.TableFamilyINet, Name: "passwall"}
@@ -117,7 +137,7 @@
 +		return batch.SetAddElements(set, entries)
 +	}
 +	for _, kind := range []string{"block", "white", "black", "chn", "shunt"} {
-+		match, err := lookupElement(c, "psw_"+kind+"6_static", target)
++		match, err := c.lookupElement("passwall", "psw_"+kind+"6_static", target.AsSlice())
 +		if err != nil {
 +			return err
 +		}
@@ -139,6 +159,8 @@
 +	coremain.AddSubCmd(&cobra.Command{
 +		Use: "xwrt-reclassify", Hidden: true, Args: cobra.NoArgs,
 +		RunE: func(*cobra.Command, []string) error {
++			var routes classifier
++			defer routes.close()
 +			var c nftables.Conn
 +			set := &nftables.Set{Table: &nftables.Table{Family: nftables.TableFamilyINet, Name: "xwrt"}, Name: "fake_allow"}
 +			entries, err := c.GetSetElements(set)
@@ -156,7 +178,7 @@
 +				}
 +				target, err := netip.ParseAddr(strings.TrimSpace(string(raw)))
 +				if err == nil && target.Is6() {
-+					if err := classifyFake(ip, target, uint32(entry.Expires/time.Second)+1, false); err != nil {
++					if err := routes.classifyFake(ip, target, uint32(entry.Expires/time.Second)+1, false); err != nil {
 +						return err
 +					}
 +				}

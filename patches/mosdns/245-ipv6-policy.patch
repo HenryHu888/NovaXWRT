@@ -259,7 +259,7 @@
 +}
 --- /dev/null
 +++ b/plugin/executable/xwrt/grants.go
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,230 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package xwrt
 +
@@ -290,6 +290,7 @@
 +	mu       sync.Mutex
 +	closed   bool
 +	conn     *nftables.Conn
++	routes   classifier
 +	pool     fakePool
 +	logger   *zap.Logger
 +	start    time.Time
@@ -320,6 +321,7 @@
 +	defer g.mu.Unlock()
 +	g.closed = true
 +	g.pool.close()
++	g.routes.close()
 +	if g.conn != nil {
 +		g.conn.CloseLasting()
 +	}
@@ -443,39 +445,54 @@
 +	}
 +}
 +
-+func (g *grants) fake(key fakeKey, ttl uint32) (netip.Addr, error) {
++func (g *grants) fake(key fakeKey, ttl uint32) (answer, error) {
 +	g.mu.Lock()
 +	defer g.mu.Unlock()
 +	if g.closed {
-+		return netip.Addr{}, os.ErrClosed
++		return answer{}, os.ErrClosed
 +	}
 +	ip, err := g.pool.reserve(key, ttl)
 +	if err != nil {
-+		return ip, err
++		return answer{}, err
 +	}
 +	e := endpoint{key.source, ip}
 +	renew := g.until[e] != 0
-+	if err := classifyFake(ip, key.target, ttl, renew); err != nil {
-+		return netip.Addr{}, err
++	if err := g.routes.classifyFake(ip, key.target, ttl, renew); err != nil {
++		return answer{}, err
++	}
++	a := answer{ip, ttl}
++	value := element(key.source, a)
++	if renew && ttl > 1 {
++		// Check the live MAC + alias grant independently of the route. Only
++		// reuse the same expiry second. A new TTL or missing grant must go
++		// through permit, including after a device edit or administrative flush.
++		data, err := g.routes.lookupElement("xwrt", "fake_allow", value.Key)
++		if err != nil {
++			return answer{}, err
++		}
++		left := remainingMS(data)
++		if left >= uint64(ttl-1)*1000 && left <= uint64(ttl)*1000 {
++			a.ttl = uint32(left / 1000)
++			return a, nil
++		}
 +	}
 +	if !renew {
 +		if err := g.pool.publish(ip, key.target); err != nil {
-+			return netip.Addr{}, err
++			return answer{}, err
 +		}
 +	}
-+	value := element(key.source, answer{ip, ttl})
 +	if err := g.permit("fake_allow", []nftables.SetElement{value}, renew); err != nil {
 +		if !renew {
 +			g.pool.remove(ip)
 +		}
-+		return netip.Addr{}, err
++		return answer{}, err
 +	}
 +	g.schedule(e, value.Timeout)
-+	return ip, nil
++	return a, nil
 +}
 --- /dev/null
 +++ b/plugin/executable/xwrt/policy.go
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,261 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Package xwrt applies LAN permissions around the entire resolver continuation.
 +// Cached records are always genuine DNS answers. Client grants and FakeIP
@@ -512,7 +529,7 @@
 +
 +type permissions interface {
 +	native(mac, []answer) error
-+	fake(fakeKey, uint32) (netip.Addr, error)
++	fake(fakeKey, uint32) (answer, error)
 +	close()
 +}
 +
@@ -647,15 +664,14 @@
 +		return empty(q, dns.RcodeSuccess)
 +	}
 +	key := fakeKey{m, g.listener, dns.CanonicalName(name), addrs[0].ip}
-+	ttl := addrs[0].ttl
-+	ip, err := g.grants.fake(key, ttl)
++	a, err := g.grants.fake(key, addrs[0].ttl)
 +	if err != nil {
 +		return err
 +	}
 +	resp := new(dns.Msg).SetReply(q.Q())
 +	resp.Answer = []dns.RR{&dns.A{
-+		Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: ttl},
-+		A:   ip.AsSlice(),
++		Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: a.ttl},
++		A:   a.ip.AsSlice(),
 +	}}
 +	q.SetResponse(resp)
 +	return nil
@@ -770,9 +786,9 @@
 +	}
 +	return nil
 +}
-+func (r *record) fake(key fakeKey, _ uint32) (netip.Addr, error) {
++func (r *record) fake(key fakeKey, ttl uint32) (answer, error) {
 +	r.f = append(r.f, key)
-+	return fakeAddr(1), nil
++	return answer{fakeAddr(1), ttl}, nil
 +}
 +func (r *record) close() {}
 +

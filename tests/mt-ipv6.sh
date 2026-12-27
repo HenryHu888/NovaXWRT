@@ -201,10 +201,16 @@ marker() {
 }
 ready() { pw "get element inet passwall psw_fake_ready { $fake }"; }
 marker 1d
-pw "delete element inet xwrt fake_allow { 02:00:00:00:00:02 . $fake }"
+grant="02:00:00:00:00:02 . $fake"
+ttl=$(native chroot . /usr/bin/dig +noall +answer +time=2 +tries=1 @10.0.0.1 mt6.example.org AAAA | awk '$4=="AAAA"{print $2}')
+pw "delete element inet xwrt fake_allow { $grant }"
+pw "add element inet xwrt fake_allow { $grant timeout ${ttl}s comment \"live\" }"
+test "$(query normal A)" = "$fake"
+[[ $(pw "get element inet xwrt fake_allow { $grant }") == *live* ]]
+pw "delete element inet xwrt fake_allow { $grant }"
 test "$(query normal A)" = "$fake"
 [[ $(ready) == *probe* ]]
-pw "get element inet xwrt fake_allow { 02:00:00:00:00:02 . $fake }" >/dev/null
+pw "get element inet xwrt fake_allow { $grant }" >/dev/null
 marker 1s
 test "$(query normal A)" = "$fake"
 renewed=$(ready)
