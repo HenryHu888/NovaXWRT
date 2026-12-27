@@ -56,10 +56,17 @@ for pair in client:eth2 isp:eth3; do
 	ip -n "$ns" link set lo up
 	ip -n "$ns" link set "$dev" up
 done
-for i in $(seq 1 50); do
-	test -s /var/run/v6dns-policy.state && ubus list | grep -qx 'luci.onboarding' && break
+step boot-services
+# The serial console can precede both first-boot defaults and DNS startup.
+i=0
+until grep -q '^ok ' /var/run/v6dns-policy.state 2>/dev/null && ubus list | grep -Fxq 'luci.onboarding'; do
+	test "$i" -lt 180
+	if [ "$((i % 30))" -eq 0 ]; then step "boot-wait-$i"; fi
 	sleep 1
+	i=$((i+1))
 done
+passed boot-services
+step boot-defaults
 test -d /sys/firmware/efi
 test "$(uci -q get passwall.novax_auto.protocol)" = _urltest
 test "$(cat /etc/xwrt_version)" = "$(cat /tmp/revision)"
