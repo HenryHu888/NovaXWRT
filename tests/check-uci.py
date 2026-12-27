@@ -146,9 +146,16 @@ assert(!get('firewall','uplink','fullcone') && get('firewall','uplink','masq') =
 assert(length(filter(launched, s => s != 'apply' && s != 'wifi')) == 0, 'no downloads');
 print('PASS native UCI offline, DHCP, PPPoE, static, bypass, WISP, split, MLO, IoT, import gate\n');
 """)
+    dns = dns.replace("/etc/passwall/rules/", str(temp) + "/")
+    (temp / "direct_host").write_text(".Direct.Audit.CN.\n#ignore.cn\n")
+    (temp / "proxy_host").write_text("*.remote.audit.cn\nremote.audit.cn\ngeosite:unexpanded\n")
+    (temp / "block_host").write_text("disabled.audit.cn\n")
     (temp / "passwall").write_text("""config global
  option chn_list 'direct'
  option use_gfw_list '1'
+ option use_direct_list '1'
+ option use_proxy_list '1'
+ option use_block_list '0'
 config nodes 'pool'
  option protocol '_urltest'
 config nodes 'host'
@@ -206,7 +213,12 @@ config whitelist_domain
             assert 'socks5: "127.0.0.1:1070"' in plugin("upstream_overseas_proxy")
             assert "socks5:" not in plugin("upstream_domestic_doh")
             assert policy.index("qname domain:explicit.example.org") < policy.index("qname $proxy_endpoints") < policy.index("qtype 1 28") < policy.index("goto domestic_route")
-            assert "qname $chnlist" in plugin("main_sequence") and plugin("main_sequence").endswith("goto proxy_route\n")
+            main = plugin("main_sequence")
+            assert main.index("jump policy") < main.index("qname $user_direct") < main.index("qname $user_proxy")
+            assert main.index("qname $user_proxy") < main.index("qname $gfwlist") < main.index("qname $chnlist")
+            assert main.endswith("goto proxy_route\n") and "user_block" not in yaml
+            assert (stage / "rules/user_direct").read_text() == "domain:direct.audit.cn\n"
+            assert (stage / "rules/user_proxy").read_text() == "domain:remote.audit.cn\n"
             for entry, port, route in [("china", 5336, "domestic"), ("trust", 5337, "proxy")]:
                 assert yaml.count(f'listen: "127.0.0.1:{port}"') == 2
                 assert plugin(entry + "_sequence").endswith(f"jump policy\n      - exec: goto {route}_route\n")

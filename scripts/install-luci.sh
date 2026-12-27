@@ -29,8 +29,10 @@ for package in "$project"/packages/luci-app-*; do
 	fi
 done
 
-# Pin the initial domain lists. Successful PassWall updates publish new digests.
+# The upstream snapshot omits single-label suffixes. Use the same reviewed
+# set as rule_update.lua, in chnlist only, before publishing the digest.
 rules=feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/rules
+LC_ALL=C sort -u -o "$rules/chnlist" "$rules/chnlist" "$project/files-common/usr/share/passwall/chnlist-tlds"
 for list in chnlist gfwlist; do
 	sha256sum "$rules/$list" | cut -d' ' -f1 > "$rules/$list.sha256"
 done

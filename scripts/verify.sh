@@ -68,7 +68,7 @@ awk '
 ' "$root"/lib/apk/packages/*.list
 for file in package/luci-app-mosdns/root/etc/{init.d/mosdns,hotplug.d/iface/99-mosdns} \
 	feeds/luci/applications/luci-app-passwall/root/etc/{init.d/passwall,hotplug.d/iface/98-passwall} \
-	feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/{app.sh,utils.sh,nftables.sh,helper_{chinadns_add,dnsmasq}.lua}; do
+	feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/{app.sh,utils.sh,nftables.sh,rule_update.lua,helper_{chinadns_add,dnsmasq}.lua}; do
 	cmp "$file" "$root/${file#*/root/}"
 done
 for asset in "$project"/luci/brand/*; do
@@ -105,9 +105,13 @@ for dat in geoip geosite; do
 	[[ "$hash" =~ ^[0-9a-f]{64}$ ]]
 	printf '%s  %s/usr/share/v2ray/%s.dat\n' "$hash" "$root" "$dat" | sha256sum --strict -c -
 done
-for list in chnlist chnroute chnroute6 gfwlist; do
+upstream_rules=../ext/passwall/luci-app-passwall/root/usr/share/passwall/rules
+test -s "$upstream_rules/chnlist"
+LC_ALL=C sort -u "$upstream_rules/chnlist" "$project/files-common/usr/share/passwall/chnlist-tlds" |
+	cmp - "$root/usr/share/passwall/rules/chnlist"
+for list in chnroute chnroute6 gfwlist; do
 	test -s "$root/usr/share/passwall/rules/$list"
-	cmp ../ext/passwall/luci-app-passwall/root/usr/share/passwall/rules/"$list" "$root/usr/share/passwall/rules/$list"
+	cmp "$upstream_rules/$list" "$root/usr/share/passwall/rules/$list"
 done
 for list in chnlist gfwlist; do
 	file="$root/usr/share/passwall/rules/$list"

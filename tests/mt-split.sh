@@ -18,6 +18,13 @@ mkdir -p /etc/passwall/rules /tmp/etc/passwall/acl/default /tmp/etc/v6dns-policy
 for name in block_host direct_host proxy_host; do
 	cp "/usr/share/passwall/rules/$name" "/etc/passwall/rules/$name"
 done
+# Both user groups and GFWList must outrank the broad chnlist suffixes.
+echo direct.listed.audit.cn >>/etc/passwall/rules/direct_host
+echo '*.proxy.audit.cn' >>/etc/passwall/rules/proxy_host
+echo blocked.audit.cn >>/etc/passwall/rules/block_host
+gfw=/usr/share/passwall/rules/gfwlist
+printf '%s\n' listed.audit.cn listed.audit.top >>"$gfw"
+sha256sum "$gfw" | cut -d' ' -f1 >"$gfw.sha256"
 for name in white black gfw vps chn_static; do
 	nft "add set inet passwall psw_$name { type ipv4_addr; flags interval; }"
 	nft "add set inet passwall psw_${name}6 { type ipv6_addr; flags interval; }"
@@ -48,6 +55,12 @@ set v6dns_policy.manual.upstream='https://223.5.5.5/dns-query'
 set v6dns_policy.remote=forward
 set v6dns_policy.remote.domain='manual.aliyun.com'
 set v6dns_policy.remote.target_type='passwall_proxy'
+set v6dns_policy.cn_proxy=forward
+set v6dns_policy.cn_proxy.domain='forward.audit.cn'
+set v6dns_policy.cn_proxy.target_type='passwall_proxy'
+set v6dns_policy.cn_direct=forward
+set v6dns_policy.cn_direct.domain='forward.listed.audit.cn'
+set v6dns_policy.cn_direct.target_type='domestic_doh'
 commit v6dns_policy
 EOT
 cat >/etc/init.d/mosdns <<'SVC'
@@ -91,8 +104,8 @@ expect() {
 	test "$result" = "$2"
 }
 empty() {
-	step="blocked $1 $2"
-	dig +tries=1 +time=4 @127.0.0.1 "$1" "$2" >/tmp/check
+	step="blocked $1 $2 via ${3:-53}"
+	dig +tries=1 +time=4 @127.0.0.1 -p "${3:-53}" "$1" "$2" >/tmp/check
 	grep -q 'status: NOERROR' /tmp/check
 	grep -q 'ANSWER: 0,' /tmp/check
 }
@@ -188,6 +201,24 @@ if [ "$scope" = split ]; then
 	fi
 	expect child.manual.probe.audit.example.org "$via"
 	expect manual.aliyun.com "$via"
+	step=tld-priority
+	for port in 53 5335; do
+		expect www.itdog.cn "$cn" "$port"
+		for tld in cn top wang xn--55qx5d xn--fiqs8s xn--io0a7i; do
+			expect "child.audit.$tld" "$cn" "$port"
+		done
+		expect child.listed.audit.cn "$via" "$port"
+		expect listed.audit.top "$via" "$port" +tcp
+		expect forward.audit.cn "$via" "$port"
+		expect forward.listed.audit.cn "$cn" "$port"
+		expect cn.audit.example.org "$via" "$port"
+		expect direct.listed.audit.cn "$cn" "$port"
+		expect child.proxy.audit.cn "$via" "$port"
+		expect googleapis.cn "$via" "$port"
+		empty blocked.audit.cn A "$port"
+	done
+	if grep -q '^answer blocked.audit.cn ' /tmp/origin.log; then exit 1; fi
+	echo 'PASS domestic suffixes, GFWList, explicit DNS forwards and PassWall user groups'
 	expect dual.audit.example.org 3fff:0:1::1 53 +tcp AAAA
 	nft flush set inet fw4 ipv6_allow_dyn
 	expect dual.audit.example.org 3fff:0:1::1 53 +notcp AAAA
@@ -280,6 +311,10 @@ if [ "$scope" = split ]; then
 		echo 'PASS static prefix add/remove preserves cache and invalid input preserves service'
 	fi
 	step=rule-update
+	expect edited.audit.cn "$cn" 5335
+	echo edited.audit.cn >>/etc/passwall/rules/proxy_host
+	/usr/sbin/v6dns-policy-apply sync
+	expect edited.audit.cn "$via" 5335
 	rules=/usr/share/passwall/rules
 	n=changed.probe.audit.example.org
 	expect "$n" "$via"

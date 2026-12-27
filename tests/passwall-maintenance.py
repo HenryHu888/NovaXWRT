@@ -55,6 +55,9 @@ def inside(root):
         data[kind] = (root / "usr/share/v2ray" / (kind + ".dat")).read_bytes()
     for name in ("chnroute", "chnroute6", "chnlist", "gfwlist"):
         data[name] = (root / "usr/share/passwall/rules" / name).read_bytes()
+    # Exercise an update where only some suffixes are present in the download.
+    data["chnlist"] = b"\n".join(line for line in data["chnlist"].splitlines() if b"." in line)
+    data["chnlist"] += b"\ncn\r\ncn\ntop\ncom\ninvalid\n"
     updates = {"chnroute": b"198.51.100.0/24", "chnroute6": b"2001:db8:ffff::/48",
                "chnlist": b"direct.lab.test", "gfwlist": b"proxy.lab.test"}
 

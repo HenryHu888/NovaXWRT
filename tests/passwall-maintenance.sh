@@ -5,6 +5,12 @@ test -f /tmp/isolated-maintenance
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mkdir -p /tmp/run/ubus /tmp/etc/passwall /tmp/etc/passwall_tmp /tmp/log /tmp/.uci /tmp/lock /tmp/resolv.conf.d /etc/passwall/rules
 share=/usr/share/passwall
+check_suffixes() {
+	# Refuse extra single words and duplicate suffixes, even from a valid feed.
+	grep -v '[.]' "$share/rules/chnlist" >/tmp/suffixes
+	printf '%s\n' cn top wang xn--55qx5d xn--fiqs8s xn--io0a7i | cmp - /tmp/suffixes
+}
+check_suffixes
 cp "$share/0_default_config" /etc/config/passwall
 for k in direct proxy block; do cp "$share"/rules/"$k"_* /etc/passwall/rules/; done
 sh /etc/uci-defaults/zz-novax-passwall
@@ -189,6 +195,7 @@ for list in chnlist gfwlist; do
 done
 grep -Fxq 'direct.lab.test' "$share/rules/chnlist"
 grep -Fxq 'extra.lab.test' "$share/rules/chnlist"
+check_suffixes
 grep -Fxq 'proxy.lab.test' "$share/rules/gfwlist"
 grep -Fxq '198.51.100.0/24' "$share/rules/chnroute"
 grep -Fxq '2001:db8:ffff::/48' "$share/rules/chnroute6"

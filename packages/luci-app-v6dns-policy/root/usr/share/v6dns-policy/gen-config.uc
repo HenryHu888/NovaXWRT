@@ -1,7 +1,7 @@
 #!/usr/bin/ucode
 'use strict';
 
-import { writefile, mkdir } from 'fs';
+import { access, readfile, writefile, mkdir } from 'fs';
 import { cursor } from 'uci';
 
 let stage_dir = ARGV[0] || '/tmp/v6dns-policy.stage';
@@ -216,12 +216,44 @@ push(y, 'plugins:');
 
 // The standalone entry stays usable while PassWall is (re)starting.
 // Both daemons read the same validated snapshot, never a changing download.
+let main_rules = [];
 if (chn_direct) {
-	for (let name in (use_gfw ? ['chnlist', 'gfwlist'] : ['chnlist'])) {
-		push(y, `  - tag: ${name}`);
+	// The standalone listener bypasses ChinaDNS. Mirror its plain user
+	// suffixes in priority order, without reading its transient caches.
+	for (let rule in [
+		{ group: 'block', action: 'reject 0' },
+		{ group: 'direct', action: 'goto domestic_route' },
+		{ group: 'proxy', action: 'goto proxy_route' }
+	]) {
+		let group = rule.group;
+		let path = '/etc/passwall/rules/' + group + '_host';
+		if (cur.get('passwall', '@global[0]', 'use_' + group + '_list') !== '1' || !access(path))
+			continue;
+		let raw = readfile(path);
+		assert(raw != null, 'Cannot read ' + path);
+		let domains = [];
+		for (let line in split(raw, '\n')) {
+			if (match(line, /[#:]/))
+				continue;
+			// As in PassWall get_std_domain(), retain labels after the last wildcard.
+			let host = replace(lc(trim(line)), /^\.+|\.+$/g, '');
+			host = replace(host, /^.*\*[^.]*\./, '');
+			if (length(host) <= 253 && match(host, /^[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})*$/))
+				push(domains, 'domain:' + host);
+		}
+		if (length(domains)) {
+			list('rules/user_' + group, domains);
+			push(main_rules, { name: 'user_' + group, action: rule.action });
+		}
+	}
+	if (use_gfw)
+		push(main_rules, { name: 'gfwlist', action: 'goto proxy_route' });
+	push(main_rules, { name: 'chnlist', action: 'goto domestic_route' });
+	for (let rule in main_rules) {
+		push(y, `  - tag: ${rule.name}`);
 		push(y, '    type: domain_set');
 		push(y, '    args:');
-		push(y, `      files: [${yaml_str(rules_runtime_dir + '/' + name)}]`);
+		push(y, `      files: [${yaml_str(rules_runtime_dir + '/' + rule.name)}]`);
 	}
 }
 
@@ -380,13 +412,11 @@ push(y, '');
 function listener(name, port, target) {
 	sequence(name);
 	push(y, '      - exec: jump policy');
-	if (name === 'main_sequence' && chn_direct) {
-		if (use_gfw) {
-			push(y, '      - matches: qname $gfwlist');
-			push(y, '        exec: goto proxy_route');
+	if (name === 'main_sequence') {
+		for (let rule in main_rules) {
+			push(y, '      - matches: qname $' + rule.name);
+			push(y, '        exec: ' + rule.action);
 		}
-		push(y, '      - matches: qname $chnlist');
-		push(y, '        exec: goto domestic_route');
 	}
 	push(y, `      - exec: goto ${target}_route`);
 	for (let proto in ['udp', 'tcp']) {

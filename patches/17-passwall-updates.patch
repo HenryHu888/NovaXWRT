@@ -226,7 +226,7 @@
  							end
  						elseif rule_type == "ip6" then
  							local function is_double_colon_cidr(s) -- "^::(/%d+)?$"
-@@ -605,17 +520,18 @@
+@@ -605,47 +520,52 @@
  								end
  								return true
  							end
@@ -248,7 +248,16 @@
  		end
  		api.remove(current_file)
  	end
-@@ -625,27 +541,24 @@
+ 
+ 	if sret == 0 then
++		-- Keep broad suffixes local to chnlist. Never treat arbitrary
++		-- single words in a download as domains or a valid source.
++		if rule_name == "chnlist" and next(rule_dataset) then
++			for tld in io.lines("/usr/share/passwall/chnlist-tlds") do
++				rule_dataset[tld] = true
++			end
++		end
+ 		local result_list = {}
  		for line, _ in pairs(rule_dataset) do table.insert(result_list, line) end
  		table.sort(result_list)
  
@@ -293,7 +302,7 @@
  			if not rollback then reboot = 1 end
  			log(string.format("%s 更新成功，总规则数 %d 条。", rule_name, #result_list))
  		else
-@@ -668,6 +581,10 @@
+@@ -668,6 +588,10 @@
  
  	local digest
  	local sha_verify = select(1, curl(sha_url, sha_path)) == 0
@@ -304,7 +313,7 @@
  	if sha_verify then
  		local f = io.open(sha_path, "r")
  		if f then
-@@ -688,55 +605,31 @@
+@@ -688,55 +612,31 @@
  		end
  	end
  
@@ -382,7 +391,7 @@
  	return 0
  end
  
-@@ -889,7 +782,7 @@
+@@ -889,7 +789,7 @@
  	end
  end
  
@@ -391,7 +400,7 @@
  	uci_set("@global_rules[0]", "gfwlist_update", gfwlist_update)
  	uci_set("@global_rules[0]", "chnroute_update", chnroute_update)
  	uci_set("@global_rules[0]", "chnroute6_update", chnroute6_update)
-@@ -899,10 +792,19 @@
+@@ -899,10 +799,19 @@
  	uci_save(true)
  end
  
