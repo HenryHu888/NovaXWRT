@@ -1,0 +1,44 @@
+--- a/toolchain/gcc/common.mk
++++ b/toolchain/gcc/common.mk
+@@ -188,5 +188,5 @@
+ 	CXXFLAGS="$(CFLAGS)" \
+ 	CFLAGS_FOR_TARGET="$(TARGET_CFLAGS)" \
+-	CXXFLAGS_FOR_TARGET="$(TARGET_CFLAGS)" \
++	CXXFLAGS_FOR_TARGET="$(TARGET_CFLAGS) $(call iremap,$(HOST_SOURCE_DIR),$(notdir $(HOST_SOURCE_DIR)))" \
+ 	GOCFLAGS_FOR_TARGET="$(TARGET_CFLAGS)"
+ 
+--- a/package/mtk/drivers/mt_wifi7/Makefile
++++ b/package/mtk/drivers/mt_wifi7/Makefile
+@@ -374,4 +374,5 @@
+ endif
+ 
++KCFLAGS += $(IREMAP_CFLAGS) $(call iremap,$(STAGING_DIR)/usr/include,include)
+ KCFLAGS += $(addprefix -Wno-error=,missing-prototypes missing-declarations)
+ KCFLAGS += $(if $(CONFIG_MTK_WIFI7_OSAL_SUPPORT), -DMT_WIFI_COMMON_SUPPORT -DMT_WIFI_OSAL_SUPPORT -I$(STAGING_DIR)/usr/include/mt_wifi -I$(STAGING_DIR)/usr/include/mt_wifi/os)
+--- a/feeds/packages/utils/jq/Makefile
++++ b/feeds/packages/utils/jq/Makefile
+@@ -81,4 +81,11 @@
+ endef
+ 
++# Retain jq --build-configuration with portable include and library paths.
++define Build/Configure
++	$(call Build/Configure/Default)
++	$(MAKE) -C $(PKG_BUILD_DIR) src/config_opts.inc
++	$(SED) 's|$(TOPDIR)/|./|g' $(PKG_BUILD_DIR)/src/config_opts.inc
++endef
++
+ define Package/jq/install
+ 	$(INSTALL_DIR) $(1)/usr/bin
+--- a/feeds/packages/utils/qemu/Makefile
++++ b/feeds/packages/utils/qemu/Makefile
+@@ -453,4 +453,10 @@
+ CONFIGURE_ARGS += $(if $(CONFIG_PACKAGE_qemu-ga),--enable-guest-agent)
+ 
++# Meson removes DT_RPATH on install but leaves the staging path in .dynstr.
++define Build/Configure
++	$(call Build/Configure/Default)
++	$(SED) 's| -Wl,-rpath,$(STAGING_DIR)/usr/lib | |g' $(PKG_BUILD_DIR)/build/build.ninja
++endef
++
+ TARGET_LDFLAGS += -Wl,--as-needed
+ MAKE_VARS += V=1

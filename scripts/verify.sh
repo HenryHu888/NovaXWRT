@@ -23,6 +23,12 @@ roots=("$PWD"/build_dir/target-*/root-*)
 [[ ${#roots[@]} == 1 && -d "${roots[0]}" ]]
 root=${roots[0]}
 cmp "$out/revision" "$root/etc/xwrt_version"
+if LC_ALL=C grep -ralF -- "$PWD/" "$root" "$out" >&2; then
+	echo "Build directory embedded in release files" >&2
+	exit 1
+else
+	[[ $? == 1 ]]
+fi
 "$project/scripts/check-config.sh" "$project/configs/$target.config" "$out/build.config"
 python3 -I "$project/tests/check-linkage.py" "$root" "$target"
 cmp package/network/services/ppp/files/ppp.sh "$root/lib/netifd/proto/ppp.sh"
