@@ -247,10 +247,20 @@ fi
 sleep 1
 ifup wan
 ifup wan6
+# The routed USERPREFIX lets the first RA raise wan6 before dnsmasq
+# assigns IA_NA. The bound event then replaces that provisional state.
+isp_lease_ready() {
+	ip -6 -o addr show dev eth1 scope global | awk '
+		$4 ~ /^3fff:0:1:.*\/128$/ && !/tentative|deprecated|dadfailed/ { ready=1 }
+		END { exit !ready }'
+}
 for i in $(seq 1 75); do
-	if agent wan && agent ipv6 && agent dns && ip -6 route show default |grep -q '^default'; then break; fi
+	if agent wan && agent ipv6 && agent dns &&
+		ip -6 route show default |grep -q '^default' && isp_lease_ready; then break; fi
 	sleep 1
 done
+step isp-address
+isp_lease_ready
 step isp-wan
 agent wan
 step isp-v6
