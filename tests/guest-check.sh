@@ -318,6 +318,7 @@ case "$profile" in
 esac
 step local-dns
 test "$(uci get dhcp.@dnsmasq[0].noresolv)" = 1
+test "$(cat /proc/sys/net/core/rmem_default)" = 1048576
 grep -qx 'dns-forward-max=512' /var/etc/dnsmasq.conf.*
 local_resolver
 local_answer() {

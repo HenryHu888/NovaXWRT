@@ -1,0 +1,15 @@
+--- a/plugin/server/udp_server/udp_server.go
++++ b/plugin/server/udp_server/udp_server.go
+@@ -67,10 +67,8 @@
+ 		return nil, fmt.Errorf("failed to init dns handler, %w", err)
+ 	}
+ 
+-	socketOpt := server_utils.ListenerSocketOpts{
+-		SO_REUSEPORT: true,
+-		SO_RCVBUF:    64 * 1024,
+-	}
++	// Inherit the same receive queue as dnsmasq and ChinaDNS-NG.
++	socketOpt := server_utils.ListenerSocketOpts{SO_REUSEPORT: true}
+ 	lc := net.ListenConfig{Control: server_utils.ListenerControl(socketOpt)}
+ 	c, err := lc.ListenPacket(context.Background(), "udp", args.Listen)
+ 	if err != nil {
