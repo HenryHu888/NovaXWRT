@@ -29,10 +29,11 @@ for package in "$project"/packages/luci-app-*; do
 	fi
 done
 
-# The upstream snapshot omits single-label suffixes. Use the same reviewed
-# set as rule_update.lua, in chnlist only, before publishing the digest.
+# Apply the same suffix allowlist as rule_update.lua even if a later upstream
+# snapshot includes single-label entries. Keep its individual domains intact.
 rules=feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/rules
-LC_ALL=C sort -u -o "$rules/chnlist" "$rules/chnlist" "$project/files-common/usr/share/passwall/chnlist-tlds"
+grep -E '[^.][.][^.]' "$rules/chnlist" | LC_ALL=C sort -u - "$project/files-common/usr/share/passwall/chnlist-tlds" > "$rules/chnlist.new"
+mv "$rules/chnlist.new" "$rules/chnlist"
 for list in chnlist gfwlist; do
 	sha256sum "$rules/$list" | cut -d' ' -f1 > "$rules/$list.sha256"
 done

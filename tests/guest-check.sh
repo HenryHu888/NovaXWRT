@@ -256,7 +256,7 @@ test "$(ip -4 route |grep -c ^default)" = 1
 test "$(ip -6 route |grep -c ^default)" = 1
 step isp-resolver
 isp_ready() {
-	grep -Fq 'https://223.5.5.5/dns-query' /var/etc/mosdns-v6dns.yaml &&
+	grep -Fq 'https://dns.alidns.com/dns-query' /var/etc/mosdns-v6dns.yaml &&
 		! grep -q 'udp://' /var/etc/mosdns-v6dns.yaml &&
 		! busybox pgrep -f '[v]6dns-policy-apply (sync|apply)' >/dev/null &&
 		agent dns

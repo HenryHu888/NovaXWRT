@@ -107,8 +107,9 @@ for dat in geoip geosite; do
 done
 upstream_rules=../ext/passwall/luci-app-passwall/root/usr/share/passwall/rules
 test -s "$upstream_rules/chnlist"
-LC_ALL=C sort -u "$upstream_rules/chnlist" "$project/files-common/usr/share/passwall/chnlist-tlds" |
+grep -E '[^.][.][^.]' "$upstream_rules/chnlist" | LC_ALL=C sort -u - "$project/files-common/usr/share/passwall/chnlist-tlds" |
 	cmp - "$root/usr/share/passwall/rules/chnlist"
+grep -vF . "$root/usr/share/passwall/rules/chnlist" | cmp - "$root/usr/share/passwall/chnlist-tlds"
 for list in chnroute chnroute6 gfwlist; do
 	test -s "$root/usr/share/passwall/rules/$list"
 	cmp "$upstream_rules/$list" "$root/usr/share/passwall/rules/$list"

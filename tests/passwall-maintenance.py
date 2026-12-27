@@ -57,7 +57,7 @@ def inside(root):
         data[name] = (root / "usr/share/passwall/rules" / name).read_bytes()
     # Exercise an update where only some suffixes are present in the download.
     data["chnlist"] = b"\n".join(line for line in data["chnlist"].splitlines() if b"." in line)
-    data["chnlist"] += b"\ncn\r\ncn\ntop\ncom\ninvalid\n"
+    data["chnlist"] += b"\ncn\r\ncn\ntop\ntop.\n.wang\n..wang\nwang\nxn--55qx5d\nxn--io0a7i\ncom\ninvalid\nspecific.audit.top\n"
     updates = {"chnroute": b"198.51.100.0/24", "chnroute6": b"2001:db8:ffff::/48",
                "chnlist": b"direct.lab.test", "gfwlist": b"proxy.lab.test"}
 

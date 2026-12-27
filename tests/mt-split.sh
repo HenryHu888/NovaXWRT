@@ -25,6 +25,9 @@ echo blocked.audit.cn >>/etc/passwall/rules/block_host
 gfw=/usr/share/passwall/rules/gfwlist
 printf '%s\n' listed.audit.cn listed.audit.top >>"$gfw"
 sha256sum "$gfw" | cut -d' ' -f1 >"$gfw.sha256"
+chn=/usr/share/passwall/rules/chnlist
+printf '%s\n' specific.audit.top listed.audit.top >>"$chn"
+sha256sum "$chn" | cut -d' ' -f1 >"$chn.sha256"
 for name in white black gfw vps chn_static; do
 	nft "add set inet passwall psw_$name { type ipv4_addr; flags interval; }"
 	nft "add set inet passwall psw_${name}6 { type ipv6_addr; flags interval; }"
@@ -204,9 +207,13 @@ if [ "$scope" = split ]; then
 	step=tld-priority
 	for port in 53 5335; do
 		expect www.itdog.cn "$cn" "$port"
-		for tld in cn top wang xn--55qx5d xn--fiqs8s xn--io0a7i; do
+		for tld in cn xn--fiqs8s; do
 			expect "child.audit.$tld" "$cn" "$port"
 		done
+		for tld in top wang xn--55qx5d xn--io0a7i; do
+			expect "child.audit.$tld" "$via" "$port"
+		done
+		expect child.specific.audit.top "$cn" "$port"
 		expect child.listed.audit.cn "$via" "$port"
 		expect listed.audit.top "$via" "$port" +tcp
 		expect forward.audit.cn "$via" "$port"
@@ -214,6 +221,7 @@ if [ "$scope" = split ]; then
 		expect cn.audit.example.org "$via" "$port"
 		expect direct.listed.audit.cn "$cn" "$port"
 		expect child.proxy.audit.cn "$via" "$port"
+		expect google.cn "$via" "$port"
 		expect googleapis.cn "$via" "$port"
 		empty blocked.audit.cn A "$port"
 	done
@@ -243,6 +251,13 @@ if [ "$scope" = split ]; then
 	wait "$direct_pid"
 	wait "$proxy_pid"
 	expect fail-1.aliyun.com "$cn"
+	expect primary-offline.aliyun.com "$cn"
+	expect recovered.aliyun.com "$cn"
+	grep -qx 'failed-primary dns.alidns.com dns.alidns.com' /tmp/origin.log
+	grep -Fq 'answer primary-offline.aliyun.com 1.12.12.12 ' /tmp/origin.log
+	grep -Fq 'answer recovered.aliyun.com 223.5.5.5 ' /tmp/origin.log
+	if grep -Fq 'answer recovered.aliyun.com 1.12.12.12 ' /tmp/origin.log; then exit 1; fi
+	echo 'PASS AliDNS Host, SNI, failover and recovery'
 	deny down-1.aliyun.com
 	kill -KILL "$box"
 	wait "$box" || true

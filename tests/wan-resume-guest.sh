@@ -2,7 +2,7 @@
 # Sourced only inside the isolated QEMU guest.
 failures=0
 watch_ready() {
-	grep -Fq 'https://223.5.5.5/dns-query' /var/etc/mosdns-v6dns.yaml || { step no-config;return 1; }
+	grep -Fq 'https://dns.alidns.com/dns-query' /var/etc/mosdns-v6dns.yaml || { step no-config;return 1; }
 	! grep -q 'udp://' /var/etc/mosdns-v6dns.yaml || { step bad-route;return 1; }
 	! busybox pgrep -f '[v]6dns-policy-apply (sync|apply)' >/dev/null || { step applying;return 1; }
 	agent dns || { step state-not-ready;return 1; }

@@ -18,7 +18,9 @@
 
 「网络 → IPv6 与 DNS」管理 LAN 的 TCP/UDP 53 重定向和 853 阻断。默认上游使用校验证书的 DoH。启用代理后，国内和代理解析分别缓存，代理故障时外部查询不会回退至直连。自定义上游须使用 HTTPS，域名地址需填写连接 IP。终端自带 DoH、VPN 和未经过本机的流量需另行管理。
 
-默认分流优先采用自定义规则，其次是 GFWList，再匹配国内域名表，未命中时经代理解析。固件内置和 PassWall 更新后的 `chnlist` 都合并[六条顶级域名规则](files-common/usr/share/passwall/chnlist-tlds)。例如 `www.itdog.cn` 由 `cn` 匹配，GFWList 中的 `google.cn` 仍走代理。自定义例外请写入对应的直连或代理列表。
+国内解析首选 `https://dns.alidns.com/dns-query`，直连 `223.5.5.5:443` 并按域名校验证书。查询出错时立即尝试备用 `https://1.12.12.12/dns-query`，正常等待 150 毫秒仍未收到答复时也会启动备用。两个上游中先返回的有效应答生效，下一次未命中缓存时仍先查阿里。
+
+启用代理后，默认分流优先采用自定义规则，其次是 GFWList，再匹配国内域名表，未命中时经代理解析。固件内置和 PassWall 自动更新的 `chnlist` 都只保留 [`.cn` 和 `.中国` 两条顶级域名规则](files-common/usr/share/passwall/chnlist-tlds)。`www.itdog.cn` 默认走国内，GFWList 中的 `google.cn` 仍走代理。`.top`、`.wang`、`.公司`、`.网络` 按具体域名分流。后缀只用于选择 DNS 线路，不能据此确定返回 IP 的位置。
 
 ## 构建与验证
 

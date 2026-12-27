@@ -7,8 +7,8 @@ mkdir -p /tmp/run/ubus /tmp/etc/passwall /tmp/etc/passwall_tmp /tmp/log /tmp/.uc
 share=/usr/share/passwall
 check_suffixes() {
 	# Refuse extra single words and duplicate suffixes, even from a valid feed.
-	grep -v '[.]' "$share/rules/chnlist" >/tmp/suffixes
-	printf '%s\n' cn top wang xn--55qx5d xn--fiqs8s xn--io0a7i | cmp - /tmp/suffixes
+	grep -v '[^.][.][^.]' "$share/rules/chnlist" >/tmp/suffixes
+	printf '%s\n' cn xn--fiqs8s | cmp - /tmp/suffixes
 }
 check_suffixes
 cp "$share/0_default_config" /etc/config/passwall
@@ -195,6 +195,7 @@ for list in chnlist gfwlist; do
 done
 grep -Fxq 'direct.lab.test' "$share/rules/chnlist"
 grep -Fxq 'extra.lab.test' "$share/rules/chnlist"
+grep -Fxq 'specific.audit.top' "$share/rules/chnlist"
 check_suffixes
 grep -Fxq 'proxy.lab.test' "$share/rules/gfwlist"
 grep -Fxq '198.51.100.0/24' "$share/rules/chnroute"

@@ -210,7 +210,8 @@
  							line = line:gsub("full:", "")
  							if not (is_comment_line(line) or is_ipv4(line) or has_colon(line) or (exclude_domain and check_excluded_domain(line))) then
  								local match = extract_domain(line)
- 								if match and not is_ipv4(match) then
+-								if match and not is_ipv4(match) then
++								if match and not is_ipv4(match) and (rule_name ~= "chnlist" or match:find("[^.]%.[^.]")) then
 -									rule_dataset[match] = true
 +									rule_dataset[match], valid = true, true
  								end

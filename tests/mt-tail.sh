@@ -42,7 +42,7 @@ case "$scope" in
 		printf '%s\n' "$receiver" >"$d/root/tmp/receiver"
 		printf '%s\n' "$scope" >"$d/root/tmp/scope"
 		cp "$(dirname "$0")"/mt-split.sh "$d/root/tmp/mt-split.sh"
-		openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=fixture.example.org' -keyout "$d/root/tmp/key.pem" -out "$d/root/tmp/test.crt" -addext 'subjectAltName=DNS:cp.cloudflare.com,DNS:*.audit.example.org,DNS:*.aliyun.com,IP:223.5.5.5,IP:1.12.12.12,IP:1.1.1.1,IP:8.8.8.8' >/dev/null 2>&1
+		openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=fixture.example.org' -keyout "$d/root/tmp/key.pem" -out "$d/root/tmp/test.crt" -addext 'subjectAltName=DNS:cp.cloudflare.com,DNS:*.audit.example.org,DNS:*.aliyun.com,DNS:dns.alidns.com,IP:223.5.5.5,IP:1.12.12.12,IP:1.1.1.1,IP:8.8.8.8' >/dev/null 2>&1
 		;;
 esac
 cp "$(dirname "$0")/$guest" "$d/root/tmp/test.sh"

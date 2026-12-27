@@ -79,6 +79,11 @@ func timedDoH(w http.ResponseWriter, r *http.Request) {
 		fmt.Println("up", start.UnixMicro(), time.Since(start).Microseconds(), local, r.ProtoMajor, label)
 	}()
 	secondary := local == "1.12.12.12" || local == "8.8.8.8"
+	if label == "primary-offline" && local == "223.5.5.5" {
+		fmt.Println("failed-primary", r.Host, r.TLS.ServerName)
+		http.Error(w, "offline", 503)
+		return
+	}
 	if strings.HasPrefix(label, "down-") || (secondary && strings.HasPrefix(label, "fail-")) {
 		http.Error(w, "offline", 503)
 		return

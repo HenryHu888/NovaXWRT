@@ -197,7 +197,12 @@ config whitelist_domain
         policy = plugin("policy")
         assert "qtype 28" in policy and "qtype 64 65" in policy and "qtype 1 64 65" in policy
         assert "ipv6_allow_dyn" in yaml and "dump_file" not in yaml
-        for flag in ("coalesce_misses: true", "prefetch_on_hit: true", "hedge_ms:"):
+        domestic = plugin("upstream_domestic_doh")
+        assert yaml.count("failover_ms:") == 1 and "failover_ms: 150" in domestic
+        assert yaml.count("hedge_ms:") == int(active) and "hedge_ms:" not in domestic
+        assert domestic.index('addr: "https://dns.alidns.com/dns-query"') < domestic.index('dial_addr: "223.5.5.5:443"') < \
+            domestic.index('addr: "https://1.12.12.12/dns-query"') < domestic.index('dial_addr: "1.12.12.12:443"')
+        for flag in ("coalesce_misses: true", "prefetch_on_hit: true"):
             assert yaml.count(flag) == (2 if active else 1)
         assert "insecure_skip_verify" not in yaml
         assert "udp://" not in yaml

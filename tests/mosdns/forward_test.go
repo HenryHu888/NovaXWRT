@@ -86,6 +86,51 @@ func TestXWRTHedge(t *testing.T) {
 	})
 }
 
+func TestXWRTFixedFailover(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		f := pair(answer(nil), func(ctx context.Context, q []byte) (*[]byte, error) {
+			calls.Add(1)
+			return answer(nil)(ctx, q)
+		})
+		f.args.HedgeMS, f.args.FailoverMS = 0, 150
+		f.samples.Store(0)
+		check := func(addr string, wait time.Duration, attempts int32) {
+			t.Helper()
+			start := time.Now()
+			q := question()
+			if err := f.Exec(t.Context(), q); err != nil || q.UpstreamSelected.Addr != addr {
+				t.Fatal("expected", addr, err)
+			}
+			synctest.Wait()
+			if time.Since(start) != wait || calls.Load() != attempts {
+				t.Fatal("unexpected delay or backup request", time.Since(start), calls.Load())
+			}
+		}
+		for range probeInterval + 1 {
+			check("https://a.test", 0, 0)
+		}
+		f.us[0].u = answer(func(r *dns.Msg) { r.Rcode = dns.RcodeNameError })
+		check("https://a.test", 0, 0)
+		f.us[0].u = answer(func(r *dns.Msg) { r.Rcode = dns.RcodeServerFailure })
+		check("https://b.test", 0, 1)
+		f.us[0].u = endpoint(func(ctx context.Context, _ []byte) (*[]byte, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		check("https://b.test", 150*time.Millisecond, 2)
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		if err := f.Exec(ctx, question()); err != nil || time.Since(start) != 30*time.Millisecond {
+			t.Fatal("no time for backup under a short deadline", err)
+		}
+		synctest.Wait()
+		f.us[0].u = answer(nil)
+		check("https://a.test", 0, 3)
+	})
+}
+
 func TestXWRTFailover(t *testing.T) {
 	for name, bad := range map[string]endpoint{
 		"transport":      func(context.Context, []byte) (*[]byte, error) { return nil, errors.New("offline") },

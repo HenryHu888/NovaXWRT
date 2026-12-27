@@ -271,7 +271,8 @@ function forward(name, servers, delay, proxy) {
 	push(y, '    args:');
 	if (delay) {
 		push(y, '      concurrent: 2');
-		push(y, `      hedge_ms: ${delay}`);
+		let timer = proxy ? 'hedge_ms' : 'failover_ms';
+		push(y, `      ${timer}: ${delay}`);
 	}
 	if (proxy)
 		push(y, `      socks5: ${yaml_str('127.0.0.1:' + passwall_port)}`);
@@ -284,8 +285,8 @@ function forward(name, servers, delay, proxy) {
 	}
 }
 
-function doh(ip) {
-	return { upstream: 'https://' + ip + '/dns-query', dial: ip + ':443' };
+function doh(ip, host) {
+	return { upstream: 'https://' + (host || ip) + '/dns-query', dial: ip + ':443' };
 }
 
 function cache(name, size, ttl) {
@@ -314,7 +315,7 @@ for (let k in custom) {
 let shared = cache_size - custom_size * length(custom);
 let proxy_size = proxy_required ? int(shared / 2) : 0;
 cache('domestic', shared - proxy_size, lazy_ttl);
-forward('upstream_domestic_doh', [doh('223.5.5.5'), doh('1.12.12.12')], 10, false);
+forward('upstream_domestic_doh', [doh('223.5.5.5', 'dns.alidns.com'), doh('1.12.12.12')], 150, false);
 if (proxy_required) {
 	cache('proxy', proxy_size, lazy_ttl);
 	forward('upstream_overseas_proxy', [doh('1.1.1.1'), doh('8.8.8.8')], 20, true);

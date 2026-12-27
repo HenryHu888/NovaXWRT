@@ -8,7 +8,7 @@
  	"time"
  
  	"github.com/IrineSistiana/mosdns/v5/coremain"
-@@ -48,12 +49,14 @@
+@@ -48,12 +49,15 @@
  
  const (
  	maxConcurrentQueries = 3
@@ -20,10 +20,11 @@
  	Upstreams  []UpstreamConfig `yaml:"upstreams"`
  	Concurrent int              `yaml:"concurrent"`
 +	HedgeMS    int              `yaml:"hedge_ms"`
++	FailoverMS int              `yaml:"failover_ms"`
  
  	// Global options.
  	Socks5       string `yaml:"socks5"`
-@@ -68,6 +71,7 @@
+@@ -68,6 +72,7 @@
  	Addr        string `yaml:"addr"` // Required.
  	DialAddr    string `yaml:"dial_addr"`
  	IdleTimeout int    `yaml:"idle_timeout"`
@@ -31,7 +32,7 @@
  
  	// Deprecated: This option has no affect.
  	// TODO: (v6) Remove this option.
-@@ -99,7 +103,11 @@
+@@ -99,7 +104,11 @@
  var _ sequence.QuickConfigurableExec = (*Forward)(nil)
  
  type Forward struct {
@@ -44,18 +45,22 @@
  
  	logger       *zap.Logger
  	us           []*upstreamWrapper
-@@ -137,6 +145,10 @@
+@@ -137,6 +146,14 @@
  		utils.SetDefaultUnsignNum(&c.BootstrapVer, args.BootstrapVer)
  	}
  
-+	if args.HedgeMS < 0 || args.HedgeMS > 1000 ||
-+		(args.HedgeMS > 0 && (len(args.Upstreams) != 2 || args.Concurrent != 2)) {
-+		return nil, errors.New("hedge_ms requires two concurrent upstreams and 1..1000 ms")
++	if args.HedgeMS != 0 && args.FailoverMS != 0 {
++		return nil, errors.New("hedge_ms and failover_ms are mutually exclusive")
++	}
++	for _, delay := range []int{args.HedgeMS, args.FailoverMS} {
++		if delay < 0 || delay > 1000 || (delay > 0 && (len(args.Upstreams) != 2 || args.Concurrent != 2)) {
++			return nil, errors.New("hedge_ms or failover_ms requires two concurrent upstreams and 1..1000 ms")
++		}
 +	}
  	for i, c := range args.Upstreams {
  		if len(c.Addr) == 0 {
  			return nil, fmt.Errorf("#%d upstream invalid args, addr is required", i)
-@@ -150,6 +162,7 @@
+@@ -150,6 +167,7 @@
  			SoMark:         c.SoMark,
  			BindToDevice:   c.BindToDevice,
  			IdleTimeout:    time.Duration(c.IdleTimeout) * time.Second,
@@ -63,7 +68,7 @@
  			EnablePipeline: c.EnablePipeline,
  			EnableHTTP3:    c.EnableHTTP3,
  			Bootstrap:      c.Bootstrap,
-@@ -238,103 +251,171 @@
+@@ -238,103 +256,178 @@
  	return nil
  }
  
@@ -214,18 +219,25 @@
 +		}()
 +	}
 +
-+	// Only race members of this route. Sample both on cold start and
-+	// periodically to detect path changes without duplicating every hit.
-+	paired := f.args.HedgeMS > 0 && count == 2 && len(us) == 2 && us[0] == f.us[0] && us[1] == f.us[1]
++	// Scheduling applies only to the configured pair, never to a subset.
++	paired := count == 2 && len(f.us) == 2 && len(us) == 2 && us[0] == f.us[0] && us[1] == f.us[1]
++	adaptive := paired && f.args.HedgeMS > 0
 +	var hedge <-chan time.Time
 +	var seq uint64
 +	var started time.Time
-+	if paired {
-+		started = time.Now()
-+		seq = f.samples.Add(1)
-+		start = int(f.preferred.Load())
++	if adaptive || (paired && f.args.FailoverMS > 0) {
 +		deadline, _ := ctx.Deadline()
-+		if delay := f.hedgeDelay(seq, deadline.Sub(started)); delay > 0 {
++		// Fixed failover starts at the first endpoint on every miss. Reserve
++		// at least half a short caller deadline for the second endpoint.
++		start = 0
++		delay := min(time.Duration(f.args.FailoverMS)*time.Millisecond, time.Until(deadline)/2)
++		if adaptive {
++			started = time.Now()
++			seq = f.samples.Add(1)
++			start = int(f.preferred.Load())
++			delay = f.hedgeDelay(seq, deadline.Sub(started))
++		}
++		if delay > 0 {
 +			timer := time.NewTimer(delay)
 +			defer timer.Stop()
 +			hedge = timer.C
@@ -255,7 +267,7 @@
 +			}
 +			if res.err == nil {
 +				if !res.r.Truncated && (res.r.Rcode == dns.RcodeSuccess || res.r.Rcode == dns.RcodeNameError) {
-+					if paired {
++					if adaptive {
 +						f.observe(seq, start, res.index, time.Since(started))
 +					}
 +					f.setUpstream(qCtx, us[res.index])
