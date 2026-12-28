@@ -78,7 +78,7 @@ let lazy_ttl = setting('lazy_cache_ttl', 86400, 0, 86400);
 
 // Only the two built-in DoH pairs participate. Custom routes retain their
 // own resolver identity and original transport settings.
-let profile = cur.get('v6dns_policy', 'global', 'doh_profile') || 'standard';
+let profile = cur.get('v6dns_policy', 'global', 'doh_profile') || 'isp_first';
 if (!(profile in ['standard', 'keepalive', 'fixed', 'adaptive', 'fixed_alt', 'adaptive_alt', 'adaptive_hot', 'isp_first']))
 	die('Invalid doh_profile');
 let fixed_backup = profile in ['fixed', 'fixed_alt', 'isp_first'];
@@ -273,8 +273,8 @@ for (let name in ['proxy_endpoints', 'ipv6_allowed_domains', 'force_ipv6_domains
 	push(y, `      files: [${yaml_str(rules_runtime_dir + '/' + name + '.txt')}]`);
 }
 
-// K is opt-in. Never activate plaintext without the managed split and both
-// classification lists. Absence of a valid ISP lease just uses domestic DoH.
+// K still requires the managed split and both classification lists.
+// Without a valid WAN6 resolver, use domestic DoH.
 let use_isp = profile == 'isp_first' && managed && proxy_required && chn_direct && use_gfw;
 // Explicit forward rules promise a particular resolver, even for CN names.
 // Apply the same exclusion to synthetic cache refreshes.

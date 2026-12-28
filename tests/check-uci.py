@@ -172,7 +172,37 @@ config nodes 'ip6'
 config subscribe_list
  option url 'https://ignored.example.org/path'
 """)
-    with (temp / "v6dns_policy").open("a") as f:
+    # Fresh installs and factory resets use the package's actual /etc/config file.
+    config = temp / "v6dns_policy"
+    original_global = config.read_text()
+    factory = (root / "packages/luci-app-v6dns-policy/root/etc/config/v6dns_policy").read_text()
+    selector = "option doh_profile 'isp_first'"
+    assert factory.count("option doh_profile") == 1 and selector in factory
+
+    def render_policy(settings, label, active):
+        config.write_text(settings)
+        stage = temp / f"{label}_{int(active)}"
+        run(dns, str(stage), str(int(active)), "1070")
+        return (stage / "mosdns-v6dns.yaml").read_text()
+
+    for active in (False, True):
+        shipped = render_policy(factory, "factory", active)
+        assert shipped.count("idle_timeout: 300") == (4 if active else 2)
+        assert shipped.count("xwrt_isp: true") == int(active)
+        assert shipped.count("failover_ms: 60") == int(active) and "hedge_ms:" not in shipped
+        assert shipped.count("failover_ms: 150") == 1
+        assert render_policy(factory.replace(selector, ""), "missing", active) == shipped
+        for choice, delay in (("standard", 20), ("adaptive", 45)):
+            retained = render_policy(factory.replace(selector, f"option doh_profile '{choice}'"), choice, active)
+            assert "xwrt_isp:" not in retained and "failover_ms: 60" not in retained
+            assert retained.count(f"hedge_ms: {delay}") == int(active)
+            idle = 90 if choice == "standard" else 300
+            assert retained.count(f"idle_timeout: {idle}") == (4 if active else 2)
+    print("PASS factory and missing profiles select K, explicit A and I remain encrypted")
+
+    # Exercise the rest of the original encrypted profile and its policy rules.
+    config.write_text(original_global)
+    with config.open("a") as f:
         f.write("""config forward
  option domain 'explicit.example.org'
  option target_type 'passwall_proxy'
@@ -193,6 +223,8 @@ config whitelist_domain
  option domain 'disabled.example.org'
  option enabled '0'
 """)
+    good = config.read_text()
+    config.write_text(good.replace("option enabled '1'", "option enabled '1'\n option doh_profile 'standard'", 1))
     for active in (False, True):
         stage = temp / ("proxy" if active else "direct")
         run(dns, str(stage), str(int(active)), "1070")
@@ -256,8 +288,6 @@ config whitelist_domain
             assert "5336" not in yaml and "5337" not in yaml and "proxy_route" not in yaml
     print("PASS encrypted split, cache isolation, exact bootstrap, forwarding and IPv6 policy")
 
-    config = temp / "v6dns_policy"
-    good = config.read_text()
     def generate(extra, name="custom", active="1", port="1070"):
         config.write_text(good + extra)
         path = temp / name
@@ -287,7 +317,7 @@ config whitelist_domain
     yaml = generate(custom.replace('dns.example.org', '[2001:db8::1]'))
     assert 'dial_addr: "[2001:db8::1]:444"' in yaml
 
-    # Exercise the opt-in and preserve explicit DoH routes, including keywords.
+    # Exercise K and preserve explicit DoH routes, including keywords.
     original = good
     pw = (temp / "passwall").read_text()
     manual = ("config forward\n option match_type 'keyword'\n option domain 'manual'\n"

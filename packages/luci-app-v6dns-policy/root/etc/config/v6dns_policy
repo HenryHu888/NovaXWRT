@@ -1,5 +1,6 @@
 config global 'global'
 	option enabled '1'
+	option doh_profile 'isp_first'
 	option hijack_dns53 '1'
 	option block_dot853 '1'
 	option mosdns_port '5335'
