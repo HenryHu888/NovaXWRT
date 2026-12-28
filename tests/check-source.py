@@ -2,6 +2,7 @@
 """Fast, offline checks. No cross compiler or installed OpenWrt required."""
 
 import ast
+import base64
 import json
 import re
 import struct
@@ -74,12 +75,26 @@ for target in ("mt3600be", "x86_64"):
     assert 'CONFIG_VERSION_DIST="XWRT"' in text
     assert 'CONFIG_VERSION_HOME_URL="https://github.com/HenryHu888/XWRT"' in text
     assert "CONFIG_PACKAGE_luci-ssl-openssl=y" in text
+    assert "CONFIG_PACKAGE_luci-app-xwrt-ota=y" in text
+    assert "CONFIG_PACKAGE_luci-i18n-xwrt-ota-zh-cn=y" in text
     assert "# CONFIG_PACKAGE_luci-ssl is not set" in text
     for build_only in ("vantage", "video"):
         assert f"# CONFIG_FEED_{build_only} is not set" in text
     assert not re.search(r"^CONFIG_PACKAGE_.*fullcone.*=y", text, re.MULTILINE)
     board = "mediatek_filogic_DEVICE_glinet_gl-mt3600be" if target == "mt3600be" else "x86_64_DEVICE_generic"
     assert f"CONFIG_TARGET_{board}=y" in text
+
+ota = root / "packages/luci-app-xwrt-ota"
+share = ota / "root/usr/share"
+comment, encoded = (share / "xwrt-ota/release.pub").read_text().splitlines()
+key = base64.b64decode(encoded, validate=True)
+assert comment.startswith("untrusted comment: ") and len(key) == 42 and key[:2] == b"Ed"
+assert not list(ota.rglob("*.sec")), "Never ship OTA private keys"
+assert "+jq" not in (ota / "Makefile").read_text()
+assert (share / "xwrt-ota/worker.uc").is_file()
+acl = json.loads((share / "rpcd/acl.d/luci-app-xwrt-ota.json").read_text())["luci-app-xwrt-ota"]
+assert acl["read"]["ubus"] == {"luci.xwrt_ota": ["status"]}
+assert set(acl["write"]["ubus"]["luci.xwrt_ota"]) == {"check", "download", "discard", "install"}
 
 names = set()
 for line in (root / "scripts/sources.lock").read_text().splitlines():

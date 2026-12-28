@@ -23,6 +23,12 @@ roots=("$PWD"/build_dir/target-*/root-*)
 [[ ${#roots[@]} == 1 && -d "${roots[0]}" ]]
 root=${roots[0]}
 cmp "$out/revision" "$root/etc/xwrt_version"
+if [[ -n "${XWRT_RELEASE_TAG:-}" ]]; then
+	printf '%s\n' "$XWRT_RELEASE_TAG" | cmp - "$root/usr/share/xwrt-ota/tag"
+	cp "$root/usr/share/xwrt-ota/tag" "$out/ota.tag"
+	cp "$root/usr/share/xwrt-ota/release.pub" "$out/ota.pub"
+	cp "${targets[0]}/profiles.json" "$out/"
+fi
 if LC_ALL=C grep -ralF -- "$PWD/" "$root" "$out" >&2; then
 	echo "Build directory embedded in release files" >&2
 	exit 1
@@ -125,7 +131,7 @@ require_one() { [[ $# == 1 && -s "$1" ]]; }
 require_one *.manifest
 cp *.manifest "$out/"
 for pkg in luci-ssl-openssl px5g-openssl ucode-mod-zlib luci-app-novax-devices luci-app-vantage luci-theme-vantage luci-app-onboarding \
-	luci-app-v6dns-policy luci-app-passwall ip-bridge bind-dig dnsmasq-full chinadns-ng mosdns ca-bundle sing-box \
+	luci-app-xwrt-ota usign luci-app-v6dns-policy luci-app-passwall ip-bridge bind-dig dnsmasq-full chinadns-ng mosdns ca-bundle sing-box \
 	geoview v2ray-geoip v2ray-geosite firewall4; do
 	grep -q "^$pkg - " *.manifest
 done

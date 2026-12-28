@@ -13,6 +13,7 @@ output/
 # Local private environment overrides
 .env
 .env.local
+*.sec
 
 # Local temporary and OS files
 .DS_Store

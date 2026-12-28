@@ -31,7 +31,7 @@ case "${1:-help}" in
 		for dir in "$src"/package/luci-app-*/root/usr/share/ucode/novax; do
 			lib+=(-L "${dir%/*}/*.uc")
 		done
-		for file in "$src"/package/luci-app-*/root/usr/share/{rpcd/ucode/luci.*,novax-devices/apply.uc,onboarding/import.uc,v6dns-policy/gen-config.uc} \
+		for file in "$src"/package/luci-app-*/root/usr/share/{rpcd/ucode/luci.*,novax-devices/apply.uc,onboarding/import.uc,v6dns-policy/gen-config.uc,xwrt-ota/worker.uc} \
 				"$src"/package/luci-app-novax-fanctrl/root/usr/sbin/fanctrl-daemon; do
 			ucode "${lib[@]}" -c -o /dev/null "$file"
 		done

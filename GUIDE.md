@@ -108,6 +108,10 @@ PPPoE 在拨号时获取 DNS 地址，保持 `peerdns=0`，不改写系统解析
 
 LuCI 使用 Vantage，[首页](luci/overview.js) 汇总网络、负载、连接跟踪和 DNS 状态，切到后台时暂停轮询。[uHTTPd](patches/uhttpd/100-luci-gzip.patch) 为静态资源设置版本化缓存，按需发送预压缩的 JS 和 CSS。
 
+## 在线升级
+
+正式版本在「系统 → 在线升级」中检查、下载并校验 GitHub Release 固件，确认后由系统自带的 `sysupgrade` 安装。首次接入需手动安装包含发布公钥和正式版本号的固件。发布者参见 [独立 LuCI 应用与签名发版步骤](packages/luci-app-xwrt-ota/README.md)。
+
 ## 构建与验收
 
 Linux 主机需安装 OpenWrt 构建依赖、Python 3 和 qemu-utils。源码检查另需 Node.js。构建脚本只打包当前 Git 提交，每次使用新目录。

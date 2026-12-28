@@ -1,0 +1,7 @@
+{
+	"luci-app-xwrt-ota": {
+		"description": "Manage signed XWRT firmware upgrades",
+		"read":  { "ubus": { "luci.xwrt_ota": [ "status" ] } },
+		"write": { "ubus": { "luci.xwrt_ota": [ "check", "download", "discard", "install" ] } }
+	}
+}

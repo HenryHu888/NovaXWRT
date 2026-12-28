@@ -1,0 +1,8 @@
+{
+	"admin/system/xwrt-ota": {
+		"title": "Online Upgrade",
+		"order": 69,
+		"action": { "type": "view", "path": "xwrt-ota/index" },
+		"depends": { "acl": [ "luci-app-xwrt-ota" ] }
+	}
+}

@@ -1,0 +1,81 @@
+'use strict';
+
+import { readfile, access, stat, open, unlink, writefile, rename } from 'fs';
+import { connect } from 'ubus';
+
+const app = '/usr/share/xwrt-ota/';
+const run = '/var/run/xwrt-ota/';
+
+// Recover SIGKILL / OOM exits which bypass the shell trap. A stalled network
+// still owns the lock. Never touch an image already handed to sysupgrade.
+function job_phase() {
+	let active = [ 'checking', 'downloading', 'verifying', 'confirming' ];
+	let phase = trim(readfile(run + 'phase') || 'idle');
+	if (!(phase in active)) return phase;
+
+	let lock = open(run + 'lock', 'r');
+	if (lock?.lock('xn')) {
+		// The worker may have completed while this RPC was acquiring the lock.
+		phase = trim(readfile(run + 'phase') || 'idle');
+		if (phase in active) {
+			for (let file in [ 'firmware.bin', 'can_keep', 'selected.json', 'image.gpt', 'image.meta', 'ota.json', 'ota.json.sig' ])
+				unlink(run + file);
+			phase = 'interrupted';
+			if (writefile(run + 'phase.new', phase) === length(phase))
+				rename(run + 'phase.new', run + 'phase');
+		}
+	}
+	if (lock) lock.close();
+	return phase;
+}
+
+function status() {
+	let ub = connect();
+	let board = ub?.call('system', 'board', {}) || {};
+	if (ub) ub.disconnect();
+	let current = trim(readfile(app + 'tag') || '');
+	let phase = job_phase();
+	let release = null;
+	let data = readfile(run + 'selected.json', 32768);
+	if (data) {
+		try { release = json(data); }
+		catch (e) { phase = 'invalid'; }
+	}
+	return {
+		phase: phase, current: current, model: board.model || board.board_name || '',
+		revision: trim(readfile('/etc/xwrt_version') || ''),
+		configured: !!current && access(app + 'release.pub'),
+		release: release, received: stat(run + 'firmware.bin')?.size || 0,
+		can_keep: phase == 'ready' && access(run + 'can_keep')
+	};
+}
+
+// The worker takes the lock and publishes its initial phase before returning.
+// Only a digest and a fixed action can cross this interface.
+function launch(action, req) {
+	let argv = [ '/bin/sh', app + 'worker.sh', action ];
+	if (req) {
+		let id = req.args.id;
+		if (type(id) != 'string' || length(id) != 64 || !match(id, /^[a-f0-9]{64}$/))
+			return { ok: false };
+		push(argv, id);
+	}
+	return { ok: system(argv) === 0 };
+}
+
+return {
+	'luci.xwrt_ota': {
+		status: { call: status },
+		check: { call: () => launch('check') },
+		download: { args: { id: '' }, call: req => launch('download', req) },
+		discard: { args: { id: '' }, call: req => launch('discard', req) },
+		install: {
+			args: { id: '', mode: '' },
+			call: function(req) {
+				if (req.args.mode === 'keep') return launch('keep', req);
+				if (req.args.mode === 'reset') return launch('reset', req);
+				return { ok: false };
+			}
+		}
+	}
+};

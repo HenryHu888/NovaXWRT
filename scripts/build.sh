@@ -9,6 +9,7 @@ dir=${2:?new directory required}
 
 if [[ $# == 2 ]]; then
 	rev=$(git -C "$project" rev-parse --verify 'HEAD^{commit}')
+	export XWRT_RELEASE_TAG=${XWRT_RELEASE_TAG:-$(git -C "$project" tag --points-at "$rev" --list 'v????.??.??-r*')}
 	mkdir -p "$(dirname "$dir")"
 	mkdir "$dir"
 	dir=$(realpath "$dir")
@@ -21,6 +22,12 @@ fi
 rev=$3
 work=$(realpath "$dir")
 [[ "$project" == "$work/custom" ]]
+if [[ -n "${XWRT_RELEASE_TAG:-}" ]]; then
+	[[ "$XWRT_RELEASE_TAG" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}-r[1-9][0-9]{0,5}$ ]] ||
+		{ echo "Expected a single XWRT tag vYYYY.MM.DD-rN" >&2; exit 2; }
+	[[ -s "$project/packages/luci-app-xwrt-ota/root/usr/share/xwrt-ota/release.pub" ]] ||
+		{ echo "Missing XWRT OTA public key. See packages/luci-app-xwrt-ota/README.md" >&2; exit 2; }
+fi
 jobs=${JOBS:-$(nproc)}
 [[ "$jobs" =~ ^[1-9][0-9]{0,2}$ ]] || exit 2
 flags=()
@@ -45,6 +52,9 @@ printf 'Building %s %s in %s with %s jobs\n' "$target" "$rev" "$work" "$jobs"
 "$project/scripts/sources.sh" "$work"
 cd "$work/src"
 "$project/scripts/apply-patches.sh" "$PWD" ../ext
+if [[ -n "${XWRT_RELEASE_TAG:-}" ]]; then
+	printf '%s\n' "$XWRT_RELEASE_TAG" > package/luci-app-xwrt-ota/root/usr/share/xwrt-ota/tag
+fi
 "$project/scripts/prepare-files.sh" "$target" "$PWD"
 cp "$project/configs/$target.config" .config
 printf '%s\n' "$rev" > files/etc/xwrt_version
