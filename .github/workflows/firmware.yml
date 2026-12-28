@@ -1,0 +1,143 @@
+name: XWRT firmware
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    if: github.repository == 'HenryHu888/XWRT' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          day=$(TZ=Asia/Shanghai date -d "$created" +%Y.%m.%d)
+          echo "tag=v$day-r$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [mt3600be, x86_64]
+    env:
+      XWRT_RELEASE_TAG: ${{ needs.version.outputs.tag }}
+      TARGET: ${{ matrix.target }}
+      CCACHE_MAXSIZE: 1536M
+      CCACHE_COMPILERCHECK: content
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare the hosted runner
+        run: |
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential gcc-multilib g++-multilib binutils bison flex gawk gettext \
+            libncurses-dev libssl-dev libelf-dev libdw-dev libzstd-dev liblzma-dev \
+            libbz2-dev libtool-bin libgmp-dev libmpc-dev libmpfr-dev libffi-dev \
+            python3-dev python3-setuptools python3-pyelftools python3-venv \
+            clang llvm lld cmake ninja-build autopoint automake autoconf pkg-config \
+            rsync file wget curl unzip zip zlib1g-dev bzip2 xz-utils zstd swig \
+            texinfo help2man time qemu-utils ccache cpio dosfstools mtools gperf \
+            uuid-dev libreadline-dev device-tree-compiler
+          df -h "$RUNNER_TEMP"
+          python3 tests/check-source.py
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/cache/${{ matrix.target }}/dl
+            ${{ runner.temp }}/cache/${{ matrix.target }}/ccache
+            ${{ runner.temp }}/cache/${{ matrix.target }}/go-build
+          key: xwrt-v1-${{ matrix.target }}-${{ hashFiles('scripts/sources.lock', format('configs/{0}.config', matrix.target)) }}
+          restore-keys: xwrt-v1-${{ matrix.target }}-
+
+      - name: Build and verify ${{ matrix.target }} for ${{ env.XWRT_RELEASE_TAG }}
+        run: |
+          XWRT_CACHE_DIR="$RUNNER_TEMP/cache"
+          JOBS=$(nproc)
+          GOROOT_BOOTSTRAP=$(go env GOROOT)
+          export XWRT_CACHE_DIR JOBS GOROOT_BOOTSTRAP
+          scripts/build.sh "$TARGET" "$RUNNER_TEMP/xwrt"
+          du -sh "$XWRT_CACHE_DIR/$TARGET"/*
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ runner.temp }}/xwrt/output/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+          overwrite: true
+
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    environment: ota-release
+    permissions:
+      contents: write
+    concurrency:
+      group: xwrt-release
+      queue: max
+    env:
+      XWRT_RELEASE_TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/outputs
+
+      - name: Verify both builds and compile the OpenWrt signing tool
+        run: |
+          for target in mt3600be x86_64; do
+            dir="$RUNNER_TEMP/outputs/$target"
+            (cd "$dir" && sha256sum --strict -c SHA256SUMS)
+            test "$(cat "$dir/revision")" = "$GITHUB_SHA"
+            test "$(cat "$dir/ota.tag")" = "$XWRT_RELEASE_TAG"
+            cmp "$dir/ota.pub" packages/luci-app-xwrt-ota/root/usr/share/xwrt-ota/release.pub
+          done
+          usign="$RUNNER_TEMP/usign"
+          git init -q "$usign"
+          git -C "$usign" fetch -q --depth=1 https://github.com/openwrt/usign.git c4c72b1b07945ee192361dc751291a7c98d6adcd
+          git -C "$usign" checkout -q --detach FETCH_HEAD
+          cmake -S "$usign" -B "$usign/build"
+          cmake --build "$usign/build"
+          git log -1 --format=%s | python3 -c 'import sys; print(sys.stdin.read().strip()[:900])' > "$RUNNER_TEMP/notes"
+
+      - name: Sign and verify the OTA manifest
+        env:
+          XWRT_OTA_KEY: ${{ secrets.XWRT_OTA_KEY }}
+        run: |
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "${XWRT_OTA_KEY:?Missing OTA signing key}" > "$key"
+          unset XWRT_OTA_KEY
+          python3 -I scripts/release-ota.py --usign "$RUNNER_TEMP/usign/build/usign" \
+            --key "$key" --notes "$RUNNER_TEMP/notes" --out "$RUNNER_TEMP/release" \
+            "$RUNNER_TEMP/outputs/mt3600be" "$RUNNER_TEMP/outputs/x86_64"
+
+      - name: Publish complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-release.sh
