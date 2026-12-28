@@ -93,95 +93,78 @@ func TestXWRTISPRules(t *testing.T) {
 
 func TestXWRTISPSelection(t *testing.T) {
 	var m wanManager
-	paths := testWAN()
 	now := time.Now()
+	paths := testWAN()
+	second := wanLease{netip.MustParseAddr("223.6.6.6"), "eth1"}
+	paths = []wanLease{paths[0], second, paths[1]}
 	m.install(paths, now.Add(40*time.Second))
-	if m.preferred(now) != 4 {
-		t.Fatal("cold start")
-	}
-	run := func(n int, v4, v6 time.Duration) (int, int) {
-		a, b := 0, 0
-		for i := 0; i < n; i++ {
-			p := m.pick(now)
-			if p == nil {
-				t.Fatal("unexpected exhaustion")
-			}
-			d := v4
-			if p.ip.Is4() {
-				a++
-			} else {
-				b++
-				d = v6
-			}
-			now = now.Add(d)
-			if !m.finish(p, now, d, true, false) {
-				t.Fatal("lost reply")
-			}
+	for i := 0; i < 64; i++ {
+		p, more := m.pick(now)
+		if p == nil || p.wanLease != paths[0] || !more || !m.finish(p, now, true, false) {
+			t.Fatal("unexpected sampling", i)
 		}
-		return a, b
 	}
-	if a, b := run(64, 6*time.Millisecond, 5500*time.Microsecond); a < 55 || b < 3 || m.preferred(now) != 4 {
-		t.Fatal("close tie", a, b)
+	for i, w := range paths {
+		p, more := m.pick(now)
+		if p == nil || p.wanLease != w || more != (i < 2) {
+			t.Fatal("wrong failover order", i)
+		}
+		m.finish(p, now, false, false)
+		m.install(paths, now.Add(40*time.Second))
 	}
-	run(64, 24*time.Millisecond, 5*time.Millisecond)
-	if m.preferred(now) != 6 {
-		t.Fatal("did not switch to faster IPv6")
+	if m.preferred(now) != 0 {
+		t.Fatal("no usable resolvers")
 	}
-	m.install(paths, now.Add(40*time.Second))
-	if m.preferred(now) != 6 {
-		t.Fatal("lost samples on refresh")
+	now = now.Add(3 * time.Second)
+	old, _ := m.pick(now)
+	if old == nil || old.wanLease != paths[0] {
+		t.Fatal("IPv4 did not recover")
 	}
-	run(96, 4*time.Millisecond, 25*time.Millisecond)
+	m.install(paths[2:], now.Add(40*time.Second))
+	if m.finish(old, now, true, false) || m.preferred(now) != 6 {
+		t.Fatal("withdrawn IPv4 accepted")
+	}
+	m.install(paths[:1], now.Add(40*time.Second))
 	if m.preferred(now) != 4 {
-		t.Fatal("did not recover IPv4")
-	}
-	old := m.pick(now)
-	paths[0].device = "eth2"
-	m.install(paths, now.Add(40*time.Second))
-	if m.finish(old, now, time.Millisecond, true, false) {
-		t.Fatal("accepted a withdrawn interface")
-	}
-	fresh := m.pick(now)
-	if fresh.device != "eth2" {
-		t.Fatal("new link was not sampled")
+		t.Fatal("IPv4 only")
 	}
 	m.install(nil, time.Time{})
-	if m.finish(fresh, now, time.Millisecond, true, false) || m.preferred(now) != 0 {
-		t.Fatal("late reply")
+	if m.preferred(now) != 0 {
+		t.Fatal("all withdrawn")
 	}
 }
 func TestXWRTISPCooldown(t *testing.T) {
 	var m wanManager
 	now := time.Now()
 	m.install(testWAN(), now.Add(40*time.Second))
-	p := m.pick(now)
+	p, _ := m.pick(now)
 	if p == nil || !p.ip.Is4() {
 		t.Fatal("expected IPv4")
 	}
-	m.finish(p, now, time.Millisecond, false, true)
+	m.finish(p, now, false, true)
 	if m.preferred(now) != 4 {
 		t.Fatal("caller cancellation penalized resolver")
 	}
-	p = m.pick(now)
-	m.finish(p, now, 60*time.Millisecond, false, false)
+	p, _ = m.pick(now)
+	m.finish(p, now, false, false)
 	if m.preferred(now) != 6 {
 		t.Fatal("failed primary preferred")
 	}
-	p = m.pick(now)
-	m.finish(p, now, 60*time.Millisecond, false, false)
-	if m.pick(now) != nil || m.preferred(now) != 0 {
+	p, _ = m.pick(now)
+	m.finish(p, now, false, false)
+	if p, _ := m.pick(now); p != nil || m.preferred(now) != 0 {
 		t.Fatal("failed paths not cooling")
 	}
 	now = now.Add(3 * time.Second)
-	p = m.pick(now)
+	p, _ = m.pick(now)
 	if p == nil || !p.ip.Is4() {
 		t.Fatal("recovery")
 	}
-	m.finish(p, now, time.Millisecond, false, false)
+	m.finish(p, now, false, false)
 	if m.preferred(now.Add(4*time.Second)) != 6 {
 		t.Fatal("repeated failure backoff")
 	}
-	if m.pick(now.Add(40*time.Second)) != nil {
+	if p, _ := m.pick(now.Add(40 * time.Second)); p != nil {
 		t.Fatal("expired lease")
 	}
 }
@@ -196,9 +179,9 @@ func TestXWRTISPConcurrentRefresh(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 256; j++ {
-				p := m.pick(time.Now())
+				p, _ := m.pick(time.Now())
 				if p != nil {
-					m.finish(p, time.Now(), time.Millisecond, true, false)
+					m.finish(p, time.Now(), true, false)
 				}
 				m.preferred(time.Now())
 			}

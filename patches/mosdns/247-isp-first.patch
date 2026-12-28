@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/plugin/executable/forward/isp_linux.go
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,261 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package fastforward
 +
@@ -176,34 +176,50 @@
 +	if ctx.Err() != nil || !s.eligible(c) {
 +		return nil
 +	}
-+	start := time.Now()
-+	w := s.wan.pick(start)
-+	if w == nil {
-+		return nil
++	// Share the original 60 ms budget across sequential attempts.
++	end := time.Now().Add(60 * time.Millisecond)
++	attempted := false
++	for i := 0; i < 4 && ctx.Err() == nil; i++ {
++		now := time.Now()
++		w, more := s.wan.pick(now)
++		if w == nil || !now.Before(end) {
++			break
++		}
++		attempted = true
++		limit := end
++		if more && end.Sub(now) > 20*time.Millisecond {
++			limit = now.Add(20 * time.Millisecond)
++		}
++		attempt, cancel := context.WithDeadline(ctx, limit)
++		r := s.lookup(attempt, c.QQuestion(), &w.wanLease)
++		cancel()
++		family := "ipv6"
++		if w.ip.Is4() {
++			family = "ipv4"
++		}
++		if !s.wan.finish(w, time.Now(), r != nil, ctx.Err() != nil) {
++			s.attempts.WithLabelValues(family, "fallback").Inc()
++			if !more {
++				break
++			}
++			continue
++		}
++		s.attempts.WithLabelValues(family, "accepted").Inc()
++		s.accepted.Inc()
++		r.Id = c.Q().Id
++		r.Extra = nil
++		r.Ns = nil
++		r.AuthenticatedData = false
++		c.SetUpstreamSelected(w.ip.String(), "UDP", "isp", "upstream_domestic_doh")
++		return r
 +	}
-+	r := s.lookup(ctx, c.QQuestion(), &w.wanLease)
-+	now := time.Now()
-+	family := "ipv6"
-+	if w.ip.Is4() {
-+		family = "ipv4"
-+	}
-+	if !s.wan.finish(w, now, now.Sub(start), r != nil, ctx.Err() != nil) {
-+		s.attempts.WithLabelValues(family, "fallback").Inc()
++	if attempted {
 +		s.failed.Inc()
-+		return nil
 +	}
-+	s.attempts.WithLabelValues(family, "accepted").Inc()
-+	s.accepted.Inc()
-+	r.Id = c.Q().Id
-+	r.Extra = nil
-+	r.Ns = nil
-+	r.AuthenticatedData = false
-+	c.SetUpstreamSelected(w.ip.String(), "UDP", "isp", "upstream_domestic_doh")
-+	return r
++	return nil
 +}
 +func (s *ispSource) lookup(ctx context.Context, q dns.Question, w *wanLease) *dns.Msg {
-+	ctx, cancel := context.WithTimeout(ctx, 60*time.Millisecond)
-+	defer cancel()
++
 +	dial := net.Dialer{Control: func(_, _ string, rc syscall.RawConn) error {
 +		var err error
 +		if e := rc.Control(func(fd uintptr) {
@@ -471,7 +487,7 @@
 +}
 --- /dev/null
 +++ b/plugin/executable/forward/isp_pick_linux.go
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,95 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package fastforward
 +
@@ -481,21 +497,18 @@
 +	"time"
 +)
 +
-+// A path belongs to one device/address pair. Only the lease is immutable.
-+// All sampling state is protected by wanManager.mu, never held during I/O.
++// parseWAN delivers all IPv4 resolvers first, in the order supplied by the ISP.
 +type ispPath struct {
 +	wanLease
-+	rtt                        time.Duration
-+	used, retry                time.Time
-+	samples, pending, failures int
++	retry    time.Time
++	failures int
 +}
 +type wanManager struct {
-+	mu       sync.Mutex
-+	paths    []*ispPath
-+	until    time.Time
-+	requests uint64
-+	cancel   context.CancelFunc
-+	done     chan struct{}
++	mu     sync.Mutex
++	paths  []*ispPath
++	until  time.Time
++	cancel context.CancelFunc
++	done   chan struct{}
 +}
 +
 +func (m *wanManager) install(leases []wanLease, until time.Time) {
@@ -514,40 +527,28 @@
 +	}
 +	m.paths = next
 +	m.until = until
-+	if len(next) == 0 {
-+		m.requests = 0
-+	}
 +}
 +
-+func (p *ispPath) score() time.Duration {
-+	// Near ties favor IPv4. A sustained advantage of over 1 ms (10% on
-+	// longer links) lets IPv6 win. Do not pin an address from a benchmark.
-+	if p.ip.Is4() {
-+		return p.rtt
-+	}
-+	return p.rtt + max(time.Millisecond, p.rtt/10)
-+}
-+
-+func (m *wanManager) best(now time.Time) *ispPath {
-+	if !now.Before(m.until) {
-+		return nil
-+	}
-+	var best *ispPath
-+	for _, p := range m.paths {
-+		if now.Before(p.retry) {
-+			continue
-+		}
-+		if best == nil || (p.samples != 0 && (best.samples == 0 || p.score() < best.score())) {
-+			best = p
++// Skip only unavailable resolvers. No sampling, races or timing estimates.
++func (m *wanManager) pick(now time.Time) (first *ispPath, more bool) {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	if now.Before(m.until) {
++		for _, p := range m.paths {
++			if now.Before(p.retry) {
++				continue
++			}
++			if first != nil {
++				return first, true
++			}
++			first = p
 +		}
 +	}
-+	return best
++	return first, false
 +}
 +
 +func (m *wanManager) preferred(now time.Time) int {
-+	m.mu.Lock()
-+	defer m.mu.Unlock()
-+	p := m.best(now)
++	p, _ := m.pick(now)
 +	if p == nil {
 +		return 0
 +	}
@@ -557,44 +558,11 @@
 +	return 6
 +}
 +
-+// Use a single real eligible cache miss to sample, never send a second copy.
-+// Seed each resolver twice, then sample the least recently used alternative
-+// every 16th request. In-flight samples count during bursts.
-+func (m *wanManager) pick(now time.Time) *ispPath {
-+	m.mu.Lock()
-+	defer m.mu.Unlock()
-+	best := m.best(now)
-+	if best == nil {
-+		return nil
-+	}
-+	m.requests++
-+	var cold, trial *ispPath
-+	for _, p := range m.paths {
-+		if now.Before(p.retry) {
-+			continue
-+		}
-+		if n := p.samples + p.pending; n < 2 && (cold == nil || n < cold.samples+cold.pending) {
-+			cold = p
-+		}
-+		if p != best && p.pending == 0 && (trial == nil || p.used.Before(trial.used)) {
-+			trial = p
-+		}
-+	}
-+	if cold != nil {
-+		best = cold
-+	} else if trial != nil && m.requests%16 == 0 {
-+		best = trial
-+	}
-+	best.used = now
-+	best.pending++
-+	return best
-+}
-+
 +// Ignore cancelled work and refuse late replies from a withdrawn lease.
-+func (m *wanManager) finish(p *ispPath, now time.Time, rtt time.Duration, ok, cancelled bool) bool {
++func (m *wanManager) finish(p *ispPath, now time.Time, ok, cancelled bool) bool {
 +	m.mu.Lock()
 +	defer m.mu.Unlock()
-+	p.pending--
++
 +	if cancelled || !now.Before(m.until) {
 +		return false
 +	}
@@ -611,14 +579,6 @@
 +		}
 +		p.failures = 0
 +		p.retry = time.Time{}
-+		if p.samples == 0 {
-+			p.rtt = rtt
-+		} else {
-+			// Bound a single slow miss, but follow sustained changes.
-+			sample := min(rtt, 2*p.rtt+4*time.Millisecond)
-+			p.rtt += (sample - p.rtt) / time.Duration(min(p.samples+1, 8))
-+		}
-+		p.samples++
 +		return true
 +	}
 +	return false
