@@ -107,6 +107,7 @@ if (proxy_required) {
 let overrides = [];
 let forwards = [], custom = {};
 let allow_aaaa_rules = [];
+let allow_hosts = [];
 let force_ipv6_rules = [];
 let static_ip6_entries = [];
 let rebind_domains = [];
@@ -172,6 +173,7 @@ cur.foreach('v6dns_policy', 'whitelist_domain', function(s) {
 	let mtype = (s.match_type === 'full') ? 'full' : 'domain';
 	let expr = rule_expr(mtype, dom);
 	push(allow_aaaa_rules, expr);
+	push(allow_hosts, dom);
 	if (s.force_ipv6 === '1')
 		push(force_ipv6_rules, expr);
 });
@@ -366,6 +368,10 @@ push(y, '    type: xwrt_ipv6');
 push(y, '    args:');
 push(y, '      allowed: ipv6_allowed_domains');
 push(y, '      forced: force_ipv6_domains');
+// Only the literal names entered by the administrator can be looked up.
+// Descendants of suffix rules still require an observed answer.
+if (managed && length(allow_hosts))
+	push(y, '      hosts: ' + yaml_str(uniq(allow_hosts)));
 push(y, '');
 
 function sequence(name) {

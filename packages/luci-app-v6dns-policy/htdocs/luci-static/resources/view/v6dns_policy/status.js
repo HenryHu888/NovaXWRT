@@ -108,7 +108,7 @@ return view.extend({
 				nx.section(t('运行状态', 'Status'), [status, sets], [], 'resolver'),
 				nx.section(t('诊断', 'Diagnostics'), [E('div', { 'class': 'nx-tools' }, [query, test]), out, notice,
 					E('details', {}, [E('summary', {}, [t('维护', 'Maintenance')]),
-						E('div', { 'class': 'nx-actions' }, [action(t('重载策略', 'Reload policies'), apply), action(t('清空缓存与动态列表', 'Flush cache and dynamic list'), flush)])])
+						E('div', { 'class': 'nx-actions' }, [action(t('重载策略', 'Reload policies'), apply), action(t('清空缓存并重建动态列表', 'Flush cache and rebuild dynamic list'), flush)])])
 				])
 			])
 		]);

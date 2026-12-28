@@ -53,7 +53,10 @@ function forget(lines, set, clients) {
 	let rows = json(f.read('all')).nftables;
 	assert(f.close() == 0, 'Cannot inspect DNS bindings');
 	for (let row in rows) for (let el in row?.set?.elem) {
-		let pair = (el?.elem?.val ?? el)?.concat;
+		// Plain elements use concat directly. Keep the fallback separate
+		// from the optional chain for ucode's short-circuit evaluation.
+		let value = el?.elem?.val ?? el;
+		let pair = value?.concat;
 		if (clients[pair?.[0]] && iptoarr(pair[1]))
 			push(lines, 'destroy element inet xwrt ' + set + ' { ' + pair[0] + ' . ' + pair[1] + ' }');
 	}

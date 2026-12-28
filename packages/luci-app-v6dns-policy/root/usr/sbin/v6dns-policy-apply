@@ -50,6 +50,17 @@ wait_resolver() {
 	resolver_ready "$1"
 }
 
+# A new policy can prepare destinations as soon as the frontend answers.
+# Never hold the apply lock indefinitely when an upstream is offline.
+wait_targets() {
+	local ms
+	for ms in 50 100 200 400 800 1000; do
+		[ -e /var/run/xwrt-ipv6.pending ] || return 0
+		ucode -e "sleep($ms)" || break
+	done
+	[ ! -e /var/run/xwrt-ipv6.pending ] || log_msg "IPv6 allowlist resolution continues in background"
+}
+
 # Verify the packaged or updater-issued digest before either daemon loads
 # a list. Keep the last good snapshot on a partial update, then try ROM.
 select_list() {
@@ -87,7 +98,7 @@ stop_resolver() {
 	rm -f /tmp/mosdns_cache.dump
 	# No process can publish a stale answer once these bindings are removed.
 	/usr/sbin/xwrt-ipv6 flush || return 1
-	rm -f /var/run/xwrt-fake.dirty
+	rm -f /var/run/xwrt-fake.dirty /var/run/xwrt-ipv6.pending
 	rm -rf /var/run/xwrt-fake
 	mkdir -m 0700 /var/run/xwrt-fake
 }
@@ -371,6 +382,7 @@ do_apply() {
 		sync_dnsmasq_rebind "$mosdns_port" || return 1
 	fi
 	wait_resolver "$mosdns_port" || return 1
+	wait_targets
 	live="$(receipt)" || return 1
 	printf '%s\n' "$stamp:$live" > "$inputs" || return 1
 	publish_state "$result passwall_socks=$pw_active proxy_required=$pw_required" || return 1
@@ -383,7 +395,8 @@ do_flush() {
 	port="$(uci -q get v6dns_policy.global.mosdns_port || echo 5335)"
 	stop_resolver && start_resolver "$port" || return 1
 	sync_nft_static_set || return 1
-	log_msg "Flushed DNS cache and dynamic IPv6 allowlist"
+	wait_targets
+	log_msg "Flushed DNS cache and rebuilt configured IPv6 permissions"
 	return 0
 }
 

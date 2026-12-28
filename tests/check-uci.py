@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the shipped ucode with native UCI in an isolated temporary directory."""
+import json
 import os
 import subprocess
 import tempfile
@@ -251,6 +252,7 @@ config whitelist_domain
         assert "qname $ipv6_allowed_domains" in policy and "qtype 1 64 65" in policy
         guard = plugin("ipv6_policy")
         assert "type: xwrt_ipv6" in guard and "allowed: ipv6_allowed_domains" in guard and "forced: force_ipv6_domains" in guard
+        assert json.loads(guard.split("hosts:", 1)[1].splitlines()[0]) == ["dual.example.org"]
         assert "exec: nftset" not in yaml and "dump_file" not in yaml
         for entry in (["main", "china", "trust"] if active else ["main"]):
             listener = plugin(entry + "_sequence")

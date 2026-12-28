@@ -150,6 +150,9 @@ func doh(w http.ResponseWriter, r *http.Request) {
 		d[7] = 1
 		d = append(d, 0xc0, 0x0c, 0, 28, 0, 1, 0, 0, 0, 30, 0, 16,
 			0x3f, 0xff, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
+		if host == "dual.probe.audit.example.org" {
+			binary.BigEndian.PutUint32(d[len(d)-22:], 2)
+		}
 	}
 	w.Header().Set("Content-Type", "application/dns-message")
 	w.Write(d)

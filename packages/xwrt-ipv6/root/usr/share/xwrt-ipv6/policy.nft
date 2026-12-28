@@ -7,7 +7,9 @@ table inet xwrt {
 	set lan64 { type ipv6_addr; flags interval,timeout; }
 	set inbound6 { type ipv6_addr . inet_proto . inet_service; }
 	set ipv6_allow_static { type ipv6_addr; flags interval; auto-merge; }
-	set ipv6_allow_dyn { type ether_addr . ipv6_addr; flags timeout; }
+	# Native destinations change with the device's allowed AAAA answers.
+	# Only synthetic mappings below have a DNS-driven lifetime.
+	set ipv6_allow_dyn { type ether_addr . ipv6_addr; }
 	set fake_allow { type ether_addr . ipv4_addr; flags timeout; }
 	set hijack_dns { type inet_service; elements = { 53 }; }
 	set block_dot { type inet_service; elements = { 853 }; }

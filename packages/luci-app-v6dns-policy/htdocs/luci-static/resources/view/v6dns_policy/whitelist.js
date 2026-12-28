@@ -28,6 +28,7 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s1.option(form.Value, 'domain', _('Domain'));
+		o.description = nx.t('使用独立 DoH 时，请填写实际访问的完整主机名。XWRT 自动放行它解析到的公网 IPv6 地址。', 'For independent DoH, enter the full hostname you connect to. XWRT allows the public IPv6 addresses it resolves for that name.');
 		o.placeholder = 'service.example.internal';
 		o.datatype = 'hostname';
 		o.rmempty = false;

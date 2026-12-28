@@ -102,12 +102,26 @@ fresh() {
 v6() {
 	step "$1-v6"
 	test "$(uci get passwall.@global_forwarding[0].ipv6_tproxy)" = 1
+	if [ "$1" = normal ]; then
+		# No client has asked XWRT about this name. A client with its
+		# own resolver can already connect to the configured endpoint.
+		nft get element inet xwrt ipv6_allow_dyn "{ $client_mac . 3fff:0:1::1 }" >/dev/null
+		ip netns exec client ping -6 -c1 -W2 3fff:0:1::1 >/dev/null
+		passed first-native-without-client-dns
+	fi
 	nft flush set inet xwrt ipv6_allow_dyn
 	ip netns exec client dig +tries=1 +time=6 @"$gw" blocked.probe.audit.example.org AAAA >/tmp/denied
 	grep -q 'status: NOERROR' /tmp/denied
 	grep -q 'ANSWER: 0,' /tmp/denied
-	ip netns exec client dig +short +tries=1 +time=6 @"$gw" dual.probe.audit.example.org AAAA |grep -qx '3fff:0:1::1'
+	ip netns exec client dig +noall +answer +tries=1 +time=6 @"$gw" dual.probe.audit.example.org AAAA |
+		awk '$4=="AAAA" && $5=="3fff:0:1::1" && $2>0 && $2<=2 {ok=1} END {exit !ok}'
 	nft get element inet xwrt ipv6_allow_dyn "{ $client_mac . 3fff:0:1::1 }" >/dev/null
+	if [ "$1" = normal ]; then
+		# The client can reuse the address past TTL without another lookup.
+		sleep 3
+		nft get element inet xwrt ipv6_allow_dyn "{ $client_mac . 3fff:0:1::1 }" >/dev/null
+		ip netns exec client ping -6 -c1 -W2 3fff:0:1::1 >/dev/null
+	fi
 	nft list chain inet fw4 forward_lan |grep -q 'Reject-LAN-WAN-IPv6-Default'
 	passed "$1-v6"
 }
