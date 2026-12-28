@@ -47,6 +47,13 @@
  	d.query = ctx.query.Copy()
  	d.clientOpt = ctx.clientOpt
  
+@@ -515,3 +541,6 @@
+ 		opt.Hdr.Ttl |= doBit
+ 	}
+ }
++
++// RefreshKey carries only the refresh reason, never a name or client ID.
++type RefreshKey struct{}
 --- a/plugin/enabled_plugins.go
 +++ b/plugin/enabled_plugins.go
 @@ -64,6 +64,7 @@

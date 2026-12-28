@@ -198,6 +198,7 @@ config whitelist_domain
         run(dns, str(stage), str(int(active)), "1070")
         yaml = (stage / "mosdns-v6dns.yaml").read_text()
         assert 'udp://' not in yaml and 'geosite_' not in yaml and 'insecure' not in yaml
+        assert 'xwrt_isp' not in yaml and 'isp_exclude' not in yaml
         assert yaml.count('share_doh: true') == (4 if active else 2)
         assert ("socks5:" in yaml) == active
         assert ("exec: reject 2" in yaml) != active
@@ -286,6 +287,39 @@ config whitelist_domain
     yaml = generate(custom.replace('dns.example.org', '[2001:db8::1]'))
     assert 'dial_addr: "[2001:db8::1]:444"' in yaml
 
+    # Exercise the opt-in and preserve explicit DoH routes, including keywords.
+    original = good
+    pw = (temp / "passwall").read_text()
+    manual = ("config forward\n option match_type 'keyword'\n option domain 'manual'\n"
+              " option target_type 'domestic_doh'\n")
+    for profile in ("standard", "adaptive", "isp_first"):
+        good = original.replace("option enabled '1'", f"option enabled '1'\n option doh_profile '{profile}'", 1)
+        yaml = generate(manual + pinned, name=profile)
+        domestic = plugin("upstream_domestic_doh", yaml)
+        proxy = plugin("upstream_overseas_proxy", yaml)
+        assert "failover_ms: 150" in domestic and "socks5:" not in domestic
+        assert 'socks5: "127.0.0.1:1070"' in proxy and "xwrt_isp" not in proxy
+        assert "xwrt_isp" not in plugin("custom_3_doh", yaml)
+        assert "idle_timeout: 90" in plugin("custom_3_doh", yaml)
+        if profile == "isp_first":
+            assert yaml.count("xwrt_isp: true") == 1 and "xwrt_isp: true" in domestic
+            assert "failover_ms: 60" in proxy and "hedge_ms" not in yaml
+            assert yaml.count("idle_timeout: 300") == 4
+            assert "keyword:manual" in plugin("isp_exclude", yaml)
+            assert "domain:manual.example.org" in plugin("isp_exclude", yaml)
+            assert "xwrt_isp" not in generate("", "without_proxy", active="0")
+            for key, value, suffix in (("use_gfw_list", "1", "0"), ("chn_list", "direct", "proxy")):
+                (temp / "passwall").write_text(pw.replace(f"option {key} '{value}'", f"option {key} '{suffix}'"))
+                assert "xwrt_isp" not in generate("", "without_" + key)
+            (temp / "passwall").write_text(pw)
+            good = good.replace("option enabled '1'", "option enabled '0'", 1)
+            assert "xwrt_isp" not in generate("", "without_management")
+        else:
+            assert "xwrt_isp" not in yaml and "isp_exclude" not in yaml
+            assert ("hedge_ms: 45" if profile == "adaptive" else "hedge_ms: 20") in proxy
+    good = original
+    print("PASS K requires the managed split, excludes explicit routes and preserves encrypted profiles")
+
     for rule in [custom, *(custom.replace('https://dns.example.org:444/dns-query', u) for u in (
         'https://192.0.2.53/dns-%xx', '192.0.2.53', 'udp://192.0.2.53', 'tcp://192.0.2.53', 'https://host.invalid:65536/dns-query',
         'https://127.0.0.1:0/dns-query', 'https://1.2.3.456/dns-query')),
@@ -300,7 +334,7 @@ config whitelist_domain
                                 capture_output=True, cwd=temp, check=False)
         assert result.returncode != 0 and not (temp/"bad/mosdns-v6dns.yaml").exists(), rule
     for key, value in [('mosdns_port', n) for n in [53, 1070, 5336, 5337, 9091, 15353, 65536]] + [
-            ('cache_size', 9999999), ('lazy_cache_ttl', -1), ('cache_size', 'NaN')]:
+            ('cache_size', 9999999), ('lazy_cache_ttl', -1), ('cache_size', 'NaN'), ('doh_profile', 'typo')]:
         config.write_text(good.replace("option enabled '1'", f"option enabled '1'\n option {key} '{value}'", 1))
         result = subprocess.run([*ucode, str(temp/"test.uc"), str(temp/"bad"), "1", "1070"],
                                 capture_output=True, cwd=temp, check=False)

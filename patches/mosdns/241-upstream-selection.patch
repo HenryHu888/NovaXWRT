@@ -8,7 +8,7 @@
  	"time"
  
  	"github.com/IrineSistiana/mosdns/v5/coremain"
-@@ -48,12 +49,15 @@
+@@ -48,12 +49,16 @@
  
  const (
  	maxConcurrentQueries = 3
@@ -17,6 +17,7 @@
  )
  
  type Args struct {
++	ISP        bool             `yaml:"xwrt_isp"`
  	Upstreams  []UpstreamConfig `yaml:"upstreams"`
  	Concurrent int              `yaml:"concurrent"`
 +	HedgeMS    int              `yaml:"hedge_ms"`
@@ -24,7 +25,7 @@
  
  	// Global options.
  	Socks5       string `yaml:"socks5"`
-@@ -68,6 +72,7 @@
+@@ -68,6 +73,7 @@
  	Addr        string `yaml:"addr"` // Required.
  	DialAddr    string `yaml:"dial_addr"`
  	IdleTimeout int    `yaml:"idle_timeout"`
@@ -32,11 +33,25 @@
  
  	// Deprecated: This option has no affect.
  	// TODO: (v6) Remove this option.
-@@ -99,7 +104,11 @@
+@@ -88,6 +94,12 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if f.args.ISP {
++		if err := f.initISP(bp); err != nil {
++			_ = f.Close()
++			return nil, err
++		}
++	}
+ 	if err := f.RegisterMetricsTo(prometheus.WrapRegistererWithPrefix(PluginType+"_", bp.M().GetMetricsReg())); err != nil {
+ 		_ = f.Close()
+ 		return nil, err
+@@ -99,7 +111,12 @@
  var _ sequence.QuickConfigurableExec = (*Forward)(nil)
  
  type Forward struct {
 -	args *Args
++	isp       *ispSource
 +	preferred atomic.Uint32
 +	samples   atomic.Uint64
 +	raceUntil atomic.Uint64
@@ -45,7 +60,7 @@
  
  	logger       *zap.Logger
  	us           []*upstreamWrapper
-@@ -137,6 +146,14 @@
+@@ -137,6 +154,14 @@
  		utils.SetDefaultUnsignNum(&c.BootstrapVer, args.BootstrapVer)
  	}
  
@@ -60,7 +75,7 @@
  	for i, c := range args.Upstreams {
  		if len(c.Addr) == 0 {
  			return nil, fmt.Errorf("#%d upstream invalid args, addr is required", i)
-@@ -150,6 +167,7 @@
+@@ -150,6 +175,7 @@
  			SoMark:         c.SoMark,
  			BindToDevice:   c.BindToDevice,
  			IdleTimeout:    time.Duration(c.IdleTimeout) * time.Second,
@@ -68,7 +83,41 @@
  			EnablePipeline: c.EnablePipeline,
  			EnableHTTP3:    c.EnableHTTP3,
  			Bootstrap:      c.Bootstrap,
-@@ -238,103 +256,178 @@
+@@ -196,6 +222,14 @@
+ }
+ 
+ func (f *Forward) Exec(ctx context.Context, qCtx *query_context.Context) (err error) {
++	if f.isp != nil {
++		if r := f.isp.resolve(ctx, qCtx); r != nil {
++			qCtx.SetResponse(r)
++			qCtx.FromHosts = false
++			qCtx.FromArbitrary = false
++			return nil
++		}
++	}
+ 	r, err := f.exchange(ctx, qCtx, f.us)
+ 	if err != nil {
+ 		return err
+@@ -208,6 +242,9 @@
+ 
+ // QuickConfigureExec format: [upstream_tag]...
+ func (f *Forward) QuickConfigureExec(args string) (any, error) {
++	if len(args) == 0 && f.isp != nil {
++		return f, nil
++	}
+ 	var us []*upstreamWrapper
+ 	if len(args) == 0 { // No args, use all upstreams.
+ 		us = f.us
+@@ -232,109 +269,187 @@
+ }
+ 
+ func (f *Forward) Close() error {
++	if f.isp != nil {
++		f.isp.wan.stop()
++	}
+ 	for _, u := range f.us {
+ 		_ = u.Close()
+ 	}
  	return nil
  }
  
@@ -335,15 +384,91 @@
  func (f *Forward) setUpstream(qCtx *query_context.Context, u *upstreamWrapper) {
 --- a/plugin/executable/forward/utils.go
 +++ b/plugin/executable/forward/utils.go
-@@ -23,7 +23,6 @@
+@@ -21,9 +21,11 @@
+ 
+ import (
  	"context"
++	"crypto/tls"
++	"net/http/httptrace"
  	"time"
  
 -	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
++	"github.com/IrineSistiana/mosdns/v5/pkg/query_context"
  	"github.com/IrineSistiana/mosdns/v5/pkg/upstream"
  	"github.com/miekg/dns"
  	"github.com/prometheus/client_golang/prometheus"
-@@ -127,7 +126,9 @@
+@@ -31,13 +33,15 @@
+ )
+ 
+ type upstreamWrapper struct {
+-	idx             int
+-	u               upstream.Upstream
+-	cfg             UpstreamConfig
+-	queryTotal      prometheus.Counter
+-	errTotal        prometheus.Counter
+-	thread          prometheus.Gauge
+-	responseLatency prometheus.Histogram
++	idx                 int
++	u                   upstream.Upstream
++	cfg                 UpstreamConfig
++	sent                *prometheus.CounterVec
++	handshakes, resumed prometheus.Counter
++	queryTotal          prometheus.Counter
++	errTotal            prometheus.Counter
++	thread              prometheus.Gauge
++	responseLatency     prometheus.Histogram
+ 
+ 	connOpened prometheus.Counter
+ 	connClosed prometheus.Counter
+@@ -57,7 +61,10 @@
+ func newWrapper(idx int, cfg UpstreamConfig, pluginTag string) *upstreamWrapper {
+ 	lb := map[string]string{"upstream": cfg.Tag, "tag": pluginTag}
+ 	return &upstreamWrapper{
+-		cfg: cfg,
++		cfg:        cfg,
++		sent:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "sent_total", Help: "Successful HTTP request writes, including retries.", ConstLabels: lb}, []string{"reason"}),
++		handshakes: prometheus.NewCounter(prometheus.CounterOpts{Name: "tls_total", Help: "TLS handshake starts", ConstLabels: lb}),
++		resumed:    prometheus.NewCounter(prometheus.CounterOpts{Name: "resumed_total", Help: "Resumed TLS sessions", ConstLabels: lb}),
+ 		queryTotal: prometheus.NewCounter(prometheus.CounterOpts{
+ 			Name:        "query_total",
+ 			Help:        "The total number of queries processed by this upstream",
+@@ -95,7 +102,7 @@
+ 
+ func (uw *upstreamWrapper) registerMetricsTo(r prometheus.Registerer) error {
+ 	for _, collector := range [...]prometheus.Collector{
+-		uw.queryTotal,
++		uw.sent, uw.handshakes, uw.resumed, uw.queryTotal,
+ 		uw.errTotal,
+ 		uw.thread,
+ 		uw.responseLatency,
+@@ -120,6 +127,26 @@
+ 
+ func (uw *upstreamWrapper) ExchangeContext(ctx context.Context, m []byte) (*[]byte, error) {
+ 	uw.queryTotal.Inc()
++	if uw.cfg.ShareDoH && uw.cfg.Tag != "" {
++		kind, _ := ctx.Value(query_context.RefreshKey{}).(string)
++		if kind == "" {
++			kind = "miss"
++		}
++		sent := uw.sent.WithLabelValues(kind)
++		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
++			WroteRequest: func(info httptrace.WroteRequestInfo) {
++				if info.Err == nil {
++					sent.Inc()
++				}
++			},
++			TLSHandshakeStart: func() { uw.handshakes.Inc() },
++			TLSHandshakeDone: func(c tls.ConnectionState, e error) {
++				if e == nil && c.DidResume {
++					uw.resumed.Inc()
++				}
++			},
++		})
++	}
+ 
+ 	start := time.Now()
+ 	uw.thread.Inc()
+@@ -127,7 +154,9 @@
  	uw.thread.Dec()
  
  	if err != nil {
@@ -354,7 +479,7 @@
  	} else {
  		uw.responseLatency.Observe(float64(time.Since(start).Milliseconds()))
  	}
-@@ -151,9 +152,3 @@
+@@ -151,9 +180,3 @@
  	}
  	return nil
  }

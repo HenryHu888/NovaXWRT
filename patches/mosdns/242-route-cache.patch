@@ -456,7 +456,7 @@
  		p.startPrefetchLoop()
  	}
  
-@@ -211,78 +215,186 @@
+@@ -211,78 +215,191 @@
  	return nil
  }
  
@@ -647,6 +647,11 @@
 +	defer func() { <-c.refreshSlots; v.refreshing.Store(false) }()
 +	ctx, cancel := context.WithTimeout(context.Background(), defaultLazyUpdateTimeout)
 +	defer cancel()
++	kind := "lazy"
++	if prefetch {
++		kind = "prefetch"
++	}
++	ctx = context.WithValue(ctx, query_context.RefreshKey{}, kind)
 +	err := next.ExecNext(ctx, q)
 +	if err == nil && q.R() != nil && saveRespToCache(msgKey, q.R(), c.backend, c.args.LazyCacheTTL, v) {
  		c.updatedKey.Add(1)
@@ -695,7 +700,7 @@
  }
  
  func (c *Cache) startPrefetchLoop() {
-@@ -315,52 +427,23 @@
+@@ -315,52 +432,23 @@
  	}()
  }
  
@@ -765,7 +770,7 @@
  }
  
  func (c *Cache) Close() error {
-@@ -507,6 +590,7 @@
+@@ -507,6 +595,7 @@
  			Key:                 []byte(k),
  			CacheExpirationTime: cacheExpirationTime.Unix(),
  			MsgExpirationTime:   v.expirationTime.Unix(),

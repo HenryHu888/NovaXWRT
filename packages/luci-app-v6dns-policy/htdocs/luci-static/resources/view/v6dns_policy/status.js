@@ -25,6 +25,20 @@ return view.extend({
 			o.rmempty = false;
 			if (id !== 'enabled') o.depends('enabled', '1');
 		}
+		const profile = s.option(form.ListValue, 'doh_profile', t('上游 DNS 策略', 'Upstream DNS policy'),
+			t('选 K 后，运营商能看到国内名单内的普通 A 查询。仅在启用国内直连与 GFWList 且 WAN6 下发可用 DNS 时生效。失败或超过 60 毫秒改查国内 DoH。代理线路仍使用 DoH。',
+				'K exposes ordinary A queries for listed domestic domains to the ISP. It requires direct domestic routing, GFWList and a usable WAN6 resolver. Errors or a 60 ms timeout fall back to domestic DoH. Proxy DNS stays encrypted.'));
+		profile.value('standard', t('默认 · 全加密 DoH', 'Default · DoH only'));
+		profile.value('adaptive', t('I · 全加密 DoH，代理自适应', 'I · DoH only, adaptive backup'));
+		profile.value('isp_first', t('K · 国内运营商优先，代理加密', 'K · Domestic ISP first, proxy DoH'));
+		// Preserve advanced profiles configured by UCI when saving other settings.
+		const saved = uci.get('v6dns_policy', 'global', 'doh_profile');
+		if (['keepalive', 'fixed', 'fixed_alt', 'adaptive_alt', 'adaptive_hot'].includes(saved))
+			profile.value(saved, t('自定义', 'Advanced') + ' · ' + saved);
+		profile.default = 'standard';
+		profile.rmempty = false;
+		profile.retain = true;
+		profile.depends('enabled', '1');
 		const status = E('div', { 'class': 'nx-services' }), sets = E('div', { 'class': 'nx-sets' });
 		const notice = E('p', { 'class': 'nx-notice', role: 'status' });
 		function draw(st) {

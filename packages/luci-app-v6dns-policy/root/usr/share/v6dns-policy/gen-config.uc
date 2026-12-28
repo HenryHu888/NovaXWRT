@@ -76,6 +76,15 @@ function setting(name, fallback, low, high) {
 let cache_size = setting('cache_size', 16384, 1024, 262144);
 let lazy_ttl = setting('lazy_cache_ttl', 86400, 0, 86400);
 
+// Only the two built-in DoH pairs participate. Custom routes retain their
+// own resolver identity and original transport settings.
+let profile = cur.get('v6dns_policy', 'global', 'doh_profile') || 'standard';
+if (!(profile in ['standard', 'keepalive', 'fixed', 'adaptive', 'fixed_alt', 'adaptive_alt', 'adaptive_hot', 'isp_first']))
+	die('Invalid doh_profile');
+let fixed_backup = profile in ['fixed', 'fixed_alt', 'isp_first'];
+let alternate_ip = profile in ['fixed_alt', 'adaptive_alt'];
+let proxy_delay = fixed_backup ? 60 : (profile in ['adaptive', 'adaptive_alt', 'adaptive_hot'] ? 45 : 20);
+
 mkdir(stage_dir, 0755);
 mkdir(`${stage_dir}/rules`, 0755);
 
@@ -264,6 +273,20 @@ for (let name in ['proxy_endpoints', 'ipv6_allowed_domains', 'force_ipv6_domains
 	push(y, `      files: [${yaml_str(rules_runtime_dir + '/' + name + '.txt')}]`);
 }
 
+// K is opt-in. Never activate plaintext without the managed split and both
+// classification lists. Absence of a valid ISP lease just uses domestic DoH.
+let use_isp = profile == 'isp_first' && managed && proxy_required && chn_direct && use_gfw;
+// Explicit forward rules promise a particular resolver, even for CN names.
+// Apply the same exclusion to synthetic cache refreshes.
+if (use_isp && length(forwards)) {
+	push(y, '  - tag: isp_exclude');
+	push(y, '    type: domain_set');
+	push(y, '    args:');
+	push(y, '      exps:');
+	for (let fw in forwards)
+		push(y, '        - ' + yaml_str(fw.expr));
+}
+
 // Share a transport only when the HTTPS identity and pinned socket agree.
 function forward(name, servers, delay, proxy) {
 	push(y, `  - tag: ${name}`);
@@ -271,7 +294,9 @@ function forward(name, servers, delay, proxy) {
 	push(y, '    args:');
 	if (delay) {
 		push(y, '      concurrent: 2');
-		let timer = proxy ? 'hedge_ms' : 'failover_ms';
+		if (use_isp && name == 'upstream_domestic_doh')
+			push(y, '      xwrt_isp: true');
+		let timer = proxy && !fixed_backup ? 'hedge_ms' : 'failover_ms';
 		push(y, `      ${timer}: ${delay}`);
 	}
 	if (proxy)
@@ -279,8 +304,16 @@ function forward(name, servers, delay, proxy) {
 	push(y, '      upstreams:');
 	for (let server in servers) {
 		push(y, `        - addr: ${yaml_str(server.upstream)}`);
+		if (use_isp && delay) {
+			let tag = {
+				'223.5.5.5:443': 'ali', '1.12.12.12:443': 'tencent',
+				'1.1.1.1:443': 'cf', '8.8.8.8:443': 'google'
+			}[server.dial];
+			assert(tag, 'Unexpected managed resolver');
+			push(y, `          tag: ${tag}`);
+		}
 		push(y, `          dial_addr: ${yaml_str(server.dial)}`);
-		push(y, '          idle_timeout: 90');
+		push(y, delay && profile != 'standard' ? '          idle_timeout: 300' : '          idle_timeout: 90');
 		push(y, '          share_doh: true');
 	}
 }
@@ -297,8 +330,10 @@ function cache(name, size, ttl) {
 	push(y, `      lazy_cache_ttl: ${ttl}`);
 	push(y, '      coalesce_misses: true');
 	push(y, '      prefetch: true');
-	push(y, '      prefetch_min_hits: 8');
-	push(y, '      prefetch_before_expire: 10');
+	// Keep r24's 25% remaining-TTL guard, single-flight and retry budget.
+	let hot = profile == 'adaptive_hot' && name in ['domestic', 'proxy'];
+	push(y, hot ? '      prefetch_min_hits: 3' : '      prefetch_min_hits: 8');
+	push(y, hot ? '      prefetch_before_expire: 30' : '      prefetch_before_expire: 10');
 	push(y, '      prefetch_on_hit: true');
 }
 
@@ -315,10 +350,10 @@ for (let k in custom) {
 let shared = cache_size - custom_size * length(custom);
 let proxy_size = proxy_required ? int(shared / 2) : 0;
 cache('domestic', shared - proxy_size, lazy_ttl);
-forward('upstream_domestic_doh', [doh('223.5.5.5', 'dns.alidns.com'), doh('1.12.12.12')], 150, false);
+forward('upstream_domestic_doh', [doh(alternate_ip ? '223.6.6.6' : '223.5.5.5', 'dns.alidns.com'), doh('1.12.12.12')], 150, false);
 if (proxy_required) {
 	cache('proxy', proxy_size, lazy_ttl);
-	forward('upstream_overseas_proxy', [doh('1.1.1.1'), doh('8.8.8.8')], 20, true);
+	forward('upstream_overseas_proxy', [doh('1.1.1.1'), doh('8.8.8.8')], proxy_delay, true);
 }
 
 // Wrap each listener once. The same continuation serves real and synthetic

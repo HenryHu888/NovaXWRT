@@ -51,7 +51,7 @@
 
 在「IPv6 与 DNS 策略」里点「测试解析」，可以对比 dnsmasq 和 MosDNS 对同一域名的回答。这里也能看到运营商下发的前缀（PD）、定向 RA、FakeIP 和动态放行记录。
 
-XWRT 默认接管局域网的 TCP/UDP 53，拦截发往外网的 TCP/UDP 853。路由器通过 HTTPS 查询上游 DNS（DoH）并校验证书。设备自己开的 DoH、VPN 和没经过这台路由器的流量需要另行管理。
+XWRT 默认接管局域网的 TCP/UDP 53，拦截发往外网的 TCP/UDP 853。默认策略通过 HTTPS 查询上游 DNS（DoH）并校验证书。设备自己开的 DoH、VPN 和没经过这台路由器的流量需要另行管理。
 
 | 线路 | 上游与选择策略 |
 | --- | --- |
@@ -65,6 +65,22 @@ XWRT 默认接管局域网的 TCP/UDP 53，拦截发往外网的 TCP/UDP 853。�
 - **[DNS 缓存](patches/mosdns/242-route-cache.patch)**　解析线路和 IPv6 权限相同的设备可以共用结果，同时查同一个域名时还能合并请求。缓存时间扣除上游已经缓存的时长（HTTP `Age`）。查不到记录时，缓存时间还受 SOA 记录限制，这类答复和 AAAA 记录过期后都不再使用。
 - **[宽带重连](patches/mosdns/240-doh-transport.patch)**　直连 DoH 复用 HTTP/2 会话，限制同时进行的握手数。外网换 IP 时只关闭绑定旧地址的直连 DoH 连接。[PPPoE](patches/06-ppp-single-dhcpv6.patch) 完成 IPv6CP 协商后，由 `wan6` 维护唯一的 DHCPv6 客户端。
 - **[规则更新](patches/17-passwall-updates.patch)**　PassWall 默认每天 04:00 更新向导订阅，周一 05:20 更新域名、路由、GeoIP 和 GeoSite。规则下载后先校验再替换，域名表校验失败时沿用上次有效副本或固件内置版本。
+
+### 上游 DNS 策略
+
+进入「网络 → IPv6 与 DNS 策略」，在「局域网策略」里选择上游并保存应用。新安装保留全加密默认值。更改上游时会重建解析缓存与动态 IPv6 授权。
+
+| 选择 | UCI 值 | 国内缓存未命中 | 代理线路 |
+| --- | --- | --- | --- |
+| 默认 | `standard` | 国内 DoH | 自适应备用，参数 20 ms |
+| I | `adaptive` | 国内 DoH | 自适应备用，参数 45 ms |
+| [K](patches/mosdns/247-isp-first.patch) | `isp_first` | 符合条件的 A 记录先查运营商，异常或等待满 60 ms 后转国内 DoH | 先查 Cloudflare，出错或等待满 60 ms 后启用 Google |
+
+**K 的隐私取舍**　运营商可以看到走这条线路的域名，UDP 答复不具备 TLS 身份验证。只有本地 DNS 管理、PassWall 代理、国内直连和 GFWList 同时启用，且 `wan6` 提供可用的公网 IPv6 DNS 时，才尝试运营商。仅发送国内名单中的普通 IN A 查询，排除 GFWList、代理节点、用户代理和阻断名单、显式转发规则、DNSSEC 标志及客户端 EDNS 选项。代理与默认未分类流量继续使用代理 DoH。该路径不改变 AAAA、HTTPS、FakeIP 或设备授权策略。
+
+MosDNS 每 15 秒读取一次 `wan6` 状态。仅允许带专用标记的本机 root 套接字从指定接口向该解析器发出 UDP 53。只有一条有效的接口和目标地址组合，防火墙集合元素在 45 秒后过期。正常停止会撤销例外。WAN 不可用时保留国内 DoH。I 和 K 内置 DoH 的空闲超时为 300 秒，缓存与 TTL 沿用原策略。
+
+可通过 `uci get v6dns_policy.global.doh_profile` 查看选择。缺省等同于 `standard`。启用 K 后，在路由器上执行 `wget -qO- http://127.0.0.1:9091/metrics | grep '^mosdns_isp_'` 查看上游是否就绪，以及写入、采用和回退次数。切回全加密可选 I 或默认策略。安装新策略时应同步更新 MosDNS 至 5.3.4-r25 和策略生成器至 1.0.0-r8。
 
 ## 平台适配
 

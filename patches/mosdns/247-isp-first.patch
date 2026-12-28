@@ -1,0 +1,406 @@
+--- /dev/null
++++ b/plugin/executable/forward/isp_linux.go
+@@ -0,0 +1,222 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package fastforward
++
++import (
++	"context"
++	"errors"
++	"net"
++	"net/netip"
++	"strings"
++	"syscall"
++	"time"
++
++	"github.com/IrineSistiana/mosdns/v5/coremain"
++	"github.com/IrineSistiana/mosdns/v5/pkg/matcher/domain"
++	qc "github.com/IrineSistiana/mosdns/v5/pkg/query_context"
++	"github.com/IrineSistiana/mosdns/v5/plugin/data_provider"
++	"github.com/miekg/dns"
++	"github.com/prometheus/client_golang/prometheus"
++	"golang.org/x/sys/unix"
++)
++
++// Opt in only on the managed domestic pair. A missing, stale or invalid
++// lease disables plaintext. Reclassify even background requests.
++type ispSource struct {
++	cn, proxy, endpoints domain.Matcher[struct{}]
++	exclude              []domain.Matcher[struct{}]
++	wan                  wanManager
++	accepted             prometheus.Counter
++	sent                 *prometheus.CounterVec
++	failed               prometheus.Counter
++}
++
++func (f *Forward) initISP(bp *coremain.BP) error {
++	if bp.Tag() != "upstream_domestic_doh" || f.args.Socks5 != "" || len(f.us) != 2 {
++		return errors.New("ISP requires domestic DoH pair")
++	}
++	for _, u := range f.args.Upstreams {
++		if u.Socks5 != "" || !u.ShareDoH || u.InsecureSkipVerify || !strings.HasPrefix(u.Addr, "https://") || u.DialAddr == "" {
++			return errors.New("ISP requires direct verified DoH fallback")
++		}
++	}
++	s := &ispSource{}
++	for tag, dst := range map[string]*domain.Matcher[struct{}]{"chnlist": &s.cn, "gfwlist": &s.proxy, "proxy_endpoints": &s.endpoints} {
++		p, ok := bp.M().GetPlugin(tag).(data_provider.DomainMatcherProvider)
++		if !ok {
++			return errors.New("required classification missing: " + tag)
++		}
++		*dst = p.GetDomainMatcher()
++	}
++	for _, tag := range []string{"user_proxy", "user_block", "isp_exclude"} {
++		if plugin := bp.M().GetPlugin(tag); plugin != nil {
++			p, ok := plugin.(data_provider.DomainMatcherProvider)
++			if !ok {
++				return errors.New("invalid policy matcher: " + tag)
++			}
++			s.exclude = append(s.exclude, p.GetDomainMatcher())
++		}
++	}
++	s.sent = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "isp_sent_total", Help: "Successful UDP writes"}, []string{"reason"})
++	s.failed = prometheus.NewCounter(prometheus.CounterOpts{Name: "isp_fallback_total", Help: "ISP attempts falling back to DoH"})
++	reg := bp.M().GetMetricsReg()
++	if e := reg.Register(s.sent); e != nil {
++		return e
++	}
++	if e := reg.Register(s.failed); e != nil {
++		return e
++	}
++	s.accepted = prometheus.NewCounter(prometheus.CounterOpts{Name: "isp_accepted_total", Help: "Validated positive domestic A replies"})
++	if e := reg.Register(s.accepted); e != nil {
++		return e
++	}
++	if e := reg.Register(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "isp_ready", Help: "A current WAN6 DNS lease is installed"}, func() float64 {
++		if s.wan.active() != nil {
++			return 1
++		}
++		return 0
++	})); e != nil {
++		return e
++	}
++	s.wan.start()
++	f.isp = s
++	return nil
++}
++func public(ip netip.Addr) bool {
++	ip = ip.Unmap()
++	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" {
++		return false
++	}
++	for _, p := range blocked {
++		if p.Contains(ip) {
++			return false
++		}
++	}
++	return true
++}
++
++var blocked = []netip.Prefix{
++	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"),
++	netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"),
++	netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001:db8::/32"),
++}
++
++// Only accept a complete, connected, positive A answer. No authority,
++// glue or out-of-chain data from the plaintext resolver is cached.
++func validISP(r *dns.Msg, q dns.Question, id uint16) bool {
++	if r == nil || r.Id != id || !r.Response || r.Opcode != dns.OpcodeQuery || r.Truncated || r.Zero || r.CheckingDisabled || r.Rcode != dns.RcodeSuccess || !r.RecursionAvailable || len(r.Question) != 1 || r.Question[0] != q || len(r.Answer) == 0 || len(r.Answer) > 64 {
++		return false
++	}
++	target := strings.ToLower(q.Name)
++	seen := map[string]bool{target: true}
++	found := false
++	for _, rr := range r.Answer {
++		h := rr.Header()
++		if h.Class != dns.ClassINET || h.Ttl == 0 || !strings.EqualFold(h.Name, target) {
++			return false
++		}
++		switch a := rr.(type) {
++		case *dns.CNAME:
++			target = strings.ToLower(a.Target)
++			if found || seen[target] || target == "." {
++				return false
++			}
++			seen[target] = true
++		case *dns.A:
++			ip, ok := netip.AddrFromSlice(a.A)
++			if !ok || !ip.Unmap().Is4() || !public(ip) {
++				return false
++			}
++			found = true
++		default:
++			return false
++		}
++	}
++	return found
++}
++func (s *ispSource) eligible(c *qc.Context) bool {
++	q := c.Q()
++	if len(q.Question) != 1 {
++		return false
++	}
++	question := c.QQuestion()
++	if q.Truncated || q.Authoritative || q.RecursionAvailable || q.Zero || q.Rcode != 0 || len(q.Extra) > 1 || (len(q.Extra) == 1 && q.IsEdns0() == nil) || q.Opcode != dns.OpcodeQuery || q.Response || !q.RecursionDesired || q.AuthenticatedData || q.CheckingDisabled || question.Qclass != dns.ClassINET || question.Qtype != dns.TypeA || len(q.Ns)+len(q.Answer) != 0 {
++		return false
++	}
++	if o := q.IsEdns0(); o != nil && (o.Do() || len(o.Option) > 0 || o.Version() != 0) {
++		return false
++	}
++	if o := c.ClientOpt(); o != nil && (o.Do() || o.Version() != 0 || len(o.Option) > 0) {
++		return false
++	}
++	_, cn := s.cn.Match(question.Name)
++	_, proxy := s.proxy.Match(question.Name)
++	_, endpoint := s.endpoints.Match(question.Name)
++	for _, set := range s.exclude {
++		if _, excluded := set.Match(question.Name); excluded {
++			return false
++		}
++	}
++	return cn && !proxy && !endpoint
++}
++func (s *ispSource) resolve(ctx context.Context, c *qc.Context) *dns.Msg {
++	if !s.eligible(c) {
++		return nil
++	}
++	w := s.wan.active()
++	if w == nil {
++		return nil
++	}
++	r := s.lookup(ctx, c.QQuestion(), w)
++	if r == nil {
++		s.failed.Inc()
++		return nil
++	}
++	s.accepted.Inc()
++	r.Id = c.Q().Id
++	r.Extra = nil
++	r.Ns = nil
++	r.AuthenticatedData = false
++	c.SetUpstreamSelected(w.ip.String(), "UDP", "isp", "upstream_domestic_doh")
++	return r
++}
++func (s *ispSource) lookup(ctx context.Context, q dns.Question, w *wanLease) *dns.Msg {
++	ctx, cancel := context.WithTimeout(ctx, 60*time.Millisecond)
++	defer cancel()
++	dial := net.Dialer{Control: func(_, _ string, rc syscall.RawConn) error {
++		var err error
++		if e := rc.Control(func(fd uintptr) {
++			err = unix.SetsockoptString(int(fd), unix.SOL_SOCKET, unix.SO_BINDTODEVICE, w.device)
++			if err == nil {
++				err = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, ispMark)
++			}
++		}); e != nil {
++			return e
++		}
++		return err
++	}}
++	conn, e := dial.DialContext(ctx, "udp6", netip.AddrPortFrom(w.ip, 53).String())
++	if e != nil {
++		return nil
++	}
++	defer conn.Close()
++	deadline, _ := ctx.Deadline()
++	if conn.SetDeadline(deadline) != nil {
++		return nil
++	}
++	// Construct a fresh packet, never forward client EDNS identity or options.
++	m := new(dns.Msg).SetQuestion(q.Name, q.Qtype)
++	dc := dns.Conn{Conn: conn, UDPSize: 4096}
++	if ctx.Err() != nil || dc.WriteMsg(m) != nil {
++		return nil
++	}
++	reason, _ := ctx.Value(qc.RefreshKey{}).(string)
++	if reason == "" {
++		reason = "miss"
++	}
++	s.sent.WithLabelValues(reason).Inc()
++	r, e := dc.ReadMsg()
++	if e != nil || ctx.Err() != nil || !validISP(r, q, m.Id) {
++		return nil
++	}
++	return r
++}
+--- /dev/null
++++ b/plugin/executable/forward/isp_lease_linux.go
+@@ -0,0 +1,178 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package fastforward
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/netip"
++	"os/exec"
++	"regexp"
++	"strconv"
++	"strings"
++	"sync/atomic"
++	"time"
++)
++
++type wanLease struct {
++	ip     netip.Addr
++	device string
++	until  time.Time
++}
++
++type wanManager struct {
++	current atomic.Pointer[wanLease]
++	cancel  context.CancelFunc
++	done    chan struct{}
++}
++
++var validDevice = regexp.MustCompile("^[a-zA-Z0-9_.-]{1,15}$")
++var wanUnicast = netip.MustParsePrefix("2000::/3")
++
++// With peerdns disabled, netifd reports DHCPv6 resolvers as inactive.
++// Never read resolv.conf (it can contain the local router or a VPN).
++func parseWAN(data []byte) (wanLease, error) {
++	var status struct {
++		Up       bool
++		Device   string   `json:"l3_device"`
++		DNS      []string `json:"dns-server"`
++		Inactive struct {
++			DNS []string `json:"dns-server"`
++		} `json:"inactive"`
++	}
++	if json.Unmarshal(data, &status) != nil || !status.Up || !validDevice.MatchString(status.Device) || status.Device == "lo" {
++		return wanLease{}, errors.New("WAN6 unavailable")
++	}
++	for _, raw := range append(status.Inactive.DNS, status.DNS...) {
++		a, e := netip.ParseAddr(raw)
++		if e == nil && a.Zone() == "" && wanUnicast.Contains(a) && public(a) {
++			return wanLease{ip: a, device: status.Device}, nil
++		}
++	}
++	return wanLease{}, errors.New("no public WAN6 DNS")
++}
++
++const (
++	ispMark      = 0x58440000
++	leaseSet     = "xwrt_k_dns"
++	leaseComment = "XWRT-K-WAN-DNS"
++)
++
++func nftCommand(ctx context.Context, input string, args ...string) (string, error) {
++	c := exec.CommandContext(ctx, "/usr/sbin/nft", args...)
++	c.Stdin = strings.NewReader(input)
++	b, e := c.Output()
++	return string(b), e
++}
++func managedHandles(chain string) []string {
++	var handles []string
++	for _, line := range strings.Split(chain, "\n") {
++		if !strings.Contains(line, "@"+leaseSet+" ") || !strings.Contains(line, "comment \""+leaseComment+"\"") {
++			continue
++		}
++		_, raw, ok := strings.Cut(line, "# handle ")
++		if !ok {
++			continue
++		}
++		handle, e := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
++		if e == nil {
++			handles = append(handles, strconv.FormatUint(handle, 10))
++		}
++	}
++	return handles
++}
++func leaseBatch(w wanLease, addRule bool) string {
++	// w.device and w.ip come only from parseWAN. Refresh both fields atomically.
++	b := fmt.Sprintf("add set inet fw4 %s { type ifname . ipv6_addr; flags timeout; timeout 45s; size 4; }\nflush set inet fw4 %s\nadd element inet fw4 %s { %q . %s timeout 45s }\n", leaseSet, leaseSet, leaseSet, w.device, w.ip)
++	if addRule {
++		b += fmt.Sprintf("insert rule inet fw4 output_wan meta skuid 0 meta mark 0x%08x oifname . ip6 daddr @%s udp dport 53 counter accept comment %q\n", ispMark, leaseSet, leaseComment)
++	}
++	return b
++}
++func updatePermission(ctx context.Context, w *wanLease) error {
++	chain, e := nftCommand(ctx, "", "-a", "list", "chain", "inet", "fw4", "output_wan")
++	if e != nil {
++		return e
++	}
++	handles := managedHandles(chain)
++	if w == nil {
++		if len(handles) == 0 {
++			return nil
++		}
++		batch := ""
++		for _, h := range handles {
++			batch += "delete rule inet fw4 output_wan handle " + h + "\n"
++		}
++		_, e = nftCommand(ctx, batch+"delete set inet fw4 "+leaseSet+"\n", "-f", "-")
++		return e
++	}
++	// The exception has meaning only alongside the stock router DNS reject.
++	if !strings.Contains(chain, "Reject-Router-WAN-DNS-53") || len(handles) > 1 {
++		return errors.New("unmanaged DNS firewall")
++	}
++	_, e = nftCommand(ctx, leaseBatch(*w, len(handles) == 0), "-f", "-")
++	return e
++}
++
++func refreshWAN(parent context.Context) (*wanLease, error) {
++	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
++	defer cancel()
++	raw, e := exec.CommandContext(ctx, "/bin/ubus", "-t", "2", "call", "network.interface.wan6", "status").Output()
++	if e != nil {
++		return nil, e
++	}
++	w, e := parseWAN(raw)
++	if e != nil {
++		return nil, e
++	}
++	w.until = time.Now().Add(40 * time.Second)
++	if e = updatePermission(ctx, &w); e != nil {
++		return nil, e
++	}
++	return &w, nil
++}
++func revokeWAN() {
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++	defer cancel()
++	_ = updatePermission(ctx, nil)
++}
++func (w *wanManager) start() {
++	ctx, cancel := context.WithCancel(context.Background())
++	w.cancel = cancel
++	w.done = make(chan struct{})
++	go func() {
++		defer close(w.done)
++		defer revokeWAN()
++		ticker := time.NewTicker(15 * time.Second)
++		defer ticker.Stop()
++		for {
++			lease, err := refreshWAN(ctx)
++			if err != nil {
++				w.current.Store(nil)
++				revokeWAN()
++			} else {
++				w.current.Store(lease)
++			}
++			select {
++			case <-ctx.Done():
++				w.current.Store(nil)
++				return
++			case <-ticker.C:
++			}
++		}
++	}()
++}
++func (w *wanManager) stop() {
++	if w.cancel != nil {
++		w.cancel()
++		<-w.done
++	}
++}
++func (w *wanManager) active() *wanLease {
++	p := w.current.Load()
++	if p == nil || !time.Now().Before(p.until) {
++		return nil
++	}
++	return p
++}
