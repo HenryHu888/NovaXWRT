@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/plugin/executable/forward/isp_linux.go
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,356 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package fastforward
 +
@@ -9,6 +9,7 @@
 +	"errors"
 +	"net"
 +	"net/netip"
++	"os"
 +	"strings"
 +	"syscall"
 +	"time"
@@ -61,7 +62,7 @@
 +		}
 +	}
 +	s.sent = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "isp_sent_total", Help: "Successful UDP writes"}, []string{"reason"})
-+	s.failed = prometheus.NewCounter(prometheus.CounterOpts{Name: "isp_fallback_total", Help: "ISP attempts falling back to DoH"})
++	s.failed = prometheus.NewCounter(prometheus.CounterOpts{Name: "isp_fallback_total", Help: "Eligible domestic A queries falling back to DoH, including unavailable resolvers"})
 +	reg := bp.M().GetMetricsReg()
 +	if e := reg.Register(s.sent); e != nil {
 +		return e
@@ -176,50 +177,115 @@
 +	if ctx.Err() != nil || !s.eligible(c) {
 +		return nil
 +	}
-+	// Share the original 60 ms budget across sequential attempts.
-+	end := time.Now().Add(60 * time.Millisecond)
-+	attempted := false
-+	for i := 0; i < 4 && ctx.Err() == nil; i++ {
-+		now := time.Now()
-+		w, more := s.wan.pick(now)
-+		if w == nil || !now.Before(end) {
++	paths, n := s.wan.pick(time.Now())
++	q := c.QQuestion()
++	r, w := queryISP(ctx, paths[:n], func(attempt context.Context, p *ispPath, slow func(net.Conn)) (*dns.Msg, ispOutcome) {
++		if !s.wan.authorized(p, time.Now()) {
++			return nil, ispCancelled
++		}
++		reply, outcome := s.lookup(attempt, q, &p.wanLease, slow)
++		if ctx.Err() != nil || attempt.Err() == context.Canceled {
++			outcome = ispCancelled
++		}
++		if !s.wan.finish(p, time.Now(), outcome) {
++			if outcome == ispOK {
++				return nil, ispCancelled
++			}
++			s.attempts.WithLabelValues(p.family(), string(outcome)).Inc()
++			return nil, outcome
++		}
++		return reply, ispOK
++	})
++	if r == nil {
++		// Also count eligible misses sent directly to DoH when all leases are down.
++		if ctx.Err() == nil {
++			s.failed.Inc()
++		}
++		return nil
++	}
++	s.attempts.WithLabelValues(w.family(), "accepted").Inc()
++	s.accepted.Inc()
++	r.Id = c.Q().Id
++	r.Extra = nil
++	r.Ns = nil
++	r.AuthenticatedData = false
++	c.SetUpstreamSelected(w.ip.String(), "UDP", "isp", "upstream_domestic_doh")
++	return r
++}
++func (p *ispPath) family() string {
++	if p.ip.Is4() {
++		return "ipv4"
++	}
++	return "ipv6"
++}
++
++// Send one request on the fast path. A slow primary keeps its chance to
++// answer when its same-family backup starts. No speculative IPv6 traffic.
++func queryISP(parent context.Context, paths []*ispPath, ask func(context.Context, *ispPath, func(net.Conn)) (*dns.Msg, ispOutcome)) (*dns.Msg, *ispPath) {
++	if len(paths) == 0 || parent.Err() != nil {
++		return nil, nil
++	}
++	ctx, cancel := context.WithTimeout(parent, 60*time.Millisecond)
++	defer cancel()
++	type answer struct {
++		msg     *dns.Msg
++		outcome ispOutcome
++	}
++	for len(paths) > 0 && ctx.Err() == nil {
++		first := paths[0]
++		paths = paths[1:]
++		var slow func(net.Conn)
++		var backup chan answer
++		if len(paths) > 0 && first.ip.Is4() == paths[0].ip.Is4() {
++			next := paths[0]
++			slow = func(primary net.Conn) {
++				backup = make(chan answer, 1)
++				go func() {
++					r, status := ask(ctx, next, nil)
++					backup <- answer{r, status}
++					// Wake the primary read only after a validated backup reply.
++					if r != nil {
++						primary.Close()
++					}
++				}()
++			}
++		}
++		r, status := ask(ctx, first, slow)
++		if r != nil && ctx.Err() == nil {
++			return r, first
++		}
++		if backup != nil {
++			select {
++			case b := <-backup:
++				if b.msg != nil && ctx.Err() == nil {
++					return b.msg, paths[0]
++				}
++				if b.outcome != ispTransport && b.outcome != ispOffline {
++					return nil, nil
++				}
++			case <-ctx.Done():
++				return nil, nil
++			}
++			paths = paths[1:]
++		}
++		// Only a transport failure can advance to the next resolver.
++		if status != ispTransport && status != ispOffline {
 +			break
 +		}
-+		attempted = true
-+		limit := end
-+		if more && end.Sub(now) > 20*time.Millisecond {
-+			limit = now.Add(20 * time.Millisecond)
-+		}
-+		attempt, cancel := context.WithDeadline(ctx, limit)
-+		r := s.lookup(attempt, c.QQuestion(), &w.wanLease)
-+		cancel()
-+		family := "ipv6"
-+		if w.ip.Is4() {
-+			family = "ipv4"
-+		}
-+		if !s.wan.finish(w, time.Now(), r != nil, ctx.Err() != nil) {
-+			s.attempts.WithLabelValues(family, "fallback").Inc()
-+			if !more {
-+				break
-+			}
-+			continue
-+		}
-+		s.attempts.WithLabelValues(family, "accepted").Inc()
-+		s.accepted.Inc()
-+		r.Id = c.Q().Id
-+		r.Extra = nil
-+		r.Ns = nil
-+		r.AuthenticatedData = false
-+		c.SetUpstreamSelected(w.ip.String(), "UDP", "isp", "upstream_domestic_doh")
-+		return r
 +	}
-+	if attempted {
-+		s.failed.Inc()
-+	}
-+	return nil
++	return nil, nil
 +}
-+func (s *ispSource) lookup(ctx context.Context, q dns.Question, w *wanLease) *dns.Msg {
 +
++func ispNetworkError(err error) ispOutcome {
++	if errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) {
++		return ispCancelled
++	}
++	if errors.Is(err, unix.ENETUNREACH) || errors.Is(err, unix.ENETDOWN) || errors.Is(err, unix.ENODEV) || errors.Is(err, unix.EADDRNOTAVAIL) {
++		return ispOffline
++	}
++	return ispTransport
++}
++func (s *ispSource) lookup(ctx context.Context, q dns.Question, w *wanLease, slow func(net.Conn)) (*dns.Msg, ispOutcome) {
 +	dial := net.Dialer{Control: func(_, _ string, rc syscall.RawConn) error {
 +		var err error
 +		if e := rc.Control(func(fd uintptr) {
@@ -238,29 +304,58 @@
 +	}
 +	conn, e := dial.DialContext(ctx, network, netip.AddrPortFrom(w.ip, 53).String())
 +	if e != nil {
-+		return nil
++		return nil, ispNetworkError(e)
 +	}
 +	defer conn.Close()
 +	deadline, _ := ctx.Deadline()
-+	if conn.SetDeadline(deadline) != nil {
-+		return nil
++	if e = conn.SetDeadline(deadline); e != nil {
++		return nil, ispNetworkError(e)
 +	}
 +	// Construct a fresh packet, never forward client EDNS identity or options.
 +	m := new(dns.Msg).SetQuestion(q.Name, q.Qtype)
 +	dc := dns.Conn{Conn: conn, UDPSize: 4096}
-+	if ctx.Err() != nil || dc.WriteMsg(m) != nil {
-+		return nil
++	if ctx.Err() != nil {
++		return nil, ispCancelled
++	}
++	if e = dc.WriteMsg(m); e != nil {
++		return nil, ispNetworkError(e)
 +	}
 +	reason, _ := ctx.Value(qc.RefreshKey{}).(string)
 +	if reason == "" {
 +		reason = "miss"
 +	}
 +	s.sent.WithLabelValues(reason).Inc()
-+	r, e := dc.ReadMsg()
-+	if e != nil || ctx.Err() != nil || !validISP(r, q, m.Id) {
-+		return nil
++	// The first deadline triggers a second send, never a failure or cooldown.
++	if slow != nil {
++		at := time.Now().Add(12 * time.Millisecond)
++		if at.Before(deadline) {
++			if e = conn.SetReadDeadline(at); e != nil {
++				return nil, ispNetworkError(e)
++			}
++		} else {
++			slow = nil
++		}
 +	}
-+	return r
++	r, e := dc.ReadMsg()
++	if slow != nil && errors.Is(e, os.ErrDeadlineExceeded) && ctx.Err() == nil && time.Now().Before(deadline) {
++		if e = conn.SetReadDeadline(deadline); e != nil {
++			return nil, ispNetworkError(e)
++		}
++		slow(conn)
++		r, e = dc.ReadMsg()
++	}
++	if e != nil {
++		// A malformed DNS packet is not a path failure.
++		var netErr net.Error
++		if !errors.As(e, &netErr) {
++			return nil, ispInvalid
++		}
++		return nil, ispNetworkError(e)
++	}
++	if !validISP(r, q, m.Id) {
++		return nil, ispInvalid
++	}
++	return r, ispOK
 +}
 --- /dev/null
 +++ b/plugin/executable/forward/isp_lease_linux.go
@@ -487,12 +582,13 @@
 +}
 --- /dev/null
 +++ b/plugin/executable/forward/isp_pick_linux.go
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,113 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package fastforward
 +
 +import (
 +	"context"
++	"slices"
 +	"sync"
 +	"time"
 +)
@@ -529,57 +625,74 @@
 +	m.until = until
 +}
 +
-+// Skip only unavailable resolvers. No sampling, races or timing estimates.
-+func (m *wanManager) pick(now time.Time) (first *ispPath, more bool) {
++// A snapshot visits each resolver at most once, even after an immediate error.
++func (m *wanManager) pick(now time.Time) (paths [4]*ispPath, n int) {
 +	m.mu.Lock()
 +	defer m.mu.Unlock()
 +	if now.Before(m.until) {
 +		for _, p := range m.paths {
-+			if now.Before(p.retry) {
-+				continue
++			if !now.Before(p.retry) && n < len(paths) {
++				paths[n] = p
++				n++
 +			}
-+			if first != nil {
-+				return first, true
-+			}
-+			first = p
 +		}
 +	}
-+	return first, false
++	return
 +}
 +
 +func (m *wanManager) preferred(now time.Time) int {
-+	p, _ := m.pick(now)
-+	if p == nil {
++	paths, n := m.pick(now)
++	if n == 0 {
 +		return 0
 +	}
-+	if p.ip.Is4() {
++	if paths[0].ip.Is4() {
 +		return 4
 +	}
 +	return 6
 +}
 +
-+// Ignore cancelled work and refuse late replies from a withdrawn lease.
-+func (m *wanManager) finish(p *ispPath, now time.Time, ok, cancelled bool) bool {
++func (m *wanManager) authorized(p *ispPath, now time.Time) bool {
 +	m.mu.Lock()
 +	defer m.mu.Unlock()
++	return now.Before(m.until) && !now.Before(p.retry) && slices.Contains(m.paths, p)
++}
 +
-+	if cancelled || !now.Before(m.until) {
++type ispOutcome string
++
++const (
++	ispOK        ispOutcome = "accepted"
++	ispInvalid   ispOutcome = "invalid"
++	ispTransport ispOutcome = "transport"
++	ispOffline   ispOutcome = "unreachable"
++	ispCancelled ispOutcome = "cancelled"
++)
++
++// Domain-specific answers (including negative answers and zero TTLs) say
++// nothing about reachability. Never let one slow name sideline an entire ISP.
++func (m *wanManager) finish(p *ispPath, now time.Time, result ispOutcome) bool {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	if result == ispCancelled || !now.Before(m.until) {
 +		return false
 +	}
 +	for _, current := range m.paths {
 +		if current != p {
 +			continue
 +		}
-+		if !ok {
++		switch result {
++		case ispOK, ispInvalid:
++			p.failures = 0
++			p.retry = time.Time{}
++		case ispTransport, ispOffline:
 +			if !now.Before(p.retry) {
-+				p.retry = now.Add(time.Second * (3 << min(p.failures, 4)))
 +				p.failures++
++				if result == ispOffline || p.failures >= 3 {
++					p.retry = now.Add(3 * time.Second)
++					p.failures = 0
++				}
 +			}
-+			return false
 +		}
-+		p.failures = 0
-+		p.retry = time.Time{}
-+		return true
++		return result == ispOK
 +	}
 +	return false
 +}

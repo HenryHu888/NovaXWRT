@@ -1,11 +1,15 @@
 package fastforward
 
 import (
+	"context"
+	"net"
 	"net/netip"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/miekg/dns"
 )
 
 func TestXWRTISPLease(t *testing.T) {
@@ -94,34 +98,34 @@ func TestXWRTISPRules(t *testing.T) {
 func TestXWRTISPSelection(t *testing.T) {
 	var m wanManager
 	now := time.Now()
-	paths := testWAN()
+	pair := testWAN()
 	second := wanLease{netip.MustParseAddr("223.6.6.6"), "eth1"}
-	paths = []wanLease{paths[0], second, paths[1]}
+	paths := []wanLease{pair[0], second, pair[1]}
 	m.install(paths, now.Add(40*time.Second))
 	for i := 0; i < 64; i++ {
-		p, more := m.pick(now)
-		if p == nil || p.wanLease != paths[0] || !more || !m.finish(p, now, true, false) {
+		list, n := m.pick(now)
+		if n != 3 || list[0].wanLease != paths[0] || !m.finish(list[0], now, ispOK) {
 			t.Fatal("unexpected sampling", i)
 		}
 	}
 	for i, w := range paths {
-		p, more := m.pick(now)
-		if p == nil || p.wanLease != w || more != (i < 2) {
+		list, n := m.pick(now)
+		if n != 3-i || list[0].wanLease != w {
 			t.Fatal("wrong failover order", i)
 		}
-		m.finish(p, now, false, false)
+		m.finish(list[0], now, ispOffline)
 		m.install(paths, now.Add(40*time.Second))
 	}
 	if m.preferred(now) != 0 {
-		t.Fatal("no usable resolvers")
+		t.Fatal("offline paths preferred")
 	}
 	now = now.Add(3 * time.Second)
 	old, _ := m.pick(now)
-	if old == nil || old.wanLease != paths[0] {
+	if old[0] == nil || old[0].wanLease != paths[0] {
 		t.Fatal("IPv4 did not recover")
 	}
 	m.install(paths[2:], now.Add(40*time.Second))
-	if m.finish(old, now, true, false) || m.preferred(now) != 6 {
+	if m.authorized(old[0], now) || m.finish(old[0], now, ispOK) || m.preferred(now) != 6 {
 		t.Fatal("withdrawn IPv4 accepted")
 	}
 	m.install(paths[:1], now.Add(40*time.Second))
@@ -133,41 +137,93 @@ func TestXWRTISPSelection(t *testing.T) {
 		t.Fatal("all withdrawn")
 	}
 }
+
 func TestXWRTISPCooldown(t *testing.T) {
 	var m wanManager
 	now := time.Now()
 	m.install(testWAN(), now.Add(40*time.Second))
-	p, _ := m.pick(now)
-	if p == nil || !p.ip.Is4() {
-		t.Fatal("expected IPv4")
+	list, _ := m.pick(now)
+	p := list[0]
+	// An occasional miss or unusable reply must not sideline the resolver.
+	for _, result := range []ispOutcome{ispTransport, ispTransport, ispOK, ispTransport, ispCancelled, ispInvalid, ispTransport, ispTransport} {
+		m.finish(p, now, result)
+		if m.preferred(now) != 4 {
+			t.Fatal("premature cooldown", result)
+		}
 	}
-	m.finish(p, now, false, true)
-	if m.preferred(now) != 4 {
-		t.Fatal("caller cancellation penalized resolver")
-	}
-	p, _ = m.pick(now)
-	m.finish(p, now, false, false)
+	m.finish(p, now, ispTransport)
 	if m.preferred(now) != 6 {
-		t.Fatal("failed primary preferred")
+		t.Fatal("three consecutive failures should move to IPv6")
 	}
-	p, _ = m.pick(now)
-	m.finish(p, now, false, false)
-	if p, _ := m.pick(now); p != nil || m.preferred(now) != 0 {
-		t.Fatal("failed paths not cooling")
+	if m.preferred(now.Add(3*time.Second)) != 4 {
+		t.Fatal("IPv4 recovery")
 	}
-	now = now.Add(3 * time.Second)
-	p, _ = m.pick(now)
-	if p == nil || !p.ip.Is4() {
-		t.Fatal("recovery")
-	}
-	m.finish(p, now, false, false)
-	if m.preferred(now.Add(4*time.Second)) != 6 {
-		t.Fatal("repeated failure backoff")
-	}
-	if p, _ := m.pick(now.Add(40 * time.Second)); p != nil {
+	if _, n := m.pick(now.Add(40 * time.Second)); n != 0 {
 		t.Fatal("expired lease")
 	}
 }
+
+func TestXWRTISPRace(t *testing.T) {
+	pair := testWAN()
+	first := &ispPath{wanLease: pair[0]}
+	second := &ispPath{wanLease: wanLease{netip.MustParseAddr("223.6.6.6"), "eth1"}}
+	v6 := &ispPath{wanLease: pair[1]}
+	paths := []*ispPath{first, second, v6}
+	for _, winner := range []*ispPath{first, second} {
+		started := make(chan struct{})
+		a, b := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+		got, path := queryISP(context.Background(), paths, func(ctx context.Context, p *ispPath, slow func(net.Conn)) (*dns.Msg, ispOutcome) {
+			switch p {
+			case first:
+				slow(a)
+				if winner == second {
+					_, _ = b.Read(make([]byte, 1))
+					return nil, ispCancelled
+				}
+				select {
+				case <-started:
+				case <-ctx.Done():
+					return nil, ispCancelled
+				}
+			case second:
+				close(started)
+			default:
+				t.Error("speculative IPv6 query")
+			}
+			if p == winner {
+				return new(dns.Msg), ispOK
+			}
+			<-ctx.Done()
+			return nil, ispCancelled
+		})
+		if got == nil || path != winner {
+			t.Fatal("failed to use first valid answer")
+		}
+	}
+	for _, failure := range []ispOutcome{ispOffline, ispInvalid} {
+		got, path := queryISP(context.Background(), paths, func(ctx context.Context, p *ispPath, slow func(net.Conn)) (*dns.Msg, ispOutcome) {
+			if p == v6 {
+				return new(dns.Msg), ispOK
+			}
+			return nil, failure
+		})
+		if failure == ispOffline && (got == nil || path != v6) {
+			t.Fatal("did not fail over")
+		}
+		if failure == ispInvalid && got != nil {
+			t.Fatal("invalid reply should use verified fallback")
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	queryISP(ctx, paths, func(context.Context, *ispPath, func(net.Conn)) (*dns.Msg, ispOutcome) {
+		t.Error("sent after cancellation")
+		return nil, ispCancelled
+	})
+}
+
 func TestXWRTISPConcurrentRefresh(t *testing.T) {
 	var m wanManager
 	paths := testWAN()
@@ -180,8 +236,8 @@ func TestXWRTISPConcurrentRefresh(t *testing.T) {
 			defer wg.Done()
 			for j := 0; j < 256; j++ {
 				p, _ := m.pick(time.Now())
-				if p != nil {
-					m.finish(p, time.Now(), true, false)
+				if p[0] != nil {
+					m.finish(p[0], time.Now(), ispOK)
 				}
 				m.preferred(time.Now())
 			}
