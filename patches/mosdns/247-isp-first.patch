@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/plugin/executable/forward/isp_linux.go
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,245 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package fastforward
 +
@@ -22,7 +22,7 @@
 +	"golang.org/x/sys/unix"
 +)
 +
-+// Opt in only on the managed domestic pair. A missing, stale or invalid
++// Enable only on the managed domestic pair. A missing, stale or invalid
 +// lease disables plaintext. Reclassify even background requests.
 +type ispSource struct {
 +	cn, proxy, endpoints domain.Matcher[struct{}]
@@ -30,6 +30,7 @@
 +	wan                  wanManager
 +	accepted             prometheus.Counter
 +	sent                 *prometheus.CounterVec
++	attempts             *prometheus.CounterVec
 +	failed               prometheus.Counter
 +}
 +
@@ -72,8 +73,17 @@
 +	if e := reg.Register(s.accepted); e != nil {
 +		return e
 +	}
-+	if e := reg.Register(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "isp_ready", Help: "A current WAN6 DNS lease is installed"}, func() float64 {
-+		if s.wan.active() != nil {
++	s.attempts = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "isp_attempts_total", Help: "Domestic ISP lookups by address family and outcome"}, []string{"family", "outcome"})
++	if e := reg.Register(s.attempts); e != nil {
++		return e
++	}
++	if e := reg.Register(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "isp_preferred_family", Help: "Preferred ISP transport: 4, 6 or 0 when unavailable"}, func() float64 {
++		return float64(s.wan.preferred(time.Now()))
++	})); e != nil {
++		return e
++	}
++	if e := reg.Register(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "isp_ready", Help: "An authorized WAN or WAN6 resolver is available"}, func() float64 {
++		if s.wan.preferred(time.Now()) != 0 {
 +			return 1
 +		}
 +		return 0
@@ -101,6 +111,7 @@
 +	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"),
 +	netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"),
 +	netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001:db8::/32"),
++	netip.MustParsePrefix("3fff::/20"),
 +}
 +
 +// Only accept a complete, connected, positive A answer. No authority,
@@ -162,18 +173,26 @@
 +	return cn && !proxy && !endpoint
 +}
 +func (s *ispSource) resolve(ctx context.Context, c *qc.Context) *dns.Msg {
-+	if !s.eligible(c) {
++	if ctx.Err() != nil || !s.eligible(c) {
 +		return nil
 +	}
-+	w := s.wan.active()
++	start := time.Now()
++	w := s.wan.pick(start)
 +	if w == nil {
 +		return nil
 +	}
-+	r := s.lookup(ctx, c.QQuestion(), w)
-+	if r == nil {
++	r := s.lookup(ctx, c.QQuestion(), &w.wanLease)
++	now := time.Now()
++	family := "ipv6"
++	if w.ip.Is4() {
++		family = "ipv4"
++	}
++	if !s.wan.finish(w, now, now.Sub(start), r != nil, ctx.Err() != nil) {
++		s.attempts.WithLabelValues(family, "fallback").Inc()
 +		s.failed.Inc()
 +		return nil
 +	}
++	s.attempts.WithLabelValues(family, "accepted").Inc()
 +	s.accepted.Inc()
 +	r.Id = c.Q().Id
 +	r.Extra = nil
@@ -197,7 +216,11 @@
 +		}
 +		return err
 +	}}
-+	conn, e := dial.DialContext(ctx, "udp6", netip.AddrPortFrom(w.ip, 53).String())
++	network := "udp6"
++	if w.ip.Is4() {
++		network = "udp4"
++	}
++	conn, e := dial.DialContext(ctx, network, netip.AddrPortFrom(w.ip, 53).String())
 +	if e != nil {
 +		return nil
 +	}
@@ -225,7 +248,7 @@
 +}
 --- /dev/null
 +++ b/plugin/executable/forward/isp_lease_linux.go
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,220 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package fastforward
 +
@@ -239,53 +262,78 @@
 +	"regexp"
 +	"strconv"
 +	"strings"
-+	"sync/atomic"
 +	"time"
 +)
 +
 +type wanLease struct {
 +	ip     netip.Addr
 +	device string
-+	until  time.Time
-+}
-+
-+type wanManager struct {
-+	current atomic.Pointer[wanLease]
-+	cancel  context.CancelFunc
-+	done    chan struct{}
 +}
 +
 +var validDevice = regexp.MustCompile("^[a-zA-Z0-9_.-]{1,15}$")
 +var wanUnicast = netip.MustParsePrefix("2000::/3")
 +
-+// With peerdns disabled, netifd reports DHCPv6 resolvers as inactive.
-+// Never read resolv.conf (it can contain the local router or a VPN).
-+func parseWAN(data []byte) (wanLease, error) {
-+	var status struct {
-+		Up       bool
-+		Device   string   `json:"l3_device"`
-+		DNS      []string `json:"dns-server"`
-+		Inactive struct {
-+			DNS []string `json:"dns-server"`
-+		} `json:"inactive"`
++// Read both links from the same netifd snapshot. peerdns=0 keeps IPCP and
++// DHCP options under inactive. Never use resolv.conf or another interface.
++func parseWAN(data []byte) ([]wanLease, error) {
++	var dump struct {
++		Interfaces []struct {
++			Name     string `json:"interface"`
++			Up       bool
++			Device   string   `json:"l3_device"`
++			DNS      []string `json:"dns-server"`
++			Inactive struct {
++				DNS []string `json:"dns-server"`
++			} `json:"inactive"`
++		} `json:"interface"`
 +	}
-+	if json.Unmarshal(data, &status) != nil || !status.Up || !validDevice.MatchString(status.Device) || status.Device == "lo" {
-+		return wanLease{}, errors.New("WAN6 unavailable")
++	if err := json.Unmarshal(data, &dump); err != nil {
++		return nil, err
 +	}
-+	for _, raw := range append(status.Inactive.DNS, status.DNS...) {
-+		a, e := netip.ParseAddr(raw)
-+		if e == nil && a.Zone() == "" && wanUnicast.Contains(a) && public(a) {
-+			return wanLease{ip: a, device: status.Device}, nil
++	var paths []wanLease
++	// Preserve provider order within each family, independent of dump order.
++	for _, name := range []string{"wan", "wan6"} {
++		for _, link := range dump.Interfaces {
++			if link.Name != name || !link.Up || !validDevice.MatchString(link.Device) || link.Device == "lo" || link.Device == "." || link.Device == ".." {
++				continue
++			}
++			hints := link.Inactive.DNS
++			if len(hints) == 0 {
++				hints = link.DNS
++			}
++			var first netip.Addr
++			for _, raw := range hints {
++				a, e := netip.ParseAddr(raw)
++				if e != nil || a.Is4() != (name == "wan") || (!a.Is4() && !wanUnicast.Contains(a)) || !public(a) || a == first {
++					continue
++				}
++				paths = append(paths, wanLease{ip: a, device: link.Device})
++				if first.IsValid() {
++					break
++				}
++				first = a
++			}
++			break
 +		}
 +	}
-+	return wanLease{}, errors.New("no public WAN6 DNS")
++	if len(paths) == 0 {
++		return nil, errors.New("no public WAN or WAN6 DNS")
++	}
++	return paths, nil
 +}
 +
-+const (
-+	ispMark      = 0x58440000
-+	leaseSet     = "xwrt_k_dns"
-+	leaseComment = "XWRT-K-WAN-DNS"
-+)
++const ispMark = 0x58440000
++
++type leaseFamily struct {
++	v4                            bool
++	set, addrType, proto, comment string
++}
++
++var leaseFamilies = []leaseFamily{
++	{true, "xwrt_k_dns4", "ipv4_addr", "ip", "XWRT-K-WAN-DNS4"},
++	// Keep the original identifiers so upgrades can replace or remove an r25 lease.
++	{false, "xwrt_k_dns", "ipv6_addr", "ip6", "XWRT-K-WAN-DNS"},
++}
 +
 +func nftCommand(ctx context.Context, input string, args ...string) (string, error) {
 +	c := exec.CommandContext(ctx, "/usr/sbin/nft", args...)
@@ -293,10 +341,10 @@
 +	b, e := c.Output()
 +	return string(b), e
 +}
-+func managedHandles(chain string) []string {
++func (f leaseFamily) handles(chain string) []string {
 +	var handles []string
 +	for _, line := range strings.Split(chain, "\n") {
-+		if !strings.Contains(line, "@"+leaseSet+" ") || !strings.Contains(line, "comment \""+leaseComment+"\"") {
++		if !strings.Contains(line, "@"+f.set+" ") || !strings.Contains(line, "comment \""+f.comment+"\"") {
 +			continue
 +		}
 +		_, raw, ok := strings.Cut(line, "# handle ")
@@ -310,55 +358,78 @@
 +	}
 +	return handles
 +}
-+func leaseBatch(w wanLease, addRule bool) string {
-+	// w.device and w.ip come only from parseWAN. Refresh both fields atomically.
-+	b := fmt.Sprintf("add set inet fw4 %s { type ifname . ipv6_addr; flags timeout; timeout 45s; size 4; }\nflush set inet fw4 %s\nadd element inet fw4 %s { %q . %s timeout 45s }\n", leaseSet, leaseSet, leaseSet, w.device, w.ip)
-+	if addRule {
-+		b += fmt.Sprintf("insert rule inet fw4 output_wan meta skuid 0 meta mark 0x%08x oifname . ip6 daddr @%s udp dport 53 counter accept comment %q\n", ispMark, leaseSet, leaseComment)
++
++// One nft transaction replaces both families. Drop rules for withdrawn
++// families, even when the other link still works. Never relax the WAN reject.
++func leaseBatch(chain string, paths []wanLease) (string, error) {
++	var b strings.Builder
++	if len(paths) != 0 {
++		haveReject := false
++		for _, line := range strings.Split(chain, "\n") {
++			if strings.Contains(line, "udp dport 53 ") && strings.Contains(line, "Reject-Router-WAN-DNS-53") {
++				haveReject = true
++				break
++			}
++		}
++		if !haveReject {
++			return "", errors.New("unmanaged DNS firewall")
++		}
 +	}
-+	return b
++	for _, f := range leaseFamilies {
++		handles := f.handles(chain)
++		var elements []string
++		for _, w := range paths {
++			if w.ip.Is4() == f.v4 {
++				elements = append(elements, fmt.Sprintf("%q . %s timeout 45s", w.device, w.ip))
++			}
++		}
++		if len(elements) == 0 {
++			for _, h := range handles {
++				fmt.Fprintf(&b, "delete rule inet fw4 output_wan handle %s\n", h)
++			}
++			if len(handles) > 0 {
++				fmt.Fprintf(&b, "delete set inet fw4 %s\n", f.set)
++			}
++			continue
++		}
++		if len(handles) > 1 {
++			return "", errors.New("duplicate managed DNS rule")
++		}
++		fmt.Fprintf(&b, "add set inet fw4 %s { type ifname . %s; flags timeout; timeout 45s; size 4; }\n", f.set, f.addrType)
++		fmt.Fprintf(&b, "flush set inet fw4 %s\nadd element inet fw4 %s { %s }\n", f.set, f.set, strings.Join(elements, ", "))
++		if len(handles) == 0 {
++			fmt.Fprintf(&b, "insert rule inet fw4 output_wan meta skuid 0 meta mark 0x%08x oifname . %s daddr @%s udp dport 53 counter accept comment %q\n", ispMark, f.proto, f.set, f.comment)
++		}
++	}
++	return b.String(), nil
 +}
-+func updatePermission(ctx context.Context, w *wanLease) error {
++func updatePermission(ctx context.Context, paths []wanLease) error {
 +	chain, e := nftCommand(ctx, "", "-a", "list", "chain", "inet", "fw4", "output_wan")
 +	if e != nil {
 +		return e
 +	}
-+	handles := managedHandles(chain)
-+	if w == nil {
-+		if len(handles) == 0 {
-+			return nil
-+		}
-+		batch := ""
-+		for _, h := range handles {
-+			batch += "delete rule inet fw4 output_wan handle " + h + "\n"
-+		}
-+		_, e = nftCommand(ctx, batch+"delete set inet fw4 "+leaseSet+"\n", "-f", "-")
++	input, e := leaseBatch(chain, paths)
++	if e != nil || input == "" {
 +		return e
 +	}
-+	// The exception has meaning only alongside the stock router DNS reject.
-+	if !strings.Contains(chain, "Reject-Router-WAN-DNS-53") || len(handles) > 1 {
-+		return errors.New("unmanaged DNS firewall")
-+	}
-+	_, e = nftCommand(ctx, leaseBatch(*w, len(handles) == 0), "-f", "-")
++	_, e = nftCommand(ctx, input, "-f", "-")
 +	return e
 +}
-+
-+func refreshWAN(parent context.Context) (*wanLease, error) {
++func refreshWAN(parent context.Context) ([]wanLease, error) {
 +	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 +	defer cancel()
-+	raw, e := exec.CommandContext(ctx, "/bin/ubus", "-t", "2", "call", "network.interface.wan6", "status").Output()
++	raw, e := exec.CommandContext(ctx, "/bin/ubus", "-t", "2", "call", "network.interface", "dump").Output()
 +	if e != nil {
 +		return nil, e
 +	}
-+	w, e := parseWAN(raw)
++	paths, e := parseWAN(raw)
 +	if e != nil {
 +		return nil, e
 +	}
-+	w.until = time.Now().Add(40 * time.Second)
-+	if e = updatePermission(ctx, &w); e != nil {
++	if e = updatePermission(ctx, paths); e != nil {
 +		return nil, e
 +	}
-+	return &w, nil
++	return paths, nil
 +}
 +func revokeWAN() {
 +	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -375,16 +446,17 @@
 +		ticker := time.NewTicker(15 * time.Second)
 +		defer ticker.Stop()
 +		for {
-+			lease, err := refreshWAN(ctx)
++			start := time.Now()
++			paths, err := refreshWAN(ctx)
 +			if err != nil {
-+				w.current.Store(nil)
++				w.install(nil, time.Time{})
 +				revokeWAN()
 +			} else {
-+				w.current.Store(lease)
++				w.install(paths, start.Add(40*time.Second))
 +			}
 +			select {
 +			case <-ctx.Done():
-+				w.current.Store(nil)
++				w.install(nil, time.Time{})
 +				return
 +			case <-ticker.C:
 +			}
@@ -397,10 +469,157 @@
 +		<-w.done
 +	}
 +}
-+func (w *wanManager) active() *wanLease {
-+	p := w.current.Load()
-+	if p == nil || !time.Now().Before(p.until) {
+--- /dev/null
++++ b/plugin/executable/forward/isp_pick_linux.go
+@@ -0,0 +1,151 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package fastforward
++
++import (
++	"context"
++	"sync"
++	"time"
++)
++
++// A path belongs to one device/address pair. Only the lease is immutable.
++// All sampling state is protected by wanManager.mu, never held during I/O.
++type ispPath struct {
++	wanLease
++	rtt                        time.Duration
++	used, retry                time.Time
++	samples, pending, failures int
++}
++type wanManager struct {
++	mu       sync.Mutex
++	paths    []*ispPath
++	until    time.Time
++	requests uint64
++	cancel   context.CancelFunc
++	done     chan struct{}
++}
++
++func (m *wanManager) install(leases []wanLease, until time.Time) {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	next := make([]*ispPath, 0, len(leases))
++	for _, lease := range leases {
++		p := &ispPath{wanLease: lease}
++		for _, old := range m.paths {
++			if old.wanLease == lease {
++				p = old
++				break
++			}
++		}
++		next = append(next, p)
++	}
++	m.paths = next
++	m.until = until
++	if len(next) == 0 {
++		m.requests = 0
++	}
++}
++
++func (p *ispPath) score() time.Duration {
++	// Near ties favor IPv4. A sustained advantage of over 1 ms (10% on
++	// longer links) lets IPv6 win. Do not pin an address from a benchmark.
++	if p.ip.Is4() {
++		return p.rtt
++	}
++	return p.rtt + max(time.Millisecond, p.rtt/10)
++}
++
++func (m *wanManager) best(now time.Time) *ispPath {
++	if !now.Before(m.until) {
 +		return nil
 +	}
-+	return p
++	var best *ispPath
++	for _, p := range m.paths {
++		if now.Before(p.retry) {
++			continue
++		}
++		if best == nil || (p.samples != 0 && (best.samples == 0 || p.score() < best.score())) {
++			best = p
++		}
++	}
++	return best
++}
++
++func (m *wanManager) preferred(now time.Time) int {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	p := m.best(now)
++	if p == nil {
++		return 0
++	}
++	if p.ip.Is4() {
++		return 4
++	}
++	return 6
++}
++
++// Use a single real eligible cache miss to sample, never send a second copy.
++// Seed each resolver twice, then sample the least recently used alternative
++// every 16th request. In-flight samples count during bursts.
++func (m *wanManager) pick(now time.Time) *ispPath {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	best := m.best(now)
++	if best == nil {
++		return nil
++	}
++	m.requests++
++	var cold, trial *ispPath
++	for _, p := range m.paths {
++		if now.Before(p.retry) {
++			continue
++		}
++		if n := p.samples + p.pending; n < 2 && (cold == nil || n < cold.samples+cold.pending) {
++			cold = p
++		}
++		if p != best && p.pending == 0 && (trial == nil || p.used.Before(trial.used)) {
++			trial = p
++		}
++	}
++	if cold != nil {
++		best = cold
++	} else if trial != nil && m.requests%16 == 0 {
++		best = trial
++	}
++	best.used = now
++	best.pending++
++	return best
++}
++
++// Ignore cancelled work and refuse late replies from a withdrawn lease.
++func (m *wanManager) finish(p *ispPath, now time.Time, rtt time.Duration, ok, cancelled bool) bool {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	p.pending--
++	if cancelled || !now.Before(m.until) {
++		return false
++	}
++	for _, current := range m.paths {
++		if current != p {
++			continue
++		}
++		if !ok {
++			if !now.Before(p.retry) {
++				p.retry = now.Add(time.Second * (3 << min(p.failures, 4)))
++				p.failures++
++			}
++			return false
++		}
++		p.failures = 0
++		p.retry = time.Time{}
++		if p.samples == 0 {
++			p.rtt = rtt
++		} else {
++			// Bound a single slow miss, but follow sustained changes.
++			sample := min(rtt, 2*p.rtt+4*time.Millisecond)
++			p.rtt += (sample - p.rtt) / time.Duration(min(p.samples+1, 8))
++		}
++		p.samples++
++		return true
++	}
++	return false
 +}

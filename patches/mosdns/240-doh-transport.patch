@@ -116,17 +116,26 @@
 +}
 --- a/pkg/upstream/upstream.go
 +++ b/pkg/upstream/upstream.go
-@@ -67,6 +67,8 @@
+@@ -67,6 +67,9 @@
  }
  
  type Opt struct {
-+	ShareDoH bool // Share initial HTTP/2 dials only for opted-in DoH resolvers.
++	ShareDoH      bool     // Share initial HTTP/2 dials only for opted-in DoH resolvers.
++	DialFallback6 []string // Numeric endpoints for the same direct HTTPS identity.
 +
  	// DialAddr specifies the address the upstream will
  	// actually dial to in the network layer by overwriting
  	// the address inferred from upstream url.
-@@ -447,8 +449,18 @@
+@@ -445,10 +448,26 @@
+ 			if err != nil {
+ 				return nil, fmt.Errorf("failed to init tcp dialer, %w", err)
  			}
++			if len(opt.DialFallback6) != 0 {
++				tcpDialer, err = withIPv6Fallback(tcpDialer, dialer.DialContext, opt)
++				if err != nil {
++					return nil, err
++				}
++			}
  			t1 := &http.Transport{
  				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) { // overwrite server addr
 +					// Transport dials can outlive their original requests. Bound
@@ -144,7 +153,7 @@
  					return c, err
  				},
  				TLSClientConfig:     opt.TLSConfig,
-@@ -469,6 +481,13 @@
+@@ -469,6 +488,13 @@
  			t2.ReadIdleTimeout = time.Second * 30
  			t2.PingTimeout = time.Second * 5
  			t = t1
@@ -158,6 +167,50 @@
  		}
  
  		u, err := doh.NewUpstream(addrURL.String(), t, opt.Logger)
+--- /dev/null
++++ b/pkg/upstream/doh_fallback.go
+@@ -0,0 +1,41 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package upstream
++
++import (
++	"context"
++	"errors"
++	"net"
++	"net/netip"
++	"time"
++)
++
++// Try literal IPv6 addresses only when a direct IPv4 TCP connection fails.
++// The HTTPS URL, SNI and certificate checks are unchanged. Never bypass SOCKS.
++func withIPv6Fallback(primary func(context.Context) (net.Conn, error), dial func(context.Context, string, string) (net.Conn, error), opt Opt) (func(context.Context) (net.Conn, error), error) {
++	first, err := netip.ParseAddrPort(opt.DialAddr)
++	if err != nil || !first.Addr().Is4() || first.Port() == 0 || !opt.ShareDoH || opt.Socks5 != "" || opt.TLSConfig != nil && opt.TLSConfig.InsecureSkipVerify || len(opt.DialFallback6) > 2 {
++		return nil, errors.New("dial_fallback6 requires direct verified IPv4 DoH and at most two IPv6 endpoints")
++	}
++	var targets []string
++	for _, raw := range opt.DialFallback6 {
++		a, err := netip.ParseAddrPort(raw)
++		if err != nil || a.Port() != first.Port() || !a.Addr().Is6() || a.Addr().Is4In6() || a.Addr().Zone() != "" || !a.Addr().IsGlobalUnicast() || a.Addr().IsPrivate() {
++			return nil, errors.New("invalid IPv6 DoH endpoint")
++		}
++		targets = append(targets, a.String())
++	}
++	return func(ctx context.Context) (net.Conn, error) {
++		attempt, cancel := context.WithTimeout(ctx, time.Second)
++		conn, e := primary(attempt)
++		cancel()
++		for _, target := range targets {
++			if e == nil || ctx.Err() != nil {
++				break
++			}
++			attempt, cancel = context.WithTimeout(ctx, time.Second)
++			conn, e = dial(attempt, "tcp6", target)
++			cancel()
++		}
++		return conn, e
++	}, nil
++}
 --- a/pkg/dnsutils/msg.go
 +++ b/pkg/dnsutils/msg.go
 @@ -20,9 +20,33 @@

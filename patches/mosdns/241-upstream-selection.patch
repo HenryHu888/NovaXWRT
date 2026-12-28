@@ -25,15 +25,24 @@
  
  	// Global options.
  	Socks5       string `yaml:"socks5"`
-@@ -68,6 +73,7 @@
- 	Addr        string `yaml:"addr"` // Required.
- 	DialAddr    string `yaml:"dial_addr"`
- 	IdleTimeout int    `yaml:"idle_timeout"`
-+	ShareDoH    bool   `yaml:"share_doh"`
+@@ -64,10 +69,12 @@
+ }
+ 
+ type UpstreamConfig struct {
+-	Tag         string `yaml:"tag"`
+-	Addr        string `yaml:"addr"` // Required.
+-	DialAddr    string `yaml:"dial_addr"`
+-	IdleTimeout int    `yaml:"idle_timeout"`
++	Tag           string   `yaml:"tag"`
++	Addr          string   `yaml:"addr"` // Required.
++	DialAddr      string   `yaml:"dial_addr"`
++	DialFallback6 []string `yaml:"dial_fallback6"`
++	IdleTimeout   int      `yaml:"idle_timeout"`
++	ShareDoH      bool     `yaml:"share_doh"`
  
  	// Deprecated: This option has no affect.
  	// TODO: (v6) Remove this option.
-@@ -88,6 +94,12 @@
+@@ -88,6 +95,12 @@
  	if err != nil {
  		return nil, err
  	}
@@ -46,7 +55,7 @@
  	if err := f.RegisterMetricsTo(prometheus.WrapRegistererWithPrefix(PluginType+"_", bp.M().GetMetricsReg())); err != nil {
  		_ = f.Close()
  		return nil, err
-@@ -99,7 +111,12 @@
+@@ -99,7 +112,12 @@
  var _ sequence.QuickConfigurableExec = (*Forward)(nil)
  
  type Forward struct {
@@ -60,7 +69,7 @@
  
  	logger       *zap.Logger
  	us           []*upstreamWrapper
-@@ -137,6 +154,14 @@
+@@ -137,6 +155,14 @@
  		utils.SetDefaultUnsignNum(&c.BootstrapVer, args.BootstrapVer)
  	}
  
@@ -75,7 +84,12 @@
  	for i, c := range args.Upstreams {
  		if len(c.Addr) == 0 {
  			return nil, fmt.Errorf("#%d upstream invalid args, addr is required", i)
-@@ -150,6 +175,7 @@
+@@ -146,10 +172,12 @@
+ 		uw := newWrapper(i, c, opt.MetricsTag)
+ 		uOpt := upstream.Opt{
+ 			DialAddr:       c.DialAddr,
++			DialFallback6:  c.DialFallback6,
+ 			Socks5:         c.Socks5,
  			SoMark:         c.SoMark,
  			BindToDevice:   c.BindToDevice,
  			IdleTimeout:    time.Duration(c.IdleTimeout) * time.Second,
@@ -83,7 +97,7 @@
  			EnablePipeline: c.EnablePipeline,
  			EnableHTTP3:    c.EnableHTTP3,
  			Bootstrap:      c.Bootstrap,
-@@ -196,6 +222,14 @@
+@@ -196,6 +224,14 @@
  }
  
  func (f *Forward) Exec(ctx context.Context, qCtx *query_context.Context) (err error) {
@@ -98,7 +112,7 @@
  	r, err := f.exchange(ctx, qCtx, f.us)
  	if err != nil {
  		return err
-@@ -208,6 +242,9 @@
+@@ -208,6 +244,9 @@
  
  // QuickConfigureExec format: [upstream_tag]...
  func (f *Forward) QuickConfigureExec(args string) (any, error) {
@@ -108,7 +122,7 @@
  	var us []*upstreamWrapper
  	if len(args) == 0 { // No args, use all upstreams.
  		us = f.us
-@@ -232,109 +269,187 @@
+@@ -232,10 +271,56 @@
  }
  
  func (f *Forward) Close() error {
@@ -119,8 +133,8 @@
  		_ = u.Close()
  	}
  	return nil
- }
- 
++}
++
 +// Keep the head start just beyond the observed completion time on a
 +// stable route. Race immediately on very slow links, short deadlines,
 +// periodic samples and while the preferred endpoint is changing.
@@ -162,10 +176,10 @@
 +		elapsed = previous + (elapsed-previous)/4
 +	}
 +	f.latency.Store(int64(elapsed))
-+}
-+
+ }
+ 
  func (f *Forward) exchange(ctx context.Context, qCtx *query_context.Context, us []*upstreamWrapper) (*dns.Msg, error) {
- 	if len(us) == 0 {
+@@ -243,98 +328,130 @@
  		return nil, errors.New("no upstream to exchange")
  	}
  

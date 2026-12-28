@@ -76,11 +76,13 @@ XWRT 默认接管局域网的 TCP/UDP 53，拦截发往外网的 TCP/UDP 853。�
 | A | `standard` | 国内 DoH | 自适应备用，参数 20 ms |
 | I | `adaptive` | 国内 DoH | 自适应备用，参数 45 ms |
 
-**K 的隐私取舍**　运营商可以看到走这条线路的域名，UDP 答复不具备 TLS 身份验证。只有本地 DNS 管理、PassWall 代理、国内直连和 GFWList 同时启用，且 `wan6` 提供可用的公网 IPv6 DNS 时，才尝试运营商。仅发送国内名单中的普通 IN A 查询，排除 GFWList、代理节点、用户代理和阻断名单、显式转发规则、DNSSEC 标志及客户端 EDNS 选项。代理与默认未分类流量继续使用代理 DoH。该路径不改变 AAAA、HTTPS、FakeIP 或设备授权策略。
+**K 的双栈选择**　从 `wan` 和 `wan6` 各取最多两个公网 DNS，只有一个地址族可用时就使用该族。首次优先 IPv4，随后按实际查询的平滑延迟择优。速度接近时优先 IPv4。初始采样后，每 16 次合格查询选一次备选地址，不重复发送。失败的地址暂停使用 3 至 48 秒。
 
-MosDNS 每 15 秒读取一次 `wan6` 状态。仅允许带专用标记的本机 root 套接字从指定接口向该解析器发出 UDP 53。只有一条有效的接口和目标地址组合，防火墙集合元素在 45 秒后过期。正常停止会撤销例外。WAN 不可用时保留国内 DoH。I 和 K 内置 DoH 的空闲超时为 300 秒，缓存与 TTL 沿用原策略。
+**K 的隐私取舍**　运营商可见走这条线路的域名。只有本地 DNS 管理、PassWall 代理、国内直连和 GFWList 同时启用时，才发送国内名单中的普通 IN A 查询。排除 GFWList、代理节点、用户代理和阻断名单、显式转发规则、DNSSEC 标志及客户端 EDNS 选项。代理与默认未分类流量继续使用代理 DoH。
 
-可通过 `uci -q get v6dns_policy.global.doh_profile || echo isp_first` 查看选择。启用 K 后，在路由器上执行 `wget -qO- http://127.0.0.1:9091/metrics | grep '^mosdns_isp_'` 查看上游是否就绪，以及写入、采用和回退次数。切回全加密可选 A 或 I。默认启用 K 的版本包含 MosDNS 5.3.4-r25 和策略生成器 1.0.0-r9。
+PPPoE 在拨号时获取 DNS 地址，保持 `peerdns=0`，不改写系统解析文件。MosDNS 每 15 秒更新一次接口和地址，仅对指定出口、目标、专用标记及本机 root 的 UDP 53 放行。规则中的地址 45 秒过期。没有可用的运营商 DNS 时使用国内 DoH。K 的 AliDNS 支持 IPv4 连接失败时改用 IPv6，保留证书校验。
+
+执行 `wget -qO- http://127.0.0.1:9091/metrics | grep '^mosdns_isp_'` 查看状态。`mosdns_isp_preferred_family` 为 4 或 6 时表示首选地址族，0 表示当前没有可用的运营商 DNS。切回全加密可选 A 或 I。
 
 ## 平台适配
 

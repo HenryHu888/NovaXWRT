@@ -1,5 +1,5 @@
 # shellcheck shell=dash
-# The ISP offers two DNS servers over IPCP, even though the router opts out.
+# IPCP DNS hints must remain inactive, outside the system resolver.
 step ppp-peer
 cat >/tmp/peer.options <<'EOF'
 noauth
@@ -79,7 +79,12 @@ for cycle in 1 2; do
 	passed "ppp-dial-$cycle"
 
 	step "ppp-dns-$cycle"
-	if busybox pgrep -f '[p]ppd .*usepeerdns' >/dev/null; then exit 1; fi
+	busybox pgrep -f '[p]ppd .*usepeerdns noresolvconf' >/dev/null
+	hints=$(ubus call network.interface.wan status | jsonfilter -e '@.inactive["dns-server"][*]')
+	echo "$hints" | grep -Fxq '192.0.2.1'
+	echo "$hints" | grep -Fxq '198.51.100.1'
+	test -z "$(ubus call network.interface.wan status | jsonfilter -e '@["dns-server"][*]')"
+	if grep -q '^nameserver ' /tmp/resolv.conf.d/resolv.conf.auto; then exit 1; fi
 	test ! -s /tmp/resolv.conf.ppp
 	test "$(uci get dhcp.@dnsmasq[0].noresolv)" = 1
 	local_resolver

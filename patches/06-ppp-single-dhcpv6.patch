@@ -5,13 +5,13 @@
  PKG_NAME:=ppp
  PKG_VERSION:=2.5.2
 -PKG_RELEASE:=5
-+PKG_RELEASE:=6
++PKG_RELEASE:=7
  
  PKG_SOURCE_PROTO:=git
  PKG_SOURCE_URL:=https://github.com/ppp-project/ppp
 --- a/package/network/services/ppp/files/ppp.sh
 +++ b/package/network/services/ppp/files/ppp.sh
-@@ -86,21 +86,32 @@
+@@ -86,21 +86,39 @@
  	proto_config_add_boolean sourcefilter
  	proto_config_add_boolean delegate
  	proto_config_add_boolean norelease
@@ -25,7 +25,14 @@
  
  	json_get_vars ip6table demand keepalive keepalive_adaptive username password pppd_options pppname unnumbered reqprefix persist maxfail holdoff peerdns sourcefilter delegate norelease
  
-+	[ "$peerdns" = 0 ] && request_dns=""
++	if [ "$peerdns" = 0 ]; then
++		request_dns=""
++		# Keep IPCP hints available for K even when it is selected later.
++		# netifd keeps them inactive and pppd must not write resolv.conf.
++		if [ "$config" = wan ] && [ "$proto" = pppoe ]; then
++			request_dns="usepeerdns noresolvconf"
++		fi
++	fi
  	[ ! -e /proc/sys/net/ipv6 ] && ipv6=0 || json_get_var ipv6 ipv6
  
  	if [ "$ipv6" = 0 ]; then
@@ -46,7 +53,7 @@
  	fi
  
  	if [ "$autoipv6" != 1 ]; then
-@@ -160,7 +171,7 @@
+@@ -160,7 +178,7 @@
  		${sourcefilter:+set NOSOURCEFILTER=1} \
  		${delegate:+set DELEGATE=0} \
  		nodefaultroute \

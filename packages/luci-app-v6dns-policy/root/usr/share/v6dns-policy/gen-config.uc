@@ -274,7 +274,7 @@ for (let name in ['proxy_endpoints', 'ipv6_allowed_domains', 'force_ipv6_domains
 }
 
 // K still requires the managed split and both classification lists.
-// Without a valid WAN6 resolver, use domestic DoH.
+// Without a valid WAN or WAN6 resolver, use domestic DoH.
 let use_isp = profile == 'isp_first' && managed && proxy_required && chn_direct && use_gfw;
 // Explicit forward rules promise a particular resolver, even for CN names.
 // Apply the same exclusion to synthetic cache refreshes.
@@ -313,6 +313,9 @@ function forward(name, servers, delay, proxy) {
 			push(y, `          tag: ${tag}`);
 		}
 		push(y, `          dial_addr: ${yaml_str(server.dial)}`);
+		// Keep a verified direct fallback on IPv6-only links, including first boot.
+		if (profile == 'isp_first' && name == 'upstream_domestic_doh' && server.dial == '223.5.5.5:443')
+			push(y, '          dial_fallback6: ["[2400:3200::1]:443", "[2400:3200:baba::1]:443"]');
 		push(y, delay && profile != 'standard' ? '          idle_timeout: 300' : '          idle_timeout: 90');
 		push(y, '          share_doh: true');
 	}

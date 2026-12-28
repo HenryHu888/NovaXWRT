@@ -26,9 +26,9 @@ return view.extend({
 			if (id !== 'enabled') o.depends('enabled', '1');
 		}
 		const profile = s.option(form.ListValue, 'doh_profile', t('上游 DNS 策略', 'Upstream DNS policy'),
-			t('默认使用 K。启用 PassWall、国内直连和 GFWList 且 WAN6 下发可用 DNS 时，运营商能看到国内名单内的普通 A 查询。失败或等待 60 毫秒后改查国内 DoH。代理线路仍使用 DoH。',
-				'K is the default. With PassWall, direct domestic routing, GFWList and a usable WAN6 resolver, the ISP can see ordinary A queries for listed domestic domains. Errors or a 60 ms timeout fall back to domestic DoH. Proxy DNS stays encrypted.'));
-		profile.value('isp_first', t('K（默认）· 国内运营商优先，代理加密', 'K (default) · Domestic ISP first, proxy DoH'));
+			t('K 在 WAN 和 WAN6 的运营商 DNS 中自动择优，速度接近时优先 IPv4。单栈也可用。启用 PassWall、国内直连和 GFWList 后，运营商能看到符合条件的国内普通 A 查询。失败或等待 60 毫秒后改查国内 DoH。代理线路仍使用 DoH。',
+				'K selects an ISP resolver on WAN or WAN6 and favors IPv4 at similar speeds. Single-stack links work too. With PassWall, direct domestic routing and GFWList, the ISP can see eligible domestic A queries. Errors or a 60 ms timeout fall back to domestic DoH. Proxy DNS stays encrypted.'));
+		profile.value('isp_first', t('K（默认）· 国内双栈择优，代理加密', 'K (default) · Adaptive dual-stack ISP DNS, proxy DoH'));
 		profile.value('standard', t('A · 全加密 DoH', 'A · DoH only'));
 		profile.value('adaptive', t('I · 全加密 DoH，代理自适应', 'I · DoH only, adaptive backup'));
 		// Preserve advanced profiles configured by UCI when saving other settings.

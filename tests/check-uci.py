@@ -191,10 +191,11 @@ config subscribe_list
         assert shipped.count("xwrt_isp: true") == int(active)
         assert shipped.count("failover_ms: 60") == int(active) and "hedge_ms:" not in shipped
         assert shipped.count("failover_ms: 150") == 1
+        assert shipped.count('dial_fallback6: ["[2400:3200::1]:443", "[2400:3200:baba::1]:443"]') == 1
         assert render_policy(factory.replace(selector, ""), "missing", active) == shipped
         for choice, delay in (("standard", 20), ("adaptive", 45)):
             retained = render_policy(factory.replace(selector, f"option doh_profile '{choice}'"), choice, active)
-            assert "xwrt_isp:" not in retained and "failover_ms: 60" not in retained
+            assert "xwrt_isp:" not in retained and "failover_ms: 60" not in retained and "dial_fallback6:" not in retained
             assert retained.count(f"hedge_ms: {delay}") == int(active)
             idle = 90 if choice == "standard" else 300
             assert retained.count(f"idle_timeout: {idle}") == (4 if active else 2)
@@ -333,6 +334,7 @@ config whitelist_domain
         assert "idle_timeout: 90" in plugin("custom_3_doh", yaml)
         if profile == "isp_first":
             assert yaml.count("xwrt_isp: true") == 1 and "xwrt_isp: true" in domestic
+            assert yaml.count("dial_fallback6:") == 1 and "dial_fallback6:" in domestic
             assert "failover_ms: 60" in proxy and "hedge_ms" not in yaml
             assert yaml.count("idle_timeout: 300") == 4
             assert "keyword:manual" in plugin("isp_exclude", yaml)
