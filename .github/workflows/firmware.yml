@@ -37,9 +37,6 @@ jobs:
         target: [mt3600be, x86_64]
     env:
       XWRT_RELEASE_TAG: ${{ needs.version.outputs.tag }}
-      TARGET: ${{ matrix.target }}
-      CCACHE_MAXSIZE: 1536M
-      CCACHE_COMPILERCHECK: content
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,28 +58,48 @@ jobs:
           df -h "$RUNNER_TEMP"
           python3 tests/check-source.py
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ${{ runner.temp }}/cache/${{ matrix.target }}/dl
-            ${{ runner.temp }}/cache/${{ matrix.target }}/ccache
-            ${{ runner.temp }}/cache/${{ matrix.target }}/go-build
-          key: xwrt-v1-${{ matrix.target }}-${{ hashFiles('scripts/sources.lock', format('configs/{0}.config', matrix.target)) }}
-          restore-keys: xwrt-v1-${{ matrix.target }}-
+          path: ${{ runner.temp }}/cache/${{ matrix.target }}
+          key: xwrt-v2-${{ matrix.target }}-${{ hashFiles('scripts/sources.lock', format('configs/{0}.config', matrix.target)) }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            xwrt-v2-${{ matrix.target }}-${{ hashFiles('scripts/sources.lock', format('configs/{0}.config', matrix.target)) }}-
+            xwrt-v2-${{ matrix.target }}-
 
       - name: Build and verify ${{ matrix.target }} for ${{ env.XWRT_RELEASE_TAG }}
+        id: compile
         run: |
-          XWRT_CACHE_DIR="$RUNNER_TEMP/cache"
-          JOBS=$(nproc)
-          GOROOT_BOOTSTRAP=$(go env GOROOT)
-          export XWRT_CACHE_DIR JOBS GOROOT_BOOTSTRAP
-          scripts/build.sh "$TARGET" "$RUNNER_TEMP/xwrt"
-          du -sh "$XWRT_CACHE_DIR/$TARGET"/*
+          # Package makefiles own TARGET. Pass the board only as an argument.
+          bootstrap=$(go env GOROOT)
+          env -i HOME="$HOME" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LANG=C.UTF-8 \
+            XWRT_RELEASE_TAG="$XWRT_RELEASE_TAG" XWRT_CACHE_DIR="$RUNNER_TEMP/cache" \
+            CCACHE_MAXSIZE=1536M CCACHE_COMPILERCHECK=content GOROOT_BOOTSTRAP="$bootstrap" \
+            BUILD_LOG=1 scripts/build.sh '${{ matrix.target }}' /tmp/xwrt
+
+      - name: Save reusable downloads and compiler caches
+        if: ${{ !cancelled() && steps.compile.outcome != 'skipped' && steps.cache.outputs.cache-primary-key != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cache/${{ matrix.target }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Keep package logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ matrix.target }}-${{ github.run_attempt }}
+          path: |
+            /tmp/xwrt/src/logs/
+            /tmp/xwrt/retry.log
+          if-no-files-found: ignore
+          retention-days: 3
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
-          path: ${{ runner.temp }}/xwrt/output/
+          path: /tmp/xwrt/output/
           if-no-files-found: error
           compression-level: 0
           retention-days: 5

@@ -30,6 +30,8 @@ if [[ -n "${XWRT_RELEASE_TAG:-}" ]]; then
 fi
 jobs=${JOBS:-$(nproc)}
 [[ "$jobs" =~ ^[1-9][0-9]{0,2}$ ]] || exit 2
+# The remote wrapper also accepts TARGET. Do not leak it to package makefiles.
+unset TARGET JOBS
 flags=()
 if [[ -n "${XWRT_CACHE_DIR:-}" ]]; then
 	mkdir -p "$XWRT_CACHE_DIR/$target"
@@ -62,5 +64,18 @@ make defconfig
 "$project/scripts/check-config.sh" "$project/configs/$target.config" .config
 make "${flags[@]}" -j"$jobs" download
 make "${flags[@]}" buildinfo
-make "${flags[@]}" -j"$jobs"
+if ! make "${flags[@]}" -j"$jobs"; then
+	# Retry only failed packages, keeping the toolchain and all successful builds.
+	[[ ${BUILD_LOG:-} == 1 && -s logs/package/error.txt ]] || exit 1
+	mapfile -t failed < <(awk '$1=="ERROR:" && $2 ~ /^package\/[a-zA-Z0-9_+./-]+$/ && $3=="failed" {print $2}' logs/package/error.txt | sort -u)
+	(( ${#failed[@]} )) || exit 1
+	for pkg in "${failed[@]}"; do
+		printf 'Retrying %s serially without ccache\n' "$pkg"
+		CCACHE_DISABLE=1 make "${flags[@]}" -j1 V=s "$pkg/clean" "$pkg/compile" >> "$work/retry.log" 2>&1 || {
+			tail -n 100 "$work/retry.log" >&2
+			exit 1
+		}
+	done
+	make "${flags[@]}" -j"$jobs"
+fi
 "$project/scripts/verify.sh" "$target" "$work" "$rev"
