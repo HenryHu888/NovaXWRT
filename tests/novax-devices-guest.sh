@@ -202,13 +202,23 @@ if [ "$1" = first ]; then
 	test "$(count_flow selected)" -gt "$node_before"
 	passed devices-fake
 	step devices-revoke
-	client_ipv6 1 false
+	step stale-1
+	if client_ipv6 1 false; then exit 1; fi
+	passed stale-1
+	step valid-1
+	client_ipv6 1/ false
+	passed valid-1
 	if nft get element inet xwrt public6 "{ $client_mac }" 2>/dev/null; then exit 1; fi
 	if nft get element inet xwrt ipv6_allow_dyn "{ $client_mac . 3fff:0:1::1 }" 2>/dev/null; then exit 1; fi
 	nft get element inet xwrt fake_allow "{ 02:00:00:00:20:04 . $fake }" >/dev/null
 	test -z "$(ip -n client -6 route show default)"
 	if tcp6; then exit 1; fi
-	client_ipv6 0 true
+	step stale-0
+	if client_ipv6 0 true; then exit 1; fi
+	passed stale-0
+	step valid-0
+	client_ipv6 0/ true
+	passed valid-0
 	for i in $(seq 1 15); do native_ready && break; sleep 1; done
 	native_ready
 	v6check

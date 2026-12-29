@@ -39,12 +39,22 @@ struct stream {
 	unsigned char *pending;
 	size_t start, end;
 };
+/* The alias/port is the source of a UDP reply. It is independent of the
+ * LAN client, which sendto supplies for every datagram. One bound socket per
+ * mapping makes a heavily used alias very expensive to look up in the kernel.
+ * Only the send side is shared. Each mapping still owns its remote socket. */
+struct source {
+	struct sockaddr_in alias;
+	int fd;
+	unsigned refs;
+	struct source *next;
+};
 struct mapping {
 	struct watch remote;
 	struct sockaddr_in client, alias;
 	struct sockaddr_in6 target;
 	struct flow *next;
-	int reply;
+	struct source *reply;
 };
 struct flow {
 	union {
@@ -59,6 +69,7 @@ struct flow {
 
 static int pollfd;
 static struct flow *table[BUCKETS], *retired;
+static struct source *sources[BUCKETS];
 static struct queue timers[] = {
 	{ .seconds = 5 }, { .seconds = 10 }, { .seconds = 30 }, { .seconds = 300 }
 };
@@ -123,6 +134,24 @@ static struct flow **bucket(const struct sockaddr_in *from, const struct sockadd
 	return &table[(x ^ (x >> 16)) % BUCKETS];
 }
 
+static struct source **source_slot(const struct sockaddr_in *alias)
+{
+	uint32_t index = ntohl(alias->sin_addr.s_addr) * 2654435761u ^ ntohs(alias->sin_port);
+	return &sources[(index ^ (index >> 16)) % BUCKETS];
+}
+
+static void release_source(struct source *s)
+{
+	if (!s || --s->refs)
+		return;
+	struct source **p = source_slot(&s->alias);
+	while (*p != s)
+		p = &(*p)->next;
+	*p = s->next;
+	close(s->fd);
+	free(s);
+}
+
 static void finish(struct flow *f)
 {
 	unschedule(f);
@@ -133,8 +162,7 @@ static void finish(struct flow *f)
 			p = &(*p)->udp.next;
 		*p = m->next;
 		close(m->remote.fd);
-		if (m->reply >= 0)
-			close(m->reply);
+		release_source(m->reply);
 	} else {
 		for (int i = 0; i < 2; i++) {
 			close(f->tcp[i].w.fd);
@@ -380,7 +408,7 @@ static struct flow *mapping(const struct sockaddr_in *client, const struct socka
 	f->udp = (struct mapping){
 		.remote = { f, remote, REPLY, 0 },
 		.client = *client, .alias = *alias, .target = target,
-		.next = *head, .reply = -1
+		.next = *head
 	};
 	if (remote < 0 || !interest(&f->udp.remote, EPOLLIN)) {
 		if (remote >= 0)
@@ -431,6 +459,29 @@ static bool receive_udp(int fd)
 	return true;
 }
 
+static struct source *get_source(const struct sockaddr_in *alias)
+{
+	struct source **head = source_slot(alias);
+	for (struct source *s = *head; s; s = s->next) {
+		if (s->alias.sin_addr.s_addr == alias->sin_addr.s_addr &&
+		    s->alias.sin_port == alias->sin_port) {
+			s->refs++;
+			return s;
+		}
+	}
+	struct source *s = malloc(sizeof(*s));
+	if (!s)
+		return NULL;
+	int fd = local_socket(SOCK_DGRAM, alias);
+	if (fd < 0) {
+		free(s);
+		return NULL;
+	}
+	*s = (struct source){ *alias, fd, 1, *head };
+	*head = s;
+	return s;
+}
+
 static bool reply_udp(struct flow *f)
 {
 	struct mapping *m = &f->udp;
@@ -442,15 +493,12 @@ static bool reply_udp(struct flow *f)
 		return false;
 	if (!IN6_ARE_ADDR_EQUAL(&from.sin6_addr, &m->target.sin6_addr))
 		return true;
-	if (m->reply >= 0 && from.sin6_port != m->alias.sin_port) {
-		close(m->reply);
-		m->reply = -1;
-	}
-	if (m->reply < 0) {
+	if (!m->reply || from.sin6_port != m->alias.sin_port) {
+		release_source(m->reply);
 		m->alias.sin_port = from.sin6_port;
-		m->reply = local_socket(SOCK_DGRAM, &m->alias);
+		m->reply = get_source(&m->alias);
 	}
-	if (m->reply >= 0 && sendto(m->reply, scratch, n, 0,
+	if (m->reply && sendto(m->reply->fd, scratch, n, 0,
 			(struct sockaddr *)&m->client, sizeof(m->client)) >= 0)
 		touch(f, f->timer);
 	return true;

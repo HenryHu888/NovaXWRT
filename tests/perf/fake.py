@@ -148,6 +148,65 @@ def udp_tests():
         assert sock.recvfrom(128) == (b"timer", (ALIAS, 3478))
 
 
+def shared_replies(pid):
+    # Two LAN addresses use identical port numbers. Both aliases point to
+    # the same IPv6 server, but have to remain separate on the way back.
+    base = snapshot(pid)["fds"]
+    aliases = [ALIAS, "198.18.1.6"]
+    sockets = []
+    external = set()
+
+    def exchange(sock, dest, payload):
+        sock.sendto(payload, dest)
+        data, peer = sock.recvfrom(65536)
+        assert peer == dest and data == payload
+
+    def check_fds(expected):
+        current = snapshot(pid)["fds"]
+        assert current == base + expected, (current, base, expected)
+
+    try:
+        for host in ["192.0.2.2", "192.0.2.3"]:
+            for port in range(20100, 20132):
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sockets.append(sock)
+                sock.settimeout(3)
+                sock.bind((host, port))
+                for alias in aliases:
+                    dest = (alias, 3478)
+                    sock.sendto(b"source", dest)
+                    data, peer = sock.recvfrom(128)
+                    assert peer == dest and len(data) == 2
+                    external.add(data)
+        assert len(external) == 128
+        # 128 independently bound upstream sockets, two shared reply sources.
+        check_fds(128 + 2)
+        for port in [PORT, PORT + 1, 3478]:
+            for alias in aliases:
+                for i, sock in enumerate(sockets):
+                    tag = struct.pack("!HH", i, port)
+                    sock.sendto(tag, (alias, port))
+                for i, sock in enumerate(sockets):
+                    data, peer = sock.recvfrom(128)
+                    assert (data, peer) == (struct.pack("!HH", i, port), (alias, port))
+            check_fds(128 + 2)
+
+        # Retain one reference per alias as all other mappings expire.
+        time.sleep(6)
+        for alias in aliases:
+            exchange(sockets[0], (alias, 3478), b"keep")
+        time.sleep(5)
+        check_fds(2 + 2)
+        for alias in aliases:
+            exchange(sockets[0], (alias, 3478), b"last")
+        time.sleep(10.5)
+        check_fds(0)
+    finally:
+        for sock in sockets:
+            sock.close()
+    print(json.dumps({"mappings": 128, "reply_sources": 2, "expired": True}))
+
+
 def udp_flows(pid, count):
     # Keep each mapping idle after its reply. Batch readers must let go
     # of unused packet storage while the socket waits for more traffic.
@@ -184,6 +243,8 @@ def udp_flows(pid, count):
 
 def run(pid):
     time.sleep(0.5)
+    if os.getenv("CHECK_SHARED"):
+        return shared_replies(pid)
     if count := int(os.getenv("XWRT_UDP_FLOWS", "0")):
         return udp_flows(pid, count)
     stats = {"idle": snapshot(pid)}

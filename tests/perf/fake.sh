@@ -23,6 +23,7 @@ ip addr add 192.0.2.1/24 dev lan
 ip link set lan up
 peer ip link set eth0 up
 peer ip addr add 192.0.2.2/24 dev eth0
+peer ip addr add 192.0.2.3/24 dev eth0
 peer ip route add 198.18.0.0/16 via 192.0.2.1
 ip -4 rule add priority 10618 fwmark 0x04000000 lookup 618
 ip -4 route add local default dev lo table 618
@@ -35,6 +36,7 @@ table inet fixture {
 }
 RULES
 echo 2001:db8::2 >/run/xwrt-fake/198.18.1.2
+echo 2001:db8::2 >/run/xwrt-fake/198.18.1.6
 echo ::ffff:192.0.2.1 >/run/xwrt-fake/198.18.1.3
 echo invalid >/run/xwrt-fake/198.18.1.4
 # R2 and new relays can be compared on the old format. Also test the
@@ -45,7 +47,7 @@ if [[ ${LEGACY_SLOTS:-${COMPAT_R2:-0}} != 1 ]]; then
 import ipaddress
 with open('/run/xwrt-fake/targets', 'wb') as out:
     out.seek(0x0102 * 16)
-    for address in ('2001:db8::2', '::ffff:192.0.2.1', '::1', '::'):
+    for address in ('2001:db8::2', '::ffff:192.0.2.1', '::1', '::', '2001:db8::2'):
         out.write(ipaddress.ip_address(address).packed)
 PY
 fi

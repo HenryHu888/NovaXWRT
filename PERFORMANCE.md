@@ -16,8 +16,11 @@
 | 完成以上查询后 MosDNS 匿名内存 | 35.7 MiB | 19.0 MiB |
 | 两个缓存都填满，共 32,768 条，增量堆 | 24.6 MiB | 15.2 MiB |
 | 32,768 条均未过期时，一轮清理检查 | 303.7 µs | 2.66 µs |
-| 直连 FakeIP 进程，空闲匿名内存 | 7,076 KiB | 42 KiB |
-| 同一进程，96 个并发 TCP 连接 | 9,802 KiB | 100 KiB |
+| 直连 FakeIP 进程，空闲匿名内存 | 7,076 KiB | 44 KiB |
+| 同一进程，96 个并发 TCP 连接 | 9,802 KiB | 108 KiB |
+| 直连 FakeIP 进程，4,096 个 UDP 映射突发后匿名内存 | 208,628 KiB | 750 KiB |
+| 同一测试，转发进程累计 CPU 时间 | 8.84 s | 1.82 s |
+| 同一测试，262,144 个数据包回传用时 | 9.62 s | 5.47 s |
 | 16,384 个活跃 FakeIP，tmpfs 数据块 | 64 MiB | 260 KiB |
 | 192 条 AnyTLS 连接传输后，客户端匿名内存 | 27.4 MiB | 21.2 MiB |
 | 128 个批量 UDP 读取器，等待时的增量堆 | 130.7 MiB | 29 KiB |
@@ -25,9 +28,10 @@
 
 这些指标分别反映进程、运行时堆和内核文件系统的开销，彼此有重叠，不能相加。部分单项超过百倍，整机 CPU、内存和吞吐量没有百倍提升的证据。
 
-- DNS 和流量测试各取六次交替运行的中位数。Go 1.26.12，代理和解析器各用 4 个逻辑处理器。DNS 负载包含 A、AAAA、CNAME、多地址和 EDNS，两个上游分别收到 4,096 个独立问题。无响应重试会增加转发次数。
+- DNS 和 AnyTLS 测试各取六次交替运行的中位数。Go 1.26.12，代理和解析器各用 4 个逻辑处理器。DNS 负载包含 A、AAAA、CNAME、多地址和 EDNS，两个上游分别收到 4,096 个独立问题。无响应重试会增加转发次数。
 - 缓存容量和清理检查取五次中位数。分别写满两组 16,384 条记录，逐项校验结果、TTL 和缓存键。稳定期检查可跳过未到期的分片。发生过期、变更或时钟校正时仍按实际截止时间处理。
-- 直连对照在同一个 R2 musl 环境下使用真实 TPROXY 规则。只有随固件提供的直连配置启用专用进程，自定义配置和代理分流仍使用 sing-box。两种实现都完成 128 MiB 回传。内存盘数据按实际分配的数据块计，保留地址的独立日志未变。低活跃度时，这项节省会小很多。
+- 直连对照在同一个 R2 musl 环境下使用真实 TPROXY 规则。只有随固件提供的直连配置启用专用进程，自定义配置和代理分流仍使用 sing-box。TCP 各测六次，取中位数。两种实现都完成 128 MiB 回传。内存盘数据按实际分配的数据块计，保留地址的独立日志未变。低活跃度时，这项节省会小很多。
+- 高并发直连 UDP 测试交替运行四次取中位数。每次在 512 MiB、无交换的独立 cgroup 中建立 4,096 个映射，访问同一别名和端口。逐包校验每个映射的 64 次 1,200 字节回传。用时只计突发，进程 CPU 时间从进程启动统计到突发结束后 250 ms，匿名内存不含内核套接字。不同映射各自保留上游套接字，仅共享同一别名和端口的下行发送套接字。总文件描述符从 8,201 个减至 4,103 个。
 - AnyTLS 用同一旧版服务端，客户端在 192 条连接上做小包回传，其中 8 条各传输 48 MiB。每次校验 407,580,672 字节，另测新旧客户端和服务端互通。
 - UDP 独立测试在 128 个套接字上触发 EAGAIN，保持读取器存活，在两轮垃圾回收后测量。此项只覆盖批量读取路径。普通透明代理在 128 条 UDP 映射上回传 8,192 包，CPU 时间相近，突发结束后 sing-box 匿名内存从 12.96 MiB 增至 13.92 MiB。新版能完整转发原先会截短的 30,000 字节 UDP 报文。
 - LuCI 使用 16,384 条真实 nftables 授权和 20,002 条模拟 TCP 状态行，校验返回对象、计数、前 100 项的顺序和全量数据。统计两次测量的中位数。读取授权中断时回退至原 nftables 接口。
@@ -53,11 +57,13 @@ unshare -Urn sh -ec 'ip link set lo up; exec "$1" "$2" "$3"' sh \
     "$project/dns-fixture" "$mosdns_bin" "$XWRT_RULES"
 bash tests/perf/fake.sh "$fake_bin"
 CHECK_EXPIRY=1 bash tests/perf/fake.sh "$fake_bin"
+CHECK_SHARED=1 bash tests/perf/fake.sh "$fake_bin"
+(ulimit -Sn 65535 && XWRT_UDP_FLOWS=4096 bash tests/perf/fake.sh "$fake_bin")
 XWRT_UDP_FLOWS=128 bash tests/perf/fake.sh "$singbox_bin" run -c "$fake_json"
 python3 tests/perf/anytls.py --server "$r2_singbox" --client "$singbox_bin" \
     --connections 192 --cpus 4 --rounds 100 --mib 48
 ```
 
-- [直连测试](tests/perf/fake.sh) 默认读取紧凑地址表。比较 R2 时设 `COMPAT_R2=1`。对新版执行相同负载并使用新表时，另设 `LEGACY_SLOTS=0`。
+- [直连测试](tests/perf/fake.sh) 默认读取紧凑地址表。共享回包测试用两个客户端访问两个指向同一目标的别名，验证源端口、不同端口切换、部分过期和全部回收。比较 R2 时不启用共享回包测试，设 `COMPAT_R2=1`。对新版执行相同负载并使用新表时，另设 `LEGACY_SLOTS=0`。
 - [缓存容量](tests/mosdns/footprint_test.go)、[清理](tests/mosdns/expiry_test.go)、[映射数据块](tests/mosdns/storage_test.go)和 [UDP 等待内存](tests/perf/udp_heap_test.go)可在前后版本使用同一份测试。后两项设 `XWRT_STORAGE=1`，并为 TMPDIR 准备至少 128 MiB 的独立 tmpfs。使用 `go test -v` 读取实际数值。测增量堆时关闭竞态检测，另跑带竞态检测的正确性测试。
 - 整机对照使用 [isolated-x86.py](tests/isolated-x86.py) 的 `--scenario fresh --profile bench-lan`，分别采集直连和启用代理时的匿名内存、系统可用内存及 WAN 流量。模拟器的用时不能换算成 MT3600BE 实机速率。

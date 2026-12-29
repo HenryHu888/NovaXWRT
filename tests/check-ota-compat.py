@@ -11,11 +11,14 @@ workflow = (root / ".github/workflows/firmware.yml").read_text()
 step = workflow.split("unset XWRT_OTA_KEY\n", 1)[1].split("\n\n", 1)[0]
 # Record the actual argv passed to release-ota.py instead of invoking the signer.
 capture = 'python3() { printf "%s\\n" "$@"; }\nkey=unused\nRUNNER_TEMP=unused\n'
-installed = ["v2026.12.29-r1", "v2026.12.29-r2", "v2026.12.29-r3"]
+installed = ["v2026.12.29-r1", "v2026.12.29-r2", "v2026.12.29-r3", "v2026.12.30-r4"]
 for target, expected in [
-    ("v2026.12.29-r4", installed[1:]),
-    ("v2026.12.30-r4", installed[1:]),
-    ("v2026.12.30-r5", []),
+    ("v2026.12.29-r4", installed[1:3]),
+    ("v2026.12.30-r4", installed[1:3]),
+    ("v2026.12.30-r5", installed[1:]),
+    ("v2026.12.31-r5", installed[1:]),
+    ("v2026.12.30-r6", []),
+    ("v2026.12.30-r15", []),
     ("v2026.12.30-r14", []),
 ]:
     argv = subprocess.check_output(
@@ -25,7 +28,7 @@ for target, expected in [
     assert argv[:2] == ["-I", "scripts/release-ota.py"]
     options = argv[2:argv.index("--usign")]
     assert options == (["--keep-from", expected[0]] if expected else []), (target, options)
-    # r2 and r3 clients both use an inclusive keep_from and an exclusive destination.
+    # Released clients use an inclusive keep_from and an exclusive destination.
     eligible = [tag for tag in installed if options and version(options[1]) <= version(tag) < version(target)]
     assert eligible == expected, (target, eligible)
     print(f"PASS {target} keep from {eligible}")
