@@ -1,6 +1,6 @@
 'use strict';
 
-import { popen, stat, readfile } from 'fs';
+import { open, popen, stat, readfile } from 'fs';
 import { cursor } from 'uci';
 
 function run_cmd(cmd) {
@@ -12,17 +12,51 @@ function run_cmd(cmd) {
 	return { code, out: trim(out) };
 }
 
-function parse_nft_set(set_name, clients) {
-	let res = run_cmd(`nft -j list set inet xwrt ${set_name} 2>/dev/null`);
-	if (res.code !== 0 || !res.out)
-		return { count: 0, entries: [] };
-
-	let parsed = null;
-	try {
-		parsed = json(res.out);
-	} catch (e) {
-		return { count: 0, entries: [] };
+// The helper reads the fixed MAC + IPv6 set without building a JSON tree
+// per element. Only dig_test needs the complete stream. Publish a result
+// after the terminal count and exit status agree, otherwise use nft JSON.
+function dynamic_set(clients) {
+	let f = popen('/usr/sbin/xwrt-grants' + (clients ? ' all' : '') + ' 2>/dev/null', 'r');
+	if (!f) return null;
+	let entries = [], found = {}, count, rows = 0;
+	while (true) {
+		let line = f.read('line');
+		if (!line) break;
+		if (substr(line, 0, 1) == '#') {
+			count = int(substr(line, 1));
+			break;
+		}
+		let mac = substr(line, 0, 17), ip = trim(substr(line, 18));
+		rows++;
+		if (!clients) push(entries, mac + ' → ' + ip);
+		else if (clients[ip] != null) push(found[ip] ||= [], mac);
 	}
+	if (f.close() != 0 || count == null || rows != (clients ? count : min(count, 100)))
+		return null;
+	// The two targets are little-endian. Within the same IPv6 address,
+	// nft orders the MAC octets from the last byte to the first.
+	if (clients) for (let ip, macs in found) {
+		if (length(macs) > 1) sort(macs, (a, b) => {
+			let x = join(':', reverse(split(a, ':'))), y = join(':', reverse(split(b, ':')));
+			return x < y ? -1 : x > y ? 1 : 0;
+		});
+		clients[ip] = macs;
+	}
+	return { count, entries };
+}
+
+function parse_nft_set(set_name, clients) {
+	if (set_name == 'ipv6_allow_dyn') {
+		let result = dynamic_set(clients);
+		if (result) return result;
+	}
+	// Parse the pipe directly. Avoid a second full string (and trim)
+	// while the parsed nftables response is still live.
+	let f = popen(`nft -j list set inet xwrt ${set_name} 2>/dev/null`, 'r');
+	if (!f) return { count: 0, entries: [] };
+	let parsed;
+	try { parsed = json(f); } catch (e) {}
+	if (f.close() != 0 || !parsed) return { count: 0, entries: [] };
 
 	let entries = [], count = 0;
 	for (let item in (parsed?.nftables || [])) {
@@ -35,8 +69,8 @@ function parse_nft_set(set_name, clients) {
 			else if (v?.prefix) addr = `${v.prefix.addr}/${v.prefix.len}`;
 			else if (v?.concat && length(v.concat) == 2) {
 				let mac = v.concat[0], ip = v.concat[1];
-				if (clients) push(clients[ip] ||= [], mac);
-				addr = `${mac} → ${ip}`;
+				if (clients && clients[ip] != null) push(clients[ip], mac);
+				if (!clients && count < 100) addr = `${mac} → ${ip}`;
 			} else continue;
 			if (++count > 100 || clients) continue;
 			let ttl = el?.elem?.expires;
@@ -47,26 +81,33 @@ function parse_nft_set(set_name, clients) {
 	return { count, entries };
 }
 
-function check_port_listening(port) {
-	let pnum = int(port);
-	if (pnum <= 0 || pnum > 65535)
-		return false;
-	let hex_port = sprintf('%04X', pnum);
-	for (let proc_path in [ '/proc/net/tcp', '/proc/net/tcp6' ]) {
-		let data = readfile(proc_path);
-		if (!data)
-			continue;
-		for (let line in split(data, '\n')) {
-			let cols = split(trim(line), /\s+/);
-			if (length(cols) < 4)
-				continue;
-			let local = cols[1] || '';
-			let state = cols[3] || '';
-			if (uc(state) == '0A' && index(uc(local), ':' + hex_port) >= 0)
-				return true;
-		}
+// A single streaming walk for the three ports. Established TCP sockets
+// can dominate /proc/net/tcp on a busy gateway and need no tokenization.
+function listening(ports) {
+	let wanted = {}, found = {};
+	for (let port in ports) {
+		let n = int(port);
+		if (n > 0 && n <= 65535) wanted[sprintf('%04X', n)] = true;
 	}
-	return false;
+	for (let path in [ '/proc/net/tcp', '/proc/net/tcp6' ]) {
+		if (!length(wanted)) break;
+		let file = open(path, 'r');
+		if (!file) continue;
+		while (length(wanted)) {
+			let line = file.read('line');
+			if (!line) break;
+			if (index(line, ' 0A ') < 0) continue;
+			let m = match(line, /^\s*[0-9]+:\s+[a-fA-F0-9]+:([a-fA-F0-9]{4})\s+\S+\s+0A\s/);
+			if (!m) continue;
+			let key = uc(m[1]);
+			if (wanted[key]) {
+				found[key] = true;
+				delete wanted[key];
+			}
+		}
+		file.close();
+	}
+	return port => !!found[sprintf('%04X', int(port))];
 }
 
 function check_static(ip6) {
@@ -90,8 +131,9 @@ const methods = {
 
 			let pid_res = run_cmd('pidof mosdns');
 			let mosdns_running = (pid_res.code === 0 && length(pid_res.out) > 0);
-			let mosdns_listening = check_port_listening(mosdns_port);
-			let passwall_socks_active = check_port_listening(pw_port);
+			let active = listening([mosdns_port, pw_port, 15064]);
+			let mosdns_listening = active(mosdns_port);
+			let passwall_socks_active = active(pw_port);
 
 			let static_set = parse_nft_set('ipv6_allow_static');
 			let dyn_set = parse_nft_set('ipv6_allow_dyn');
@@ -110,7 +152,7 @@ const methods = {
 				prefix: live?.prefix || '',
 				ra: !!live?.ra,
 				fake_needed,
-				fake_ready: !!(match(fake_pid, /^[1-9][0-9]*$/) && stat('/proc/' + fake_pid) && check_port_listening(15064)),
+				fake_ready: !!(match(fake_pid, /^[1-9][0-9]*$/) && stat('/proc/' + fake_pid) && active(15064)),
 				mosdns_running: mosdns_running,
 				mosdns_pid: pid_res.out || '',
 				mosdns_port: mosdns_port,
@@ -184,7 +226,8 @@ const methods = {
 			let p5335_aaaa = query(mosdns_port, 'AAAA');
 
 			let ip6_seen = {}, clients = {};
-			if (length(p53_aaaa) || length(p5335_aaaa)) parse_nft_set('ipv6_allow_dyn', clients);
+			for (let ip in [ ...p53_aaaa, ...p5335_aaaa ]) clients[ip] = [];
+			if (length(clients)) parse_nft_set('ipv6_allow_dyn', clients);
 			let fw_hits = [];
 			for (let addr in [ ...p53_aaaa, ...p5335_aaaa ]) {
 				if (!match(addr, /^[0-9a-fA-F:]+$/) || ip6_seen[addr])

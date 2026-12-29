@@ -179,7 +179,7 @@
 +}
 --- /dev/null
 +++ b/plugin/executable/xwrt/fake.go
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,160 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package xwrt
 +
@@ -284,22 +284,65 @@
 +	return fakeAddr(id), nil
 +}
 +
-+// A reservation outlives the file. Recreate it only on the first grant
-+// after expiry; hot hits never touch the mapping file.
-+func (p *fakePool) publish(ip, target netip.Addr) error {
-+	path := filepath.Join(p.dir, ip.String())
-+	if err := os.WriteFile(path+".new", []byte(target.String()+"\n"), 0600); err != nil {
++// Each live alias used to occupy a tmpfs page plus a separate inode.
++// Index a sparse table by the final two octets. An IPv6 address is 16
++// network-order bytes and an all-zero slot is absent. The separate
++// reservation journal still outlives both the grant and resolver restart.
++func slotOffset(ip netip.Addr) int64 {
++	b := ip.As4()
++	return int64(binary.BigEndian.Uint16(b[2:])) * 16
++}
++
++// Never hold this cross-process lock across network I/O. Readers in the
++// direct relay, PassWall and the reclassifier take a shared lock for one
++// pread. Closing the file drops the lock, also on an error or process exit.
++func (p *fakePool) writeSlot(ip netip.Addr, addr [16]byte) error {
++	f, err := os.OpenFile(filepath.Join(p.dir, "targets"), os.O_WRONLY|os.O_CREATE, 0600)
++	if err != nil {
 +		return err
 +	}
-+	return os.Rename(path+".new", path)
++	defer f.Close()
++	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
++		return err
++	}
++	_, err = f.WriteAt(addr[:], slotOffset(ip))
++	return err
++}
++
++func (p *fakePool) publish(ip, target netip.Addr) error {
++	if !target.Is6() || target.Is4In6() || !target.IsGlobalUnicast() || target.Zone() != "" {
++		return errors.New("invalid FakeIP target")
++	}
++	return p.writeSlot(ip, target.As16())
 +}
 +
 +func (p *fakePool) remove(ip netip.Addr) {
-+	os.Remove(filepath.Join(p.dir, ip.String()))
++	// As before, the independent nft grant expires before this cleanup.
++	_ = p.writeSlot(ip, [16]byte{})
++}
++
++func readFakeTarget(dir string, ip netip.Addr) (netip.Addr, error) {
++	f, err := os.Open(filepath.Join(dir, "targets"))
++	if err != nil {
++		return netip.Addr{}, err
++	}
++	defer f.Close()
++	if err := unix.Flock(int(f.Fd()), unix.LOCK_SH); err != nil {
++		return netip.Addr{}, err
++	}
++	var addr [16]byte
++	if _, err := f.ReadAt(addr[:], slotOffset(ip)); err != nil {
++		return netip.Addr{}, err
++	}
++	target := netip.AddrFrom16(addr)
++	if target.Is4In6() || !target.IsGlobalUnicast() {
++		return netip.Addr{}, errors.New("missing FakeIP target")
++	}
++	return target, nil
 +}
 --- /dev/null
 +++ b/plugin/executable/xwrt/grants.go
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,307 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package xwrt
 +
@@ -327,6 +370,11 @@
 +	ip     netip.Addr
 +}
 +
++type expiryGroup struct {
++	members map[endpoint]struct{}
++	timer   *time.Timer
++}
++
 +type grants struct {
 +	mu       sync.Mutex
 +	closed   bool
@@ -335,7 +383,7 @@
 +	pool     fakePool
 +	logger   *zap.Logger
 +	start    time.Time
-+	expiries map[time.Duration]map[endpoint]struct{}
++	expiries map[time.Duration]*expiryGroup
 +	until    map[endpoint]time.Duration
 +}
 +
@@ -353,7 +401,7 @@
 +		file.Close()
 +	}
 +	return &grants{logger: logger, start: time.Now(),
-+		expiries: make(map[time.Duration]map[endpoint]struct{}),
++		expiries: make(map[time.Duration]*expiryGroup),
 +		until:    make(map[endpoint]time.Duration)}, nil
 +}
 +
@@ -361,6 +409,11 @@
 +	g.mu.Lock()
 +	defer g.mu.Unlock()
 +	g.closed = true
++	for _, group := range g.expiries {
++		group.timer.Stop()
++	}
++	clear(g.expiries)
++	clear(g.until)
 +	g.pool.close()
 +	g.routes.close()
 +	if g.conn != nil {
@@ -509,23 +562,31 @@
 +		if old == at {
 +			return
 +		}
-+		delete(g.expiries[old], e)
++		prev := g.expiries[old]
++		delete(prev.members, e)
++		// A changed TTL can leave a large empty map and a timer for days.
++		if len(prev.members) == 0 {
++			prev.timer.Stop()
++			delete(g.expiries, old)
++		}
 +	}
-+	if g.expiries[at] == nil {
-+		g.expiries[at] = make(map[endpoint]struct{})
-+		time.AfterFunc(at-now, func() { g.expire(at) })
++	group := g.expiries[at]
++	if group == nil {
++		group = &expiryGroup{members: make(map[endpoint]struct{})}
++		g.expiries[at] = group
++		group.timer = time.AfterFunc(at-now, func() { g.expire(at, group) })
 +	}
-+	g.expiries[at][e] = struct{}{}
++	group.members[e] = struct{}{}
 +	g.until[e] = at
 +}
 +
-+func (g *grants) expire(at time.Duration) {
++func (g *grants) expire(at time.Duration, group *expiryGroup) {
 +	g.mu.Lock()
-+	if g.closed {
++	if g.closed || g.expiries[at] != group {
 +		g.mu.Unlock()
 +		return
 +	}
-+	for e := range g.expiries[at] {
++	for e := range group.members {
 +		delete(g.until, e)
 +		g.pool.remove(e.ip)
 +	}
@@ -1053,15 +1114,15 @@
 +		if err := p.publish(ip, key.target); err != nil {
 +			t.Fatal(err)
 +		}
-+		b, err := os.ReadFile(filepath.Join(dir, ip.String()))
-+		if err != nil || string(b) != key.target.String()+"\n" {
++		got, err := readFakeTarget(dir, ip)
++		if err != nil || got != key.target {
 +			t.Fatal("bad mapping")
 +		}
 +		return ip
 +	}
 +	ip := allocate()
 +	p.remove(ip)
-+	if _, err := os.Stat(filepath.Join(dir, ip.String())); !os.IsNotExist(err) {
++	if _, err := readFakeTarget(dir, ip); err == nil {
 +		t.Fatal("expired mapping retained")
 +	}
 +	if ip != allocate() {

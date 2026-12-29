@@ -35,6 +35,9 @@ test -s "$root/usr/bin/frpc"
 test -s "$root/www/luci-static/resources/view/frpc.js"
 test -s "$root/etc/config/ddns-go"
 test -s "$root/etc/init.d/ddns-go"
+test -x "$root/usr/sbin/xwrt-fake"
+test -x "$root/usr/sbin/xwrt-grants"
+cmp "$root/usr/share/xwrt-ipv6/fake.json" "$root/usr/share/xwrt-ipv6/fake.default"
 
 if [[ -n "${XWRT_RELEASE_TAG:-}" ]]; then
 	printf '%s\n' "$XWRT_RELEASE_TAG" | cmp - "$root/usr/share/xwrt-ota/tag"

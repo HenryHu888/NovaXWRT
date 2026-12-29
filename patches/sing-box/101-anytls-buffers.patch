@@ -1,0 +1,480 @@
+--- a/go.mod
++++ b/go.mod
+@@ -2,6 +2,10 @@
+ 
+ go 1.26.0
+ 
++replace github.com/anytls/sing-anytls v0.0.11 => ./sing-anytls-0.0.11
++
++replace github.com/sagernet/sing v0.9.7-0.20261215065025-7151e5119da6 => ./sing-udp
++
+ require (
+ 	filippo.io/age v1.3.1
+ 	github.com/anytls/sing-anytls v0.0.11
+--- a/sing-anytls-0.0.11/pipe/io_pipe.go
++++ b/sing-anytls-0.0.11/pipe/io_pipe.go
+@@ -12,6 +12,8 @@
+ 	"os"
+ 	"sync"
+ 	"time"
++
++	"github.com/sagernet/sing/common/buf"
+ )
+ 
+ // onceError is an object that will only store an error once.
+@@ -34,10 +36,21 @@
+ 	return a.err
+ }
+ 
++// Writers may offer an owned pooled frame. Ordinary Write/Read retains
++// the synchronous byte-stream contract, including partial consumption.
++type segment struct {
++	data  []byte
++	owner *buf.Buffer
++}
++
++// A byte count acknowledges a copy. This distinct acknowledgement moves
++// ownership to the reader. The writer must never touch that buffer again.
++const transferred = -1
++
+ // A pipe is the shared pipe structure underlying PipeReader and PipeWriter.
+ type pipe struct {
+ 	wrMu sync.Mutex // Serializes Write operations
+-	wrCh chan []byte
++	wrCh chan segment
+ 	rdCh chan int
+ 
+ 	once sync.Once // Protects closing done
+@@ -60,7 +73,7 @@
+ 
+ 	select {
+ 	case bw := <-p.wrCh:
+-		nr := copy(b, bw)
++		nr := copy(b, bw.data)
+ 		p.rdCh <- nr
+ 		return nr, nil
+ 	case <-p.done:
+@@ -79,7 +92,15 @@
+ 	return nil
+ }
+ 
+-func (p *pipe) write(b []byte) (n int, err error) {
++func (p *pipe) write(b []byte, owner *buf.Buffer) (n int, err error) {
++	// Release exactly once on a copy, deadline, close or partial write.
++	if owner != nil {
++		defer func() {
++			if owner != nil {
++				owner.Release()
++			}
++		}()
++	}
+ 	select {
+ 	case <-p.done:
+ 		return 0, p.writeCloseError()
+@@ -92,8 +113,12 @@
+ 
+ 	for once := true; once || len(b) > 0; once = false {
+ 		select {
+-		case p.wrCh <- b:
++		case p.wrCh <- segment{b, owner}:
+ 			nw := <-p.rdCh
++			if nw == transferred {
++				owner = nil
++				return n + len(b), nil
++			}
+ 			b = b[nw:]
+ 			n += nw
+ 		case <-p.done:
+@@ -168,7 +193,41 @@
+ // If the read end is closed with an error, that err is
+ // returned as err; otherwise err is [ErrClosedPipe].
+ func (w *PipeWriter) Write(data []byte) (n int, err error) {
+-	return w.r.pipe.write(data)
++	return w.r.pipe.write(data, nil)
++}
++
++// WriteBuffer consumes b even if the pipe closes while blocked.
++func (w *PipeWriter) WriteBuffer(b *buf.Buffer) error {
++	_, err := w.r.pipe.write(b.Bytes(), b)
++	return err
++}
++
++// ReadFrame waits without borrowing storage. A normal Write has no
++// transferable backing store. In that case finish copying before the ack.
++func (r *PipeReader) ReadFrame() (*buf.Buffer, error) {
++	select {
++	case <-r.done:
++		return nil, r.readCloseError()
++	case <-r.readDeadline.Wait():
++		return nil, os.ErrDeadlineExceeded
++	default:
++	}
++	select {
++	case part := <-r.wrCh:
++		if b := part.owner; b != nil {
++			b.Advance(b.Len() - len(part.data))
++			r.rdCh <- transferred
++			return b, nil
++		}
++		b := buf.NewSize(len(part.data))
++		copy(b.Extend(len(part.data)), part.data)
++		r.rdCh <- len(part.data)
++		return b, nil
++	case <-r.done:
++		return nil, r.readCloseError()
++	case <-r.readDeadline.Wait():
++		return nil, os.ErrDeadlineExceeded
++	}
+ }
+ 
+ // Close closes the writer; subsequent reads from the
+@@ -206,7 +265,7 @@
+ // Added SetReadDeadline and SetWriteDeadline methods based on `io.Pipe`.
+ func Pipe() (*PipeReader, *PipeWriter) {
+ 	pw := &PipeWriter{r: PipeReader{pipe: pipe{
+-		wrCh:          make(chan []byte),
++		wrCh:          make(chan segment),
+ 		rdCh:          make(chan int),
+ 		done:          make(chan struct{}),
+ 		readDeadline:  MakePipeDeadline(),
+--- a/sing-anytls-0.0.11/session/client.go
++++ b/sing-anytls-0.0.11/session/client.go
+@@ -89,14 +89,8 @@
+ 	if session == nil {
+ 		return nil, fmt.Errorf("failed to create session: %w", err)
+ 	}
+-	stream, err = session.OpenStream()
+-	if err != nil {
+-		session.Close()
+-		return nil, fmt.Errorf("failed to create stream: %w", err)
+-	}
+-
+-	stream.dieHook = func() {
+-		// If Session is not closed, put this Stream to pool
++	stream, err = session.openStream(func() {
++		// Install this hook before the demultiplexer can see the stream.
+ 		if !session.IsClosed() {
+ 			select {
+ 			case <-c.die.Done():
+@@ -104,11 +98,18 @@
+ 				go session.Close()
+ 			default:
+ 				c.idleSessionLock.Lock()
+-				session.idleSince = time.Now()
+-				c.idleSession.Insert(math.MaxUint64-session.seq, session)
++				// Session.Close removes the idle entry under the same lock.
++				if !session.IsClosed() {
++					session.idleSince = time.Now()
++					c.idleSession.Insert(math.MaxUint64-session.seq, session)
++				}
+ 				c.idleSessionLock.Unlock()
+ 			}
+ 		}
++	})
++	if err != nil {
++		session.Close()
++		return nil, fmt.Errorf("failed to create stream: %w", err)
+ 	}
+ 
+ 	return stream, nil
+--- a/sing-anytls-0.0.11/session/session.go
++++ b/sing-anytls-0.0.11/session/session.go
+@@ -39,7 +39,7 @@
+ 	padding   *atomic.TypedValue[*padding.PaddingFactory]
+ 	logger    logger.Logger
+ 
+-	peerVersion byte
++	peerVersion atomic.Uint32
+ 
+ 	// client
+ 	isClient    bool
+@@ -132,14 +132,19 @@
+ 
+ // OpenStream is used to create a new stream for CLIENT
+ func (s *Session) OpenStream() (*Stream, error) {
++	return s.openStream(nil)
++}
++
++func (s *Session) openStream(onClose func()) (*Stream, error) {
+ 	if s.IsClosed() {
+ 		return nil, io.ErrClosedPipe
+ 	}
+ 
+ 	sid := s.streamId.Add(1)
+ 	stream := newStream(sid, s)
++	stream.dieHook = onClose
+ 
+-	if sid >= 2 && s.peerVersion >= 2 {
++	if sid >= 2 && s.peerVersion.Load() >= 2 {
+ 		s.synDoneLock.Lock()
+ 		if s.synDone != nil {
+ 			s.synDone()
+@@ -150,21 +155,27 @@
+ 		s.synDoneLock.Unlock()
+ 	}
+ 
++	// A peer on an established session can reply as soon as SYN hits the
++	// wire. Publish first without holding the map lock across network I/O.
++	s.streamLock.Lock()
++	if s.IsClosed() {
++		s.streamLock.Unlock()
++		return nil, io.ErrClosedPipe
++	}
++	s.streams[sid] = stream
++	s.streamLock.Unlock()
+ 	if _, err := s.writeControlFrame(newFrame(cmdSYN, sid)); err != nil {
++		// writeControlFrame closes the session and all registered streams.
+ 		return nil, err
+ 	}
+ 
+-	s.buffering = false // proxy Write it's SocksAddr to flush the buffer
+-
+-	s.streamLock.Lock()
+-	defer s.streamLock.Unlock()
+-	select {
+-	case <-s.die:
++	s.connLock.Lock()
++	s.buffering = false // the first payload flushes the buffered settings
++	s.connLock.Unlock()
++	if s.IsClosed() {
+ 		return nil, io.ErrClosedPipe
+-	default:
+-		s.streams[sid] = stream
+-		return stream, nil
+ 	}
++	return stream, nil
+ }
+ 
+ func (s *Session) recvLoop() error {
+@@ -188,19 +199,20 @@
+ 			switch hdr.Cmd() {
+ 			case cmdPSH:
+ 				if hdr.Length() > 0 {
+-					buffer := buf.Get(int(hdr.Length()))
+-					if _, err := io.ReadFull(s.conn, buffer); err == nil {
+-						s.streamLock.RLock()
+-						stream, ok := s.streams[sid]
+-						s.streamLock.RUnlock()
+-						if ok {
+-							stream.pipeW.Write(buffer)
+-						}
+-						buf.Put(buffer)
+-					} else {
+-						buf.Put(buffer)
++					n := int(hdr.Length())
++					buffer := buf.NewSize(n)
++					if _, err := io.ReadFull(s.conn, buffer.Extend(n)); err != nil {
++						buffer.Release()
+ 						return err
+ 					}
++					s.streamLock.RLock()
++					stream, ok := s.streams[sid]
++					s.streamLock.RUnlock()
++					if ok {
++						_ = stream.pipeW.WriteBuffer(buffer)
++					} else {
++						buffer.Release()
++					}
+ 				}
+ 			case cmdSYN: // should be server only
+ 				if !s.isClient && !receivedSettingsFromClient {
+@@ -283,7 +295,7 @@
+ 						}
+ 						// check client's version
+ 						if v, err := strconv.Atoi(m["v"]); err == nil && v >= 2 {
+-							s.peerVersion = byte(v)
++							s.peerVersion.Store(uint32(byte(v)))
+ 							// send cmdServerSettings
+ 							f := newFrame(cmdServerSettings, 0)
+ 							f.data = util.StringMap{
+@@ -344,7 +356,7 @@
+ 						// check server's version
+ 						m := util.StringMapFromBytes(buffer)
+ 						if v, err := strconv.Atoi(m["v"]); err == nil {
+-							s.peerVersion = byte(v)
++							s.peerVersion.Store(uint32(byte(v)))
+ 						}
+ 					}
+ 					buf.Put(buffer)
+--- a/sing-anytls-0.0.11/session/stream.go
++++ b/sing-anytls-0.0.11/session/stream.go
+@@ -5,6 +5,7 @@
+ 	"net"
+ 	"os"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/anytls/sing-anytls/pipe"
+@@ -22,7 +23,7 @@
+ 
+ 	dieOnce sync.Once
+ 	dieHook func()
+-	dieErr  error
++	dieErr  atomic.Pointer[error]
+ 
+ 	reportOnce sync.Once
+ }
+@@ -40,8 +41,8 @@
+ // Read implements net.Conn
+ func (s *Stream) Read(b []byte) (n int, err error) {
+ 	n, err = s.pipeR.Read(b)
+-	if n == 0 && s.dieErr != nil {
+-		err = s.dieErr
++	if closed := s.dieErr.Load(); n == 0 && closed != nil {
++		err = *closed
+ 	}
+ 	return
+ }
+@@ -53,11 +54,20 @@
+ 		return 0, os.ErrDeadlineExceeded
+ 	default:
+ 	}
+-	if s.dieErr != nil {
+-		return 0, s.dieErr
++	if closed := s.dieErr.Load(); closed != nil {
++		return 0, *closed
+ 	}
+-	n, err = s.sess.writeDataFrame(s.id, b)
+-	return
++	// Keep the 16-bit wire length valid for generic io.Writer callers too.
++	for len(b) > 65535 {
++		written, err := s.sess.writeDataFrame(s.id, b[:65535])
++		n += written
++		if err != nil {
++			return n, err
++		}
++		b = b[65535:]
++	}
++	written, err := s.sess.writeDataFrame(s.id, b)
++	return n + written, err
+ }
+ 
+ // Close implements net.Conn
+@@ -69,7 +79,8 @@
+ func (s *Stream) closeLocally() {
+ 	var once bool
+ 	s.dieOnce.Do(func() {
+-		s.dieErr = net.ErrClosed
++		closed := net.ErrClosed
++		s.dieErr.Store(&closed)
+ 		s.pipeR.Close()
+ 		once = true
+ 	})
+@@ -84,18 +95,20 @@
+ func (s *Stream) closeWithError(err error) error {
+ 	var once bool
+ 	s.dieOnce.Do(func() {
+-		s.dieErr = err
++		s.dieErr.Store(&err)
+ 		s.pipeR.Close()
+ 		once = true
+ 	})
+ 	if once {
++		// Do not return a session to the client pool ahead of its FIN.
++		closeErr := s.sess.streamClosed(s.id)
+ 		if s.dieHook != nil {
+ 			s.dieHook()
+ 			s.dieHook = nil
+ 		}
+-		return s.sess.streamClosed(s.id)
++		return closeErr
+ 	} else {
+-		return s.dieErr
++		return *s.dieErr.Load()
+ 	}
+ }
+ 
+@@ -139,7 +152,7 @@
+ 	s.reportOnce.Do(func() {
+ 		once = true
+ 	})
+-	if once && err != nil && s.sess.peerVersion >= 2 {
++	if once && err != nil && s.sess.peerVersion.Load() >= 2 {
+ 		f := newFrame(cmdSYNACK, s.id)
+ 		f.data = []byte(err.Error())
+ 		if _, err := s.sess.writeControlFrame(f); err != nil {
+@@ -155,7 +168,7 @@
+ 	s.reportOnce.Do(func() {
+ 		once = true
+ 	})
+-	if once && s.sess.peerVersion >= 2 {
++	if once && s.sess.peerVersion.Load() >= 2 {
+ 		if _, err := s.sess.writeControlFrame(newFrame(cmdSYNACK, s.id)); err != nil {
+ 			return err
+ 		}
+--- /dev/null
++++ b/sing-anytls-0.0.11/session/buffer.go
+@@ -0,0 +1,72 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package session
++
++import (
++	"encoding/binary"
++	"os"
++
++	"github.com/sagernet/sing/common/buf"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// The caller supplies a waiter per copy operation. No per-stream buffer
++// remains checked out while the peer is idle. The original stream Read
++// path is still used by callers with an explicit transfer size limit.
++func (s *Stream) CreateReadWaiter() (N.ReadWaiter, bool) {
++	return &frameWaiter{stream: s}, true
++}
++
++type frameWaiter struct {
++	stream  *Stream
++	options N.ReadWaitOptions
++}
++
++func (w *frameWaiter) InitializeReadWaiter(options N.ReadWaitOptions) bool {
++	w.options = options
++	return options.MTU > 0
++}
++
++func (w *frameWaiter) WaitReadBuffer() (*buf.Buffer, error) {
++	b, err := w.stream.pipeR.ReadFrame()
++	if err != nil {
++		if closed := w.stream.dieErr.Load(); closed != nil {
++			return nil, *closed
++		}
++		return nil, err
++	}
++	return w.options.Copy(b), nil
++}
++
++// Sing's network readers can reserve room for framing in the input
++// allocation. Preserve the fallback for writers with no spare headroom.
++func (s *Stream) FrontHeadroom() int { return headerOverHeadSize }
++
++func (s *Stream) WriteBuffer(b *buf.Buffer) error {
++	defer b.Release()
++	select {
++	case <-s.writeDeadline.Wait():
++		return os.ErrDeadlineExceeded
++	default:
++	}
++	if closed := s.dieErr.Load(); closed != nil {
++		return *closed
++	}
++	// The wire length field is 16 bits. Large inputs are still a stream.
++	for b.Len() > 65535 {
++		if _, err := s.Write(b.Bytes()[:65535]); err != nil {
++			return err
++		}
++		b.Advance(65535)
++	}
++	if b.Start() < headerOverHeadSize {
++		_, err := s.Write(b.Bytes())
++		return err
++	}
++	n := b.Len()
++	hdr := b.ExtendHeader(headerOverHeadSize)
++	hdr[0] = cmdPSH
++	binary.BigEndian.PutUint32(hdr[1:5], s.id)
++	binary.BigEndian.PutUint16(hdr[5:7], uint16(n))
++	_, err := s.sess.writeConn(b.Bytes())
++	return err
++}

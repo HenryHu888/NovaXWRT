@@ -1,0 +1,49 @@
+--- a/feeds/packages/net/sing-box/Makefile
++++ b/feeds/packages/net/sing-box/Makefile
+@@ -6,14 +6,14 @@
+ 
+ PKG_NAME:=sing-box
+ PKG_VERSION:=1.14.11
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+ PKG_SOURCE_URL:=https://codeload.github.com/SagerNet/sing-box/tar.gz/v$(PKG_VERSION)?
+ PKG_HASH:=908c737fe93e1c30c68ab3603cb0967db2b29f87027c072ca5fc26ca607336be
+ 
+ PKG_LICENSE:=GPL-3.0-or-later
+-PKG_LICENSE_FILES:=LICENSE
++PKG_LICENSE_FILES:=LICENSE sing-anytls-0.0.11/LICENSE sing-udp/LICENSE
+ PKG_MAINTAINER:=Tianling Shen <cnsztl@immortalwrt.org>
+ 
+ PKG_CONFIG_DEPENDS:= \
+@@ -39,6 +39,29 @@
+ 
+ include $(INCLUDE_DIR)/package.mk
+ include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
++
++# Keep the exact upstream module release. Prepare a private source copy
++# for quilt and go.mod, never edit a shared compiler or module cache.
++define Download/xwrt-anytls
++  FILE:=sing-anytls-0.0.11.tar.gz
++  URL:=https://codeload.github.com/anytls/sing-anytls/tar.gz/v0.0.11?
++  HASH:=d3a4d605df6311206d80b6f3b1dbaedf3cae63f0bcbc6c70c8a7b6268b3d6873
++endef
++$(eval $(call Download,xwrt-anytls))
++
++define Download/xwrt-sing
++  FILE:=sing-7151e5119da691e588cb169dac6ecf4a45c4fc5f.tar.gz
++  URL:=https://codeload.github.com/SagerNet/sing/tar.gz/7151e5119da691e588cb169dac6ecf4a45c4fc5f?
++  HASH:=9a3d404b48ed1c9b83a84a2dfea830b8b92504853db6b0b583636e68183c86ba
++endef
++$(eval $(call Download,xwrt-sing))
++
++define Build/Patch
++	tar -xzf $(DL_DIR)/sing-anytls-0.0.11.tar.gz -C $(PKG_BUILD_DIR)
++	mkdir -p $(PKG_BUILD_DIR)/sing-udp
++	tar -xzf $(DL_DIR)/sing-7151e5119da691e588cb169dac6ecf4a45c4fc5f.tar.gz --strip-components=1 -C $(PKG_BUILD_DIR)/sing-udp
++	$(Build/Patch/Default)
++endef
+ 
+ define Package/sing-box
+   SECTION:=net

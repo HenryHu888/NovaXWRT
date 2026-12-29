@@ -1,0 +1,135 @@
+--- a/plugin/data_provider/domain_set/domain_set.go
++++ b/plugin/data_provider/domain_set/domain_set.go
+@@ -83,6 +83,9 @@
+ 	ds := &DomainSet{}
+ 
+ 	loadInner := func() (*MatcherGroup, error) {
++		if len(args.Files) == 1 && args.Files[0] != "" && len(args.Exps) == 0 && len(args.Sets) == 0 {
++			return loadOne(args.Files[0])
++		}
+ 		var mg MatcherGroup
+ 		m := domain.NewDomainMixMatcher()
+ 		if err := LoadExpsAndFiles(args.Exps, args.Files, m); err != nil {
+--- /dev/null
++++ b/plugin/data_provider/domain_set/suffix.go
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package domain_set
++
++import (
++	"bytes"
++	"fmt"
++	"hash/maphash"
++	"os"
++	"strings"
++
++	"github.com/IrineSistiana/mosdns/v5/pkg/matcher/domain"
++)
++
++// The large distribution lists consist entirely of plain suffixes. Keep
++// their immutable file image and index it directly, without a heap object
++// per label. No hash result is accepted without checking the original bytes.
++type suffixIndex struct {
++	data  []byte
++	slots []uint32 // 24-bit byte offset and 8-bit length. Zero is empty.
++	seed  maphash.Seed
++}
++
++// Limit this path to a single plain file. Use the original parser for
++// expressions, mixed sets, unusual names, comments, CRLF and oversized data.
++// Both paths use the same read, including when a file is replaced mid-load.
++func loadOne(path string) (*MatcherGroup, error) {
++	data, err := os.ReadFile(path)
++	if err != nil {
++		return nil, fmt.Errorf("failed to load file #0 %s, %w", path, err)
++	}
++	if index := plainSuffixes(data); index != nil {
++		return &MatcherGroup{index}, nil
++	}
++	m := domain.NewDomainMixMatcher()
++	if err := domain.LoadFromTextReader[struct{}](m, bytes.NewReader(data), nil); err != nil {
++		return nil, fmt.Errorf("failed to load file #0 %s, %w", path, err)
++	}
++	var mg MatcherGroup
++	if m.Len() > 0 {
++		mg = append(mg, m)
++	}
++	return &mg, nil
++}
++
++func plainSuffixes(data []byte) *suffixIndex {
++	if len(data) == 0 || len(data) > 1<<24 {
++		return nil
++	}
++	// Bound the temporary allocation even for a file full of blank lines.
++	count := bytes.Count(data, []byte{'\n'}) + 1
++	if count > len(data)/2+1 {
++		return nil
++	}
++	index := &suffixIndex{data: data, seed: maphash.MakeSeed(), slots: make([]uint32, count+count/2+1)}
++	for start := 0; start < len(data); {
++		end := start
++		for end < len(data) && data[end] != '\n' {
++			c := data[end]
++			switch {
++			case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
++			case c == '.' && end > start && data[end-1] != '.':
++			default:
++				return nil
++			}
++			end++
++		}
++		n := end - start
++		if n == 0 || n > 253 || data[end-1] == '.' {
++			return nil
++		}
++		line := data[start:end]
++		pos := index.bucket(maphash.Bytes(index.seed, line))
++		for index.slots[pos] != 0 {
++			if bytes.Equal(index.rule(index.slots[pos]), line) {
++				break
++			}
++			pos = index.next(pos)
++		}
++		index.slots[pos] = uint32(start)<<8 | uint32(n)
++		start = end + 1
++	}
++	return index
++}
++
++func (s *suffixIndex) rule(k uint32) []byte {
++	start := k >> 8
++	return s.data[start : start+(k&255)]
++}
++
++func (s *suffixIndex) bucket(hash uint64) int {
++	return int((uint64(uint32(hash)) * uint64(len(s.slots))) >> 32)
++}
++
++func (s *suffixIndex) next(pos int) int {
++	pos++
++	if pos == len(s.slots) {
++		return 0
++	}
++	return pos
++}
++
++func (s *suffixIndex) Match(name string) (struct{}, bool) {
++	// Match the same normalization as SubDomainMatcher and its scanner.
++	name = domain.TrimDot(domain.NormalizeDomain(name))
++	for len(name) != 0 {
++		if len(name) <= 253 {
++			for i := s.bucket(maphash.String(s.seed, name)); s.slots[i] != 0; i = s.next(i) {
++				if string(s.rule(s.slots[i])) == name {
++					return struct{}{}, true
++				}
++			}
++		}
++		dot := strings.IndexByte(name, '.')
++		if dot < 0 {
++			break
++		}
++		name = name[dot+1:]
++	}
++	return struct{}{}, false
++}

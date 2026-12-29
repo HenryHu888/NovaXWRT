@@ -1,14 +1,15 @@
 --- a/pkg/concurrent_map/map.go
 +++ b/pkg/concurrent_map/map.go
-@@ -21,6 +21,7 @@
+@@ -21,6 +21,8 @@
  
  import (
  	"sync"
 +	"sync/atomic"
++	"time"
  )
  
  const (
-@@ -35,32 +36,35 @@
+@@ -35,32 +37,66 @@
  type TestAndSetFunc[K comparable, V any] func(key K, v V, ok bool) (newV V, setV, deleteV bool)
  
  type Map[K Hashable, V any] struct {
@@ -18,22 +19,12 @@
  
  func NewMap[K Hashable, V any]() *Map[K, V] {
 -	m := new(Map[K, V])
--	for i := range m.shards {
--		m.shards[i] = newShard[K, V](0)
--	}
--	return m
 +	return NewMapCache[K, V](0)
- }
- 
--// NewMapCache returns a cache with a maximum size.
--// Note that, because this it has multiple (MapShardSize) shards,
--// the actual maximum size is MapShardSize*(size / MapShardSize).
--// If size <=0, it's equal to NewMap().
++}
++
 +// NewMapCache splits a positive capacity across at most 64 shards.
 +// A non-positive capacity creates an unbounded map.
- func NewMapCache[K Hashable, V any](size int) *Map[K, V] {
--	sizePreShard := size / MapShardSize
--	m := new(Map[K, V])
++func NewMapCache[K Hashable, V any](size int) *Map[K, V] {
 +	size = max(size, 0)
 +	n := MapShardSize
 +	if size > 0 {
@@ -41,7 +32,7 @@
 +	}
 +	m := &Map[K, V]{shards: make([]shard[K, V], n)}
  	for i := range m.shards {
--		m.shards[i] = newShard[K, V](sizePreShard)
+-		m.shards[i] = newShard[K, V](0)
 +		s := &m.shards[i]
 +		s.max = size / n
 +		if i < size%n {
@@ -52,13 +43,52 @@
  	return m
  }
  
+-// NewMapCache returns a cache with a maximum size.
+-// Note that, because this it has multiple (MapShardSize) shards,
+-// the actual maximum size is MapShardSize*(size / MapShardSize).
+-// If size <=0, it's equal to NewMap().
+-func NewMapCache[K Hashable, V any](size int) *Map[K, V] {
+-	sizePreShard := size / MapShardSize
+-	m := new(Map[K, V])
++// NewExpiringMap stores nonzero deadlines alongside the ordinary capacity
++// policy. A stale minimum can cost one extra visit, never a late cleanup.
++func NewExpiringMap[K Hashable, V any](size int, deadline func(V) time.Time) *Map[K, V] {
++	m := NewMapCache[K, V](size)
+ 	for i := range m.shards {
+-		m.shards[i] = newShard[K, V](sizePreShard)
++		m.shards[i].deadline = deadline
+ 	}
+ 	return m
+ }
+ 
++// Expire skips every shard whose first possible deadline is still ahead.
++// Readers continue to check the individual entry on every hit.
++func (m *Map[K, V]) Expire(now time.Time) {
++	for i := range m.shards {
++		s := &m.shards[i]
++		s.l.Lock()
++		if s.due(now) {
++			s.first = [2]time.Time{}
++			for k, e := range s.m {
++				at := s.deadline(e.value)
++				if now.After(at) {
++					delete(s.m, k)
++				} else {
++					s.note(at)
++				}
++			}
++		}
++		s.l.Unlock()
++	}
++}
++
  func (m *Map[K, V]) getShard(key K) *shard[K, V] {
 -	return &m.shards[key.Sum()%MapShardSize]
 +	return &m.shards[key.Sum()%uint64(len(m.shards))]
  }
  
  func (m *Map[K, V]) Get(key K) (V, bool) {
-@@ -102,38 +106,101 @@
+@@ -102,38 +138,127 @@
  	}
  }
  
@@ -72,13 +102,8 @@
 +type entry[V any] struct {
 +	value V
 +	rank  atomic.Uint64
- }
- 
--func newShard[K comparable, V any](max int) shard[K, V] {
--	return shard[K, V]{
--		max: max,
--		m:   make(map[K]V),
--	}
++}
++
 +type shard[K Hashable, V any] struct {
 +	l          sync.RWMutex
 +	max        int
@@ -86,6 +111,33 @@
 +	clock      uint64
 +	evicted    []uint64
 +	adaptUntil uint64
++	deadline   func(V) time.Time
++	first      [2]time.Time
+ }
+ 
+-func newShard[K comparable, V any](max int) shard[K, V] {
+-	return shard[K, V]{
+-		max: max,
+-		m:   make(map[K]V),
++// A restored deadline uses wall time. A live deadline can use the monotonic
++// clock. Do not combine their minima across a clock adjustment at boot.
++func (m *shard[K, V]) note(at time.Time) {
++	i := 0
++	if at != at.Round(0) {
++		i = 1
++	}
++	if m.first[i].IsZero() || at.Before(m.first[i]) {
++		m.first[i] = at
++	}
++}
++
++func (m *shard[K, V]) due(now time.Time) bool {
++	for _, at := range m.first {
++		if !at.IsZero() && now.After(at) {
++			return true
++		}
+ 	}
++	return false
  }
  
 -func (m *shard[K, V]) get(key K) (V, bool) {
@@ -118,6 +170,9 @@
 +
 +// put runs under the write lock. Updating a value never displaces a neighbor.
 +func (m *shard[K, V]) put(key K, v V) {
++	if m.deadline != nil {
++		m.note(m.deadline(v))
++	}
 +	if e := m.m[key]; e != nil {
 +		e.value = v
 +		return
@@ -179,7 +234,7 @@
  }
  
  func (m *shard[K, V]) del(key K) {
-@@ -145,11 +212,15 @@
+@@ -145,11 +270,15 @@
  func (m *shard[K, V]) testAndSet(key K, f func(v V, ok bool) (newV V, setV, delV bool)) {
  	m.l.Lock()
  	defer m.l.Unlock()
@@ -197,7 +252,7 @@
  	case deleteV && ok:
  		delete(m.m, key)
  	}
-@@ -164,20 +235,23 @@
+@@ -164,20 +293,27 @@
  func (m *shard[K, V]) flush() {
  	m.l.Lock()
  	defer m.l.Unlock()
@@ -206,6 +261,7 @@
 +	m.evicted = nil
 +	m.clock = 0
 +	m.adaptUntil = 0
++	m.first = [2]time.Time{}
  }
  
  func (m *shard[K, V]) rangeDo(f func(k K, v V) (newV V, setV, delV bool, err error)) error {
@@ -221,6 +277,9 @@
  		case setV:
 -			m.m[k] = newV
 +			v.value = newV
++			if m.deadline != nil {
++				m.note(m.deadline(newV))
++			}
  		case deleteV:
  			delete(m.m, k)
  		}

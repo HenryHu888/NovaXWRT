@@ -45,12 +45,40 @@ function replace_set(lines, name, list) {
 	if (length(list)) push(lines, 'add element inet xwrt ' + name + ' { ' + join(', ', list) + ' }');
 }
 
+// Keep only the rows affected by this change. An interrupted dump must
+// fall back to the original nft reader before publishing any removals.
+function removals(set, clients) {
+	let fake = set == 'fake_allow';
+	let f = popen('/usr/sbin/xwrt-grants ' + (fake ? 'fake' : 'all') + ' 2>/dev/null');
+	if (!f) return null;
+	let rows = 0, count, selected = [];
+	while (true) {
+		let line = f.read('line');
+		if (!line) break;
+		if (substr(line, 0, 1) == '#') {
+			count = int(substr(line, 1));
+			break;
+		}
+		let mac = substr(line, 0, 17), ip = trim(substr(line, 18));
+		rows++;
+		if (clients[mac] && valid_mac(mac) && length(iptoarr(ip)) == (fake ? 4 : 16))
+			push(selected, 'destroy element inet xwrt ' + set + ' { ' + mac + ' . ' + ip + ' }');
+	}
+	if (f.close() != 0 || count == null || count != rows) return null;
+	return selected;
+}
+
 // Delete only bindings owned by changed clients. Do not evict other users'
 // answers or disturb other traffic during a device edit.
 function forget(lines, set, clients) {
 	if (!length(clients)) return;
+	let selected = removals(set, clients);
+	if (selected != null) {
+		for (let line in selected) push(lines, line);
+		return;
+	}
 	let f = popen('nft -j list set inet xwrt ' + set);
-	let rows = json(f.read('all')).nftables;
+	let rows = json(f).nftables;
 	assert(f.close() == 0, 'Cannot inspect DNS bindings');
 	for (let row in rows) for (let el in row?.set?.elem) {
 		// Plain elements use concat directly. Keep the fallback separate
@@ -160,6 +188,7 @@ function network(c, dump) {
 const lease = 90, remember = 300, interval = 20;
 const usable = C.NUD_REACHABLE | C.NUD_STALE | C.NUD_DELAY | C.NUD_PROBE;
 let state = saved(), bindings = {}, sampled = {}, started = false;
+let published, inbound;
 
 function onlink(s, ip) {
 	return s.prefix && global_ip(ip) && net64(ip) + '/64' == s.prefix;
@@ -300,6 +329,7 @@ function sync(full) {
 	let changed = state.prefix != next.prefix || state.lan != next.lan || state.source != next.source;
 	discover(next, changed);
 	let withdrawn = [], granted = [], removed = {}, dropped = [], ports = [], wanted = [];
+	let leases = [];
 	for (let m, d in state.devices) {
 		let n = next.devices[m];
 		if (!n || changed) removed[m] = true;
@@ -314,9 +344,12 @@ function sync(full) {
 		if (next.prefix && (changed || !state.devices?.[m])) removed[m] = true;
 		if (d.linklocal && (changed || d.linklocal != state.devices?.[m]?.linklocal)) push(granted, d.linklocal);
 		if (next.prefix) push(wanted, ...d.ports);
-		for (let ip in d.addresses) {
-			let ttl = min(bindings[ip].until, next.expires) - current();
-			if (ttl > 0) for (let port in d.ports) push(ports, ip + ' . ' + port + ' timeout ' + ttl + 's');
+		if (length(d.ports)) for (let ip in d.addresses) {
+			let until = min(bindings[ip].until, next.expires);
+			let ttl = until - current();
+			if (ttl <= 0) continue;
+			push(leases, ip, until);
+			for (let port in d.ports) push(ports, ip + ' . ' + port + ' timeout ' + ttl + 's');
 		}
 	}
 
@@ -329,10 +362,16 @@ function sync(full) {
 		replace_set(lines, 'ports6', uniq(wanted));
 		if (changed || !length(wanted)) push(lines, 'flush set inet xwrt candidates6');
 	}
-	replace_set(lines, 'inbound6', ports);
+	// Port policy can change only on a full sync. Compare absolute deadlines,
+	// not remaining seconds. Never extend an unchanged lease on a neighbour
+	// event. Full and periodic syncs still repair externally removed elements.
+	let snapshot = sprintf('%J', leases);
+	if (full || maintenance.remaining() <= 0 || snapshot != inbound)
+		replace_set(lines, 'inbound6', ports);
 	forget(lines, 'ipv6_allow_dyn', removed);
 	forget(lines, 'fake_allow', removed);
 	assert(nft(lines), 'Failed to publish IPv6 permissions');
+	inbound = snapshot;
 	// Commit the gate before emitting any RA or making the new DNS view visible.
 	advertise(state, withdrawn, 0);
 	if (changed && state.source && (state.source != next.source || state.lan != next.lan))
@@ -340,8 +379,13 @@ function sync(full) {
 	let ok = revoke(dropped);
 	state = next;
 	let serialized = sprintf('%J', state);
-	assert(writefile(statefile + '.new', serialized) == length(serialized) && rename(statefile + '.new', statefile),
-	       'Cannot publish IPv6 state');
+	// Replacing this file wakes the DNS state watcher. Only publish a
+	// changed neighbour view, while retaining explicit resynchronisation.
+	if (full || serialized != published || !access(statefile)) {
+		assert(writefile(statefile + '.new', serialized) == length(serialized) && rename(statefile + '.new', statefile),
+		       'Cannot publish IPv6 state');
+		published = serialized;
+	}
 	if (full && state.prefix) expiry.set(min(state.ttl, 86400) * 1000);
 	if (state.prefix && length(state.devices) && maintenance.remaining() <= 0)
 		maintenance.set(interval * 1000);
@@ -370,6 +414,7 @@ function update(full) {
 		advertise(state, hosts, 0);
 		revoke(addresses);
 		state = {};
+		published = inbound = null;
 		bindings = {};
 		sampled = {};
 		unlink(statefile);

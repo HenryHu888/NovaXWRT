@@ -1,0 +1,68 @@
+--- a/pkg/upstream/transport/conn_traditional.go
++++ b/pkg/upstream/transport/conn_traditional.go
+@@ -189,16 +189,7 @@
+ 		dc.waitingResp.Store(false)
+ 
+ 		rid := binary.BigEndian.Uint16(*r)
+-		resChan := dc.getQueueC(rid)
+-		if resChan != nil {
+-			select {
+-			case resChan <- r: // resChan has buffer
+-			default:
+-				pool.ReleaseBuf(r)
+-			}
+-		} else {
+-			pool.ReleaseBuf(r)
+-		}
++		dc.deliver(rid, r)
+ 	}
+ }
+ 
+@@ -228,10 +219,18 @@
+ 	})
+ }
+ 
+-func (dc *TraditionalDnsConn) getQueueC(qid uint16) chan<- *[]byte {
++// A fast upstream can reply before writeQuery returns and exchange
++// starts receiving. Keep one reply per outstanding ID. Never stall the
++// shared read loop on duplicates, unknown IDs or canceled requests.
++func (dc *TraditionalDnsConn) deliver(qid uint16, reply *[]byte) {
+ 	dc.queueMu.RLock()
+-	defer dc.queueMu.RUnlock()
+-	return dc.queue[uint32(qid)]
++	select {
++	case dc.queue[uint32(qid)] <- reply:
++		dc.queueMu.RUnlock()
++	default:
++		dc.queueMu.RUnlock()
++		pool.ReleaseBuf(reply)
++	}
+ }
+ 
+ func (dc *TraditionalDnsConn) queueLen() int {
+@@ -244,7 +243,7 @@
+ // It returns a nil c if queue has too many queries.
+ // Caller must call deleteQueueC to release the qid in queue.
+ func (dc *TraditionalDnsConn) addQueueC() (qid uint16, c chan *[]byte) {
+-	c = make(chan *[]byte)
++	c = make(chan *[]byte, 1)
+ 	dc.queueMu.Lock()
+ 	for i := 0; i < 100; i++ {
+ 		qid = dc.nextQid
+@@ -264,8 +263,16 @@
+ 
+ func (dc *TraditionalDnsConn) deleteQueueC(qid uint16) {
+ 	dc.queueMu.Lock()
++	ch := dc.queue[uint32(qid)]
+ 	delete(dc.queue, uint32(qid))
+ 	dc.queueMu.Unlock()
++	// No more deliveries to this channel can race the final drain.
++	// Cancellation or a second response may have left one owned buffer.
++	select {
++	case extra := <-ch:
++		pool.ReleaseBuf(extra)
++	default:
++	}
+ }
+ 
+ func (dc *TraditionalDnsConn) ReserveNewQuery() (_ ReservedExchanger, closed bool) {

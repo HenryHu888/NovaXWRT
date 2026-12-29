@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/plugin/executable/xwrt/passwall.go
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,181 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package xwrt
 +
@@ -9,7 +9,6 @@
 +	"errors"
 +	"net/netip"
 +	"os"
-+	"strings"
 +	"time"
 +
 +	"github.com/IrineSistiana/mosdns/v5/coremain"
@@ -172,12 +171,8 @@
 +					continue
 +				}
 +				ip := netip.AddrFrom4([4]byte(entry.Key[8:]))
-+				raw, err := os.ReadFile(fakeDir + "/" + ip.String())
-+				if err != nil {
-+					continue
-+				}
-+				target, err := netip.ParseAddr(strings.TrimSpace(string(raw)))
-+				if err == nil && target.Is6() {
++				target, err := readFakeTarget(fakeDir, ip)
++				if err == nil {
 +					if err := routes.classifyFake(ip, target, uint32(entry.Expires/time.Second)+1, false); err != nil {
 +						return err
 +					}

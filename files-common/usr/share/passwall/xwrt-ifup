@@ -36,7 +36,7 @@ case "$1" in
 		[ -s "$state" ] || exit 1
 		fp="$(fingerprint)" && [ "$fp" = "$(cat "$state")" ] || exit 1
 		grep -qx 'bind-addr 127.0.0.1' "$TMP_ACL_PATH/default/chinadns_ng.conf"
-		# The independent FakeIP adapter runs another sing-box process.
+		# A custom FakeIP configuration can run a separate sing-box process.
 		busybox pgrep -f "sing-box run -c $TMP_ACL_PATH/default/global[.]json" >/dev/null
 		for proc in chinadns-ng mosdns dnsmasq; do pidof "$proc" >/dev/null; done
 		ip -4 rule show | grep -q 'fwmark 0x50005731 lookup 999'

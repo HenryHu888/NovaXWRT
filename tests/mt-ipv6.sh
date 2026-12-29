@@ -198,9 +198,26 @@ pw 'add element inet passwall psw_chn6_static { 3fff:0:100::2 }'
 chroot . /usr/bin/mosdns start -c /var/etc/v6dns-policy/mosdns-v6dns.yaml -d /etc/mosdns >tmp/mos.log 2>&1 &
 chroot . /usr/sbin/dnsmasq -d --user=root -C /dev/null --no-resolv --no-hosts --add-mac \
 	--stop-dns-rebind --cache-size=0 --server=127.0.0.1#5335 >tmp/dns.log 2>&1 &
-ip -4 route replace local default dev lo table 618
-ip -4 rule add priority 10618 fwmark 0x04000000 lookup 618
-chroot . /usr/bin/sing-box run -c /usr/share/xwrt-ipv6/fake.json >tmp/box.log 2>&1 &
+# Exercise the actual procd selector including administrator overrides.
+router /bin/sh -e <<'SH'
+. /etc/init.d/xwrt-fake
+procd_open_instance() { :; }
+procd_set_param() {
+	if [ "$1" = command ]; then shift; selected="$*"; fi
+}
+procd_close_instance() { :; }
+config_path=/usr/share/xwrt-ipv6/fake.json
+test -s /var/etc/v6dns-policy/rules/ipv6_allowed_domains.txt
+start_service
+test "$selected" = /usr/sbin/xwrt-fake
+echo >>"$config_path"
+start_service
+test "$selected" = "/usr/bin/sing-box run -c $config_path"
+cp /usr/share/xwrt-ipv6/fake.default "$config_path"
+SH
+echo 'PASS packaged direct relay and custom sing-box fallback'
+chroot . /usr/sbin/xwrt-fake >tmp/box.log 2>&1 &
+echo $! >tmp/run/xwrt-fake.ready
 isp python3 tmp/peer.py listen & peer=$!
 sleep .5
 query() { "$1" chroot . /usr/bin/dig +short +time=2 +tries=1 @10.0.0.1 mt6.example.org "$2" "${@:3}"; }
@@ -209,6 +226,13 @@ test -z "$(query native A)"
 test -z "$(query normal AAAA +ednsopt=65001:020000000001)"
 fake=$(query normal A +tcp)
 [[ $fake == 198.18.* ]]
+python3 - "$fake" <<'PY'
+import ipaddress, sys
+alias = int(ipaddress.ip_address(sys.argv[1])) & 65535
+with open("tmp/run/xwrt-fake/targets", "rb") as slots:
+    slots.seek(alias * 16)
+    assert ipaddress.ip_address(slots.read(16)) == ipaddress.ip_address("3fff:0:100::2")
+PY
 pw "get element inet passwall psw_chn_static { $fake }" >/dev/null
 # The marker must survive a hit, but the separate per-device grant must be
 # reinstalled if the controller removed it. Short markers must be renewed.
@@ -249,6 +273,28 @@ normal ip -6 addr add 2001:db8:1::100/64 dev lan nodad
 normal ip -6 route add default via 2001:db8:1::1
 if normal ping -6 -qc1 -W1 3fff:0:100::2 >/dev/null; then exit 1; fi
 echo 'PASS client identity, forced AAAA, FakeIP TCP/UDP and manual-address denial'
+# Prefix handover must discard old per-client grants. The configured
+# hostname is immediately resolved again by the target worker, so test
+# a distinct old address as well as successful re-enrolment of its answer.
+dynamic() { pw "get element inet xwrt ipv6_allow_dyn { 02:00:00:00:00:01 . $1 }" >/dev/null 2>&1; }
+old=3fff:0:100::99
+pw "add element inet xwrt ipv6_allow_dyn { 02:00:00:00:00:01 . $old }"
+dynamic "$old"
+old_fake=198.18.250.240
+old_pair="02:00:00:00:00:01 . $old_fake"
+pw "add element inet xwrt fake_allow { $old_pair timeout 3m }"
+router /usr/sbin/xwrt-grants fake >tmp/fakes
+grep -Fx "02:00:00:00:00:01 $old_fake" tmp/fakes
+router /usr/sbin/xwrt-grants >tmp/grants
+grep -Fx '#2' tmp/grants
+grep -Fx "02:00:00:00:00:01 $old" tmp/grants
+router /usr/bin/ucode -e '
+	let rpc = loadfile("/usr/share/rpcd/ucode/luci.v6dns_policy")()["luci.v6dns_policy"];
+	let data = rpc.status.call();
+	assert(data.mosdns_listening && data.fake_ready && data.dyn_set.count == 2);
+	assert(length(data.dyn_set.entries) == 2);
+'
+echo 'PASS streaming MAC and IPv6 grants and LuCI listener status'
 ip -6 addr add 2001:db8:2::1/64 dev br-lan nodad
 echo '2001:db8:2::' >tmp/pd
 sync_policy
@@ -258,9 +304,14 @@ for attempt in {1..120}; do
 done
 native ip -6 -br addr | grep -q '2001:db8:2:'
 if portset | grep -q '2001:db8:1:'; then exit 1; fi
-if router /usr/sbin/nft list set inet xwrt ipv6_allow_dyn | grep -q '3fff:0:100:'; then exit 1; fi
+if dynamic "$old"; then exit 1; fi
+if pw "get element inet xwrt fake_allow { $old_pair }" >/dev/null 2>&1; then exit 1; fi
+pw "get element inet xwrt fake_allow { $grant }" >/dev/null
+for attempt in {1..100}; do dynamic 3fff:0:100::2 && break; sleep .1; done
+dynamic 3fff:0:100::2
 : >tmp/pd
 sync_policy
+if dynamic 3fff:0:100::2; then exit 1; fi
 test -z "$(native ip -6 route show default)"
 native ping -6 -qc1 -W1 fd00:3600:be::1 >/dev/null
 normal ping -4 -qc1 -W1 10.0.0.1 >/dev/null
@@ -275,4 +326,5 @@ sed -i 's/public6 .1./public6 0/' etc/config/novax_devices
 sync_policy
 test -z "$(native ip -6 route show default)"
 if portset | grep -q '51413'; then exit 1; fi
+if dynamic 3fff:0:100::2; then exit 1; fi
 echo 'PASS renumber, PD loss, recovery and revocation'

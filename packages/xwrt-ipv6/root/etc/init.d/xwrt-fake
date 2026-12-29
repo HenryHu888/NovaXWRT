@@ -10,7 +10,15 @@ start_service() {
 	ip -4 rule show | grep -q 'fwmark 0x4000000 lookup 618' ||
 		ip -4 rule add priority 10618 fwmark 0x04000000 lookup 618 || return 1
 	procd_open_instance
-	procd_set_param command /usr/bin/sing-box run -c /usr/share/xwrt-ipv6/fake.json
+	# This adapter implements exactly the packaged direct-only rules.
+	# A local JSON override still gets the complete sing-box interpreter.
+	local config=/usr/share/xwrt-ipv6/fake.json
+	if [ -x /usr/sbin/xwrt-fake ] && cmp -s "$config" /usr/share/xwrt-ipv6/fake.default; then
+		procd_set_param command /usr/sbin/xwrt-fake
+	else
+		procd_set_param command /usr/bin/sing-box run -c "$config"
+	fi
+	procd_set_param file "$config"
 	procd_set_param pidfile /var/run/xwrt-fake.ready
 	procd_set_param limits nofile="65535 65535"
 	procd_set_param respawn

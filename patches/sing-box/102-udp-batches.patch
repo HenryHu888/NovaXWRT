@@ -1,0 +1,367 @@
+--- a/route/conn.go
++++ b/route/conn.go
+@@ -96,9 +96,9 @@
+ 	element := m.connections.PushBack(conn)
+ 	m.access.Unlock()
+ 	return &trackedPacketConn{
+-		PacketConn: conn,
+-		manager:    m,
+-		element:    element,
++		NetPacketConn: bufio.NewPacketConn(conn),
++		manager:       m,
++		element:       element,
+ 	}
+ }
+ 
+@@ -470,8 +470,11 @@
+ 	return true
+ }
+ 
++// Preserve the packet interface through connection tracking. Otherwise
++// a second ExtendedPacketConn hides the existing replaceable reader,
++// pinning a 16 KiB fallback buffer and truncating larger UDP replies.
+ type trackedPacketConn struct {
+-	net.PacketConn
++	N.NetPacketConn
+ 	manager *ConnectionManager
+ 	element *list.Element[io.Closer]
+ }
+@@ -480,11 +483,11 @@
+ 	c.manager.access.Lock()
+ 	c.manager.connections.Remove(c.element)
+ 	c.manager.access.Unlock()
+-	return c.PacketConn.Close()
++	return c.NetPacketConn.Close()
+ }
+ 
+ func (c *trackedPacketConn) Upstream() any {
+-	return bufio.NewPacketConn(c.PacketConn)
++	return c.NetPacketConn
+ }
+ 
+ func (c *trackedPacketConn) ReaderReplaceable() bool {
+--- a/common/listener/listener_udp.go
++++ b/common/listener/listener_udp.go
+@@ -126,7 +126,13 @@
+ 		readCount int
+ 	)
+ 	if !l.threadUnsafePacketWriter {
+-		buffer = buf.NewPacket()
++		if l.tproxy && l.oobPacketHandler != nil {
++			// One reusable receive area per listener. The NAT queue makes
++			// its own right-sized copy before we accept the next datagram.
++			buffer = buf.NewSize(65535)
++		} else {
++			buffer = buf.NewPacket()
++		}
+ 		defer buffer.Release()
+ 		buffer.IncRef()
+ 		defer buffer.DecRef()
+--- a/sing-udp/common/bufio/packet_batch_mmsg.go
++++ b/sing-udp/common/bufio/packet_batch_mmsg.go
+@@ -34,14 +34,11 @@
+ 	connected    bool
+ 	destination  M.Socksaddr
+ 	readErr      error
+-	readN        int
+ 	readFunc     func(fd uintptr) (done bool)
+ 	buffers      []*buf.Buffer
+ 	destinations []M.Socksaddr
+-	names        []unix.RawSockaddrAny
+-	iovecs       []unix.Iovec
+-	msgvec       []mmsghdr
+ 	options      N.ReadWaitOptions
++	window       int
+ }
+ 
+ func createSyscallPacketBatchReadWaiter(reader any) (N.PacketBatchReadWaiter, bool) {
+@@ -70,94 +67,138 @@
+ 	return &syscallPacketBatchReadWaiter{rawConn: rawConn, connected: true, destination: destination}, true
+ }
+ 
++// A read waiter used to keep a complete 64-packet batch pinned across
++// EAGAIN. Borrow scratch storage for a single nonblocking syscall instead.
++// No socket, waiter or result retains the scratch while the poller sleeps.
++type udpBatchScratch struct {
++	names   []unix.RawSockaddrAny
++	iovecs  []unix.Iovec
++	msgvec  []mmsghdr
++	payload []*[65535]byte
++}
++
++var udpBatchPool = sync.Pool{New: func() any { return new(udpBatchScratch) }}
++
++func (b *udpBatchScratch) prepare(n int, connected bool) {
++	b.payload = growSlice(b.payload, n)
++	b.msgvec = growSlice(b.msgvec, n)
++	b.iovecs = growSlice(b.iovecs, n)
++	if !connected {
++		b.names = growSlice(b.names, n)
++	}
++	for i := range n {
++		b.payload[i] = udpReadPool.Get().(*[65535]byte)
++		b.iovecs[i] = unix.Iovec{Base: &b.payload[i][0]}
++		b.iovecs[i].SetLen(len(b.payload[i]))
++		b.msgvec[i] = mmsghdr{}
++		h := &b.msgvec[i].msgHdr
++		if !connected {
++			b.names[i] = unix.RawSockaddrAny{}
++			h.Name = (*byte)(unsafe.Pointer(&b.names[i]))
++			h.Namelen = unix.SizeofSockaddrAny
++		}
++		h.Iov = &b.iovecs[i]
++		h.SetIovlen(1)
++	}
++}
++
+ func (w *syscallPacketBatchReadWaiter) InitializeReadWaiter(options N.ReadWaitOptions) (needCopy bool) {
+ 	if options.BatchSize <= 0 {
+ 		options.BatchSize = DefaultPacketReadBatchSize
+ 	}
+ 	w.options = options
+-	w.buffers = make([]*buf.Buffer, options.BatchSize)
+-	if !w.connected {
+-		w.destinations = make([]M.Socksaddr, options.BatchSize)
+-		w.names = make([]unix.RawSockaddrAny, options.BatchSize)
+-	}
+-	w.iovecs = make([]unix.Iovec, options.BatchSize)
+-	w.msgvec = make([]mmsghdr, options.BatchSize)
+-	w.readFunc = func(fd uintptr) (done bool) {
+-		for i := range w.msgvec {
+-			buffer := w.buffers[i]
+-			if buffer == nil {
+-				buffer = w.options.NewPacketBuffer()
+-				w.buffers[i] = buffer
+-			}
+-			w.iovecs[i] = buffer.Iovec(buffer.FreeLen())
+-			w.msgvec[i] = mmsghdr{}
+-			if !w.connected {
+-				w.names[i] = unix.RawSockaddrAny{}
+-				w.msgvec[i].msgHdr.Name = (*byte)(unsafe.Pointer(&w.names[i]))
+-				w.msgvec[i].msgHdr.Namelen = unix.SizeofSockaddrAny
+-			}
+-			w.msgvec[i].msgHdr.Iov = &w.iovecs[i]
+-			w.msgvec[i].msgHdr.SetIovlen(1)
+-		}
+-		for {
+-			var errno syscall.Errno
+-			w.readN, errno = recvmmsg(int(fd), w.msgvec, 0)
+-			switch errno {
+-			case 0:
+-				w.readErr = nil
+-			case syscall.EINTR:
+-				continue
+-			case syscall.EAGAIN:
+-				return false
+-			default:
+-				if errno == syscall.EWOULDBLOCK {
+-					return false
+-				}
+-				w.readErr = os.NewSyscallError("recvmmsg", errno)
+-			}
+-			break
++	w.window = 1
++	w.readFunc = w.receive
++	return false
++}
++
++// Share the big receive areas with both single and batched readers.
++// Return the unused tail as soon as a burst subsides.
++func (b *udpBatchScratch) release() {
++	clear(b.iovecs)
++	clear(b.msgvec)
++	for i, p := range b.payload {
++		b.payload[i] = nil
++		udpReadPool.Put(p)
++	}
++	udpBatchPool.Put(b)
++}
++
++func (w *syscallPacketBatchReadWaiter) receive(fd uintptr) bool {
++	b := udpBatchPool.Get().(*udpBatchScratch)
++	defer b.release()
++	b.prepare(w.window, w.connected)
++	var n int
++	for {
++		var errno syscall.Errno
++		n, errno = recvmmsg(int(fd), b.msgvec, 0)
++		if errno == syscall.EINTR {
++			continue
+ 		}
+-		if w.readN == 0 && w.readErr == nil {
+-			w.readErr = io.EOF
++		if errno == syscall.EAGAIN || errno == syscall.EWOULDBLOCK {
++			w.window = 1
++			return false
+ 		}
+-		for i := 0; i < w.readN; i++ {
+-			buffer := w.buffers[i]
+-			buffer.Truncate(int(w.msgvec[i].msgLen))
+-			w.options.PostReturn(buffer)
+-			if !w.connected {
+-				w.destinations[i] = M.SocksaddrFromRawSockaddrAny(&w.names[i])
+-			}
++		if errno != 0 {
++			w.readErr = os.NewSyscallError("recvmmsg", errno)
++			return true
+ 		}
++		break
++	}
++	if n == 0 {
++		w.readErr = io.EOF
+ 		return true
+ 	}
+-	return false
++	// Grow back to the full requested batch on a busy socket. A lone
++	// datagram after a gap does not require 64 maximum-size buffers.
++	if n == w.window {
++		w.window = min(2*n, w.options.BatchSize)
++	} else {
++		w.window = n
++	}
++	w.readErr = nil
++	w.buffers = make([]*buf.Buffer, n)
++	if !w.connected {
++		w.destinations = make([]M.Socksaddr, n)
++	}
++	for i := range n {
++		size := int(b.msgvec[i].msgLen)
++		out := w.options.NewBufferSize(max(1, size))
++		copy(out.Extend(size), b.payload[i][:size])
++		w.options.PostReturn(out)
++		w.buffers[i] = out
++		if !w.connected {
++			w.destinations[i] = M.SocksaddrFromRawSockaddrAny(&b.names[i])
++		}
++	}
++	return true
+ }
+ 
+-func (w *syscallPacketBatchReadWaiter) WaitReadPackets() (buffers []*buf.Buffer, destinations []M.Socksaddr, err error) {
+-	if w.connected {
+-		return nil, nil, os.ErrInvalid
+-	}
++func (w *syscallPacketBatchReadWaiter) read() error {
+ 	if w.readFunc == nil {
+-		return nil, nil, os.ErrInvalid
++		return os.ErrInvalid
+ 	}
+-	err = w.rawConn.Read(w.readFunc)
+-	if err != nil {
+-		return
++	if err := w.rawConn.Read(w.readFunc); err != nil {
++		return err
++	}
++	if w.readErr == io.EOF {
++		return io.EOF
+ 	}
+ 	if w.readErr != nil {
+-		if w.readErr == io.EOF {
+-			return nil, nil, io.EOF
+-		}
+-		return nil, nil, E.Cause(w.readErr, "raw read")
++		return E.Cause(w.readErr, "raw read")
+ 	}
+-	buffers = make([]*buf.Buffer, w.readN)
+-	destinations = make([]M.Socksaddr, w.readN)
+-	for i := 0; i < w.readN; i++ {
+-		buffers[i] = w.buffers[i]
+-		w.buffers[i] = nil
+-		destinations[i] = w.destinations[i]
++	return nil
++}
++
++func (w *syscallPacketBatchReadWaiter) WaitReadPackets() (buffers []*buf.Buffer, destinations []M.Socksaddr, err error) {
++	if w.connected {
++		return nil, nil, os.ErrInvalid
++	}
++	if err = w.read(); err != nil {
++		return
+ 	}
+-	w.readN = 0
++	buffers, destinations = w.buffers, w.destinations
++	w.buffers, w.destinations = nil, nil
+ 	return
+ }
+ 
+@@ -165,26 +206,11 @@
+ 	if !w.connected {
+ 		return nil, M.Socksaddr{}, os.ErrInvalid
+ 	}
+-	if w.readFunc == nil {
+-		return nil, M.Socksaddr{}, os.ErrInvalid
+-	}
+-	err = w.rawConn.Read(w.readFunc)
+-	if err != nil {
++	if err = w.read(); err != nil {
+ 		return
+ 	}
+-	if w.readErr != nil {
+-		if w.readErr == io.EOF {
+-			return nil, M.Socksaddr{}, io.EOF
+-		}
+-		return nil, M.Socksaddr{}, E.Cause(w.readErr, "raw read")
+-	}
+-	buffers = make([]*buf.Buffer, w.readN)
+-	for i := 0; i < w.readN; i++ {
+-		buffers[i] = w.buffers[i]
+-		w.buffers[i] = nil
+-	}
+-	w.readN = 0
+-	destination = w.destination
++	buffers, destination = w.buffers, w.destination
++	w.buffers = nil
+ 	return
+ }
+ 
+--- a/sing-udp/common/bufio/copy_direct_posix.go
++++ b/sing-udp/common/bufio/copy_direct_posix.go
+@@ -6,6 +6,7 @@
+ 	"io"
+ 	"net/netip"
+ 	"os"
++	"sync"
+ 	"syscall"
+ 	"unsafe"
+ 
+@@ -208,26 +209,32 @@
+ 	return nil, false
+ }
+ 
++var udpReadPool = sync.Pool{New: func() any { return new([65535]byte) }}
++
+ func (w *syscallPacketReadWaiter) InitializeReadWaiter(options N.ReadWaitOptions) (needCopy bool) {
+ 	w.options = options
+ 	w.readFunc = func(fd uintptr) (done bool) {
+-		buffer := w.options.NewPacketBuffer()
++		// A short receive buffer silently discards the rest of a UDP
++		// datagram. Keep a full-size scratch only during the syscall.
++		raw := udpReadPool.Get().(*[65535]byte)
++		defer udpReadPool.Put(raw)
+ 		var readN int
+ 		var from unix.Sockaddr
+-		readN, _, _, from, w.readErr = unix.Recvmsg(int(fd), buffer.FreeBytes(), nil, 0)
+-		//goland:noinspection GoDirectComparisonOfErrors
++		for {
++			readN, _, _, from, w.readErr = unix.Recvmsg(int(fd), raw[:], nil, 0)
++			if w.readErr != syscall.EINTR {
++				break
++			}
++		}
+ 		if w.readErr != nil {
+-			buffer.Release()
+ 			return w.readErr != syscall.EAGAIN
+ 		}
+ 		if readN == 0 && control.IsUDPEOF(fd) {
+-			buffer.Release()
+ 			w.readErr = io.EOF
+ 			return true
+ 		}
+-		if readN > 0 {
+-			buffer.Truncate(readN)
+-		}
++		buffer := w.options.NewBufferSize(max(1, readN))
++		copy(buffer.Extend(readN), raw[:readN])
+ 		w.options.PostReturn(buffer)
+ 		w.buffer = buffer
+ 		switch fromAddr := from.(type) {

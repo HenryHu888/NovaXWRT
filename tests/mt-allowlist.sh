@@ -40,3 +40,35 @@ gen
 "$apply" reload-fw >/dev/null
 if present 2001:db8:1::1; then exit 1; fi
 echo 'PASS 1024 IPv6 prefixes and empty replacement'
+
+# Exercise a multipart dump. Confirm the exact same summary and order
+# as nft, even when the hash table changes its traversal order.
+awk 'BEGIN {
+	for(i=0;i<8;i++) {
+		printf "add element inet xwrt ipv6_allow_dyn { "
+		for(j=1;j<=128;j++)
+			printf "%s02:00:00:00:%02x:%02x . 2001:db8::%x", (j>1?", ":""), i, 8-i, j
+		print " }"
+	}
+}' >/tmp/grants.nft
+nft -f /tmp/grants.nft
+/usr/sbin/xwrt-grants >/tmp/summary
+/usr/sbin/xwrt-grants all >/tmp/pairs
+nft -j list set inet xwrt ipv6_allow_dyn >/tmp/reference
+ucode -e '
+	import { readfile } from "fs";
+	let ref = [], full = {}, rows = json(readfile("/tmp/reference")).nftables;
+	for (let row in rows) for (let e in row?.set?.elem) {
+		let pair = join(" ", e.concat);
+		push(ref, pair);
+		full[pair] = true;
+	}
+	let preview = split(trim(readfile("/tmp/summary")), "\n");
+	let pairs = split(trim(readfile("/tmp/pairs")), "\n");
+	assert(length(ref) == 1024 && pop(preview) == "#1024" && pop(pairs) == "#1024");
+	assert(length(preview) == 100 && length(pairs) == 1024);
+	for (let i = 0; i < 100; i++) assert(preview[i] == ref[i]);
+	for (let pair in pairs) { assert(full[pair]); delete full[pair]; }
+	assert(!length(full));
+'
+echo 'PASS bounded grant preview, ordering and complete readback'

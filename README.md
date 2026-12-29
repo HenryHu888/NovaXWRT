@@ -2,7 +2,7 @@
 
 基于 ImmortalWrt 25.12 的路由器固件，支持 **GL.iNet GL-MT3600BE** 和 **x86_64 UEFI**。
 
-[下载固件](https://github.com/HenryHu888/XWRT/releases) · [安装与配置](GUIDE.md#安装与首次连接) · [构建与验收](GUIDE.md#构建与验收) · [实测结果](GUIDE.md#r5-实测) · [源码补丁](patches)
+[下载固件](https://github.com/HenryHu888/XWRT/releases) · [安装与配置](GUIDE.md#安装与首次连接) · [构建与验收](GUIDE.md#构建与验收) · [实机记录](GUIDE.md#r5-实测) · [性能对照](PERFORMANCE.md) · [源码补丁](patches)
 
 XWRT 以终端设备为单位管理网络访问策略。DNS 解析、代理分流、防火墙和硬件转发分别维护自己的状态。设备权限变更后，这些状态必须同步更新，否则已建立的连接仍可能沿用旧策略。
 

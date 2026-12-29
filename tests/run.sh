@@ -8,6 +8,7 @@ usage() {
 tests/run.sh source
 tests/run.sh native PATCHED_SRC
 tests/run.sh mosdns MOSDNS_DIR
+tests/run.sh anytls SING_BOX_DIR
 tests/run.sh sdk MT_SRC X86_SRC
 tests/run.sh feeds MT_SRC X86_SRC
 tests/run.sh mt MT_OUTPUT
@@ -47,10 +48,17 @@ case "${1:-help}" in
 		cd "$work"
 		for test in "$here"/mosdns/*_test.go; do
 			case "$(sed -n 's/^package //p' "$test")" in
-				cache) dest=plugin/executable/cache ;;
+				cache)
+					dest=plugin/executable/cache
+					if [[ $test == */expiry_test.go ]]; then dest=pkg/cache; fi ;;
+				domain_set) dest=plugin/data_provider/domain_set ;;
+				xwrt) dest=plugin/executable/xwrt ;;
+				pool) dest=pkg/pool ;;
+				sequence) dest=plugin/executable/sequence ;;
 				concurrent_map) dest=pkg/concurrent_map ;;
 				fastforward) dest=plugin/executable/forward ;;
 				upstream) dest=pkg/upstream ;;
+				transport) dest=pkg/upstream/transport ;;
 				doh) dest=pkg/upstream/doh ;;
 				*) exit 1 ;;
 			esac
@@ -58,8 +66,23 @@ case "${1:-help}" in
 		done
 		export GOWORK=off CGO_ENABLED=1
 		go test -mod=readonly -race -count=8 -run '^Test(Nova|XWRT)' \
-			./pkg/concurrent_map ./pkg/upstream ./pkg/upstream/doh ./plugin/executable/cache ./plugin/executable/forward ./plugin/executable/xwrt
-		go test -mod=readonly -run '^$' -bench XWRT -benchmem ./plugin/executable/cache
+			./pkg/cache ./pkg/pool ./plugin/executable/sequence ./plugin/data_provider/domain_set ./pkg/concurrent_map ./pkg/upstream ./pkg/upstream/transport ./pkg/upstream/doh ./plugin/executable/cache ./plugin/executable/forward ./plugin/executable/xwrt
+		go test -mod=readonly -run '^$' -bench XWRT -benchmem ./pkg/cache ./pkg/pool ./plugin/executable/cache ./plugin/data_provider/domain_set
+		;;
+	anytls)
+		src=$(realpath "${2:?patched sing-box tree}")
+		module=sing-anytls-0.0.11
+		cp -a "$src"/{go.mod,go.sum} "$src/$module" "$src/sing-udp" "$work/"
+		cd "$work"
+		for pkg in pipe session; do
+			cp "$here/perf/${pkg}_test.go" "$module/$pkg/xwrt_test.go"
+		done
+		cp "$here"/perf/udp{,_heap}_test.go sing-udp/common/bufio/
+		GOWORK=off CGO_ENABLED=1 go test -mod=readonly -race -count=15 \
+			github.com/anytls/sing-anytls/{pipe,session}
+		GOWORK=off CGO_ENABLED=1 go test -mod=readonly -race -count=8 \
+			-run '^Test(XWRT|PacketBatchUDP|ConnectedPacketBatchUDP|CopyPacket|NATPacketBatchWriter)' \
+			github.com/sagernet/sing/common/bufio
 		;;
 	feeds)
 		# Opt-in network check, using the release keys installed into each root.

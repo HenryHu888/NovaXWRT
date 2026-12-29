@@ -80,8 +80,7 @@ cat >/etc/init.d/xwrt-fake <<'SVC'
 #!/bin/sh
 case "$1" in
 start)
-	ln -sf /usr/bin/sing-box /tmp/fake-box
-	/tmp/fake-box run -c /usr/share/xwrt-ipv6/fake.json 8>&- >>/tmp/box.log 2>&1 &
+	/usr/sbin/xwrt-fake 8>&- >>/tmp/box.log 2>&1 &
 	echo $! >/var/run/xwrt-fake.ready ;;
 stop)
 	kill "$(cat /var/run/xwrt-fake.ready)"
