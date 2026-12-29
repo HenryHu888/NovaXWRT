@@ -1,5 +1,7 @@
 #!/bin/sh
 
+[ ! -f /var/run/xwrt-restored ] || exit 0
+
 # Run after 99-default-settings-chinese on both targets, even without PassWall.
 uci -q batch <<-EOF
 	delete system.ntp.server

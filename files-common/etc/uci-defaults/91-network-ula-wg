@@ -1,5 +1,7 @@
 #!/bin/sh
 
+[ ! -f /var/run/xwrt-restored ] || exit 0
+
 # Reconcile the r3 PPPoE defaults without changing explicit IPv6 opt-outs.
 if [ "$(uci -q get network.wan.proto)" = pppoe ] &&
    [ "$(uci -q get network.wan6.proto)" = dhcpv6 ] &&

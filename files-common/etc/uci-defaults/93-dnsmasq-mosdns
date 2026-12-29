@@ -1,5 +1,7 @@
 #!/bin/sh
 
+[ ! -f /var/run/xwrt-restored ] || exit 0
+
 uci -q batch <<-EOF
 	set dhcp.@dnsmasq[0].dns_redirect='0'
 	set dhcp.@dnsmasq[0].noresolv='1'

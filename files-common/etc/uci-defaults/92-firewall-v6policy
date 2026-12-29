@@ -1,5 +1,7 @@
 #!/bin/sh
 
+[ ! -f /var/run/xwrt-restored ] || exit 0
+
 . /lib/functions.sh
 
 WAN_ZONE=""

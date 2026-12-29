@@ -57,6 +57,7 @@ jobs:
             uuid-dev libreadline-dev device-tree-compiler
           df -h "$RUNNER_TEMP"
           python3 tests/check-source.py
+          sh tests/ota-defaults.sh
 
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -143,6 +144,7 @@ jobs:
 
       - name: Sign and verify the OTA manifest
         env:
+          PREVIOUS_REV: ${{ github.event.before }}
           XWRT_OTA_KEY: ${{ secrets.XWRT_OTA_KEY }}
         run: |
           umask 077
@@ -150,7 +152,12 @@ jobs:
           trap 'rm -f -- "$key"' EXIT
           printf '%s\n' "${XWRT_OTA_KEY:?Missing OTA signing key}" > "$key"
           unset XWRT_OTA_KEY
-          python3 -I scripts/release-ota.py --usign "$RUNNER_TEMP/usign/build/usign" \
+          # Only the reviewed transition from the r2 tree is opted in.
+          compat=()
+          if [[ "$PREVIOUS_REV" == 883f316c297a0e56e7a90c4dd34d5cf654cdae72 ]]; then
+            compat=(--keep-from v2026.12.29-r2)
+          fi
+          python3 -I scripts/release-ota.py "${compat[@]}" --usign "$RUNNER_TEMP/usign/build/usign" \
             --key "$key" --notes "$RUNNER_TEMP/notes" --out "$RUNNER_TEMP/release" \
             "$RUNNER_TEMP/outputs/mt3600be" "$RUNNER_TEMP/outputs/x86_64"
 

@@ -23,6 +23,19 @@ roots=("$PWD"/build_dir/target-*/root-*)
 [[ ${#roots[@]} == 1 && -d "${roots[0]}" ]]
 root=${roots[0]}
 cmp "$out/revision" "$root/etc/xwrt_version"
+# The signed keep_from promise depends on these exact first-boot scripts.
+for file in "$project"/files-{common,"$target"}/etc/uci-defaults/*; do
+	cmp "$file" "$root/etc/uci-defaults/${file##*/}"
+done
+cmp feeds/packages/net/frp/files/frpc.init "$root/etc/init.d/frpc"
+grep -q '^frpc:' "$root/etc/passwd"
+grep -q '^frpc:' "$root/etc/group"
+grep -Fxq '/etc/config/frpc' "$root/lib/apk/packages/frpc.conffiles"
+test -s "$root/usr/bin/frpc"
+test -s "$root/www/luci-static/resources/view/frpc.js"
+test -s "$root/etc/config/ddns-go"
+test -s "$root/etc/init.d/ddns-go"
+
 if [[ -n "${XWRT_RELEASE_TAG:-}" ]]; then
 	printf '%s\n' "$XWRT_RELEASE_TAG" | cmp - "$root/usr/share/xwrt-ota/tag"
 	cp "$root/usr/share/xwrt-ota/tag" "$out/ota.tag"

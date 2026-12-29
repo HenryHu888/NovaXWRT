@@ -1,5 +1,12 @@
 #!/bin/sh
 
+# r2 already has imm_init before 99-default-settings runs. Snapshot that
+# distinction once, before later package defaults also set it on fresh boots.
+if [ "$(uci -q get 'system.@imm_init[0]')" = imm_init ]; then
+	: > /var/run/xwrt-restored
+	exit 0
+fi
+
 uci -q batch <<-EOF
 	set system.@system[0].hostname='XWRT'
 	set system.@system[0].zonename='Asia/Shanghai'

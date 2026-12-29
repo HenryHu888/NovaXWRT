@@ -1,5 +1,7 @@
 #!/bin/sh
 
+[ ! -f /var/run/xwrt-restored ] || exit 0
+
 # The PassWall package installs its template in luci-app-passwall on first boot.
 [ -s /etc/config/passwall ] || exit 1
 [ "$(uci -q get passwall.novax_auto)" = nodes ] && exit 0

@@ -1,5 +1,7 @@
 #!/bin/sh
 
+[ ! -f /var/run/xwrt-restored ] || exit 0
+
 # S10boot commits the defaults. Leave packet_steering to 99-default-settings.
 # The package supplies irqbalance's fresh-install default and S90 link.
 # Preserve explicit fw4, IRQ exclusions and any custom queue policy.

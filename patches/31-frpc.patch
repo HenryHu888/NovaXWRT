@@ -1,0 +1,71 @@
+diff --git a/feeds/packages/net/frp/Makefile b/feeds/packages/net/frp/Makefile
+index 344da90..6713e92 100644
+--- a/feeds/packages/net/frp/Makefile
++++ b/feeds/packages/net/frp/Makefile
+@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=frp
+ PKG_VERSION:=0.66.0
+-PKG_RELEASE:=2
++PKG_RELEASE:=3
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+ PKG_SOURCE_URL:=https://codeload.github.com/fatedier/frp/tar.gz/v${PKG_VERSION}?
+@@ -47,6 +47,7 @@ define Package/frp/template
+     TITLE:=$(1) - fast reverse proxy $(2)
+     URL:=https://github.com/fatedier/frp
+     DEPENDS:=$(GO_ARCH_DEPENDS)
++    $(if $(filter frpc,$(1)),USERID:=frpc:frpc)
+   endef
+ 
+   define Package/$(1)/description
+diff --git a/feeds/packages/net/frp/files/frpc.config b/feeds/packages/net/frp/files/frpc.config
+index 492e224..29a8617 100644
+--- a/feeds/packages/net/frp/files/frpc.config
++++ b/feeds/packages/net/frp/files/frpc.config
+@@ -11,13 +11,7 @@ config init
+ #	list conf_inc '/etc/frp/frpc.d/frpc_full.ini'
+ 
+ config conf 'common'
+-	option server_addr 127.0.0.1
++	# Set server_addr in LuCI to start the client.
+ 	option server_port 7000
+ #	List options with name="_" will be directly appended to config file
+ #	list _ '# Key-A=Value-A'
+-
+-config conf 'ssh'
+-	option type tcp
+-	option local_ip 127.0.0.1
+-	option local_port 22
+-	option remote_port 6000
+diff --git a/feeds/packages/net/frp/files/frpc.init b/feeds/packages/net/frp/files/frpc.init
+index 68fe43c..0bd941d 100644
+--- a/feeds/packages/net/frp/files/frpc.init
++++ b/feeds/packages/net/frp/files/frpc.init
+@@ -46,7 +46,14 @@ start_service() {
+ 	local init_cfg=" "
+ 	local conf_file="/var/etc/$NAME.ini"
+ 
+-	> "$conf_file"
++	# Do not start a placeholder tunnel on a clean installation.
++	[ -n "$(uci -q get frpc.common.server_addr)" ] || return 0
++
++	# The generated INI contains the authentication token.
++	local old_umask="$(umask)"
++	umask 077
++	rm -f "$conf_file" || return 1
++	> "$conf_file" || return 1
+ 	config_load "$NAME"
+ 
+ 	local stdout stderr user group respawn env conf_inc
+@@ -67,6 +74,10 @@ start_service() {
+ 
+ 	[ -n "$conf_inc" ] && config_list_foreach "$init_cfg" conf_inc cat >> "$conf_file"
+ 
++	umask "$old_umask"
++	chmod 600 "$conf_file" || return 1
++	chown "${user:-root}:${group:-root}" "$conf_file" || return 1
++
+ 	procd_open_instance
+ 	procd_set_param command "$PROG" -c "$conf_file"
+ 	procd_set_param file $conf_file

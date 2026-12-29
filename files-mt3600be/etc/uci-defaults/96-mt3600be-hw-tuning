@@ -1,5 +1,7 @@
 #!/bin/sh
 
+[ ! -f /var/run/xwrt-restored ] || exit 0
+
 set_default() {
 	uci -q get "$1" >/dev/null || uci -q set "$1=$2"
 }

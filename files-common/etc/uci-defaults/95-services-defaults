@@ -1,5 +1,10 @@
 #!/bin/sh
 
+if [ -f /var/run/xwrt-restored ]; then
+	[ "$(uci -q get upnpd.config.enabled)" != 0 ] || /etc/init.d/miniupnpd disable 2>/dev/null
+	exit 0
+fi
+
 if [ -f /etc/config/upnpd ]; then
 	uci -q set upnpd.config.enabled='0'
 	uci -q commit upnpd
