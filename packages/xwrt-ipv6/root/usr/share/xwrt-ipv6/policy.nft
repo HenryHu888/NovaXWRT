@@ -5,7 +5,10 @@ table inet xwrt {
 	set wan { type ifname; }
 	set public6 { type ether_addr; }
 	set lan64 { type ipv6_addr; flags interval,timeout; }
-	set inbound6 { type ipv6_addr . inet_proto . inet_service; }
+	set inbound6 { type ipv6_addr . inet_proto . inet_service; flags timeout; }
+	# A packet can suggest a target for NDP, never grant access.
+	set ports6 { type inet_proto . inet_service; }
+	set candidates6 { type ipv6_addr; flags dynamic,timeout; size 128; timeout 30s; }
 	set ipv6_allow_static { type ipv6_addr; flags interval; auto-merge; }
 	# Native destinations change with the device's allowed AAAA answers.
 	# Only synthetic mappings below have a DNS-driven lifetime.
@@ -15,6 +18,8 @@ table inet xwrt {
 	set block_dot { type inet_service; elements = { 853 }; }
 
 	chain lan6 {
+		ether saddr @public6 ip6 saddr @lan64 ip6 saddr != @candidates6 add @candidates6 { ip6 saddr }
+		ether saddr @public6 ip6 saddr :: icmpv6 type nd-neighbor-solicit icmpv6 taddr @lan64 add @candidates6 { icmpv6 taddr }
 		ip6 daddr { fc00::/7, fe80::/10, ff00::/8 } return
 		ip6 daddr @lan64 return
 		fib daddr type local return
@@ -34,6 +39,9 @@ table inet xwrt {
 		ct direction reply ct state established,related return
 		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } return
 		ct direction original meta l4proto { tcp, udp } ip6 daddr . meta l4proto . th dport @inbound6 ct mark set ct mark | 0x20000000 return
+		# A quiet host may already have its address when the router boots.
+		# Only sample misses on configured ports within the current LAN /64.
+		ct direction original meta l4proto { tcp, udp } meta l4proto . th dport @ports6 ip6 daddr != @candidates6 limit rate 2/second burst 4 packets add @candidates6 { ip6 daddr }
 		counter drop
 	}
 

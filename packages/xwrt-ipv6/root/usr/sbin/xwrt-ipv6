@@ -155,20 +155,112 @@ function network(c, dump) {
 	return next;
 }
 
-let state = saved(), owners = {};
-function discover(next) {
-	owners = {};
-	if (!next.lan || !length(next.devices)) return;
-	let neighbors = rt.request(C.RTM_GETNEIGH, C.NLM_F_DUMP, { family: C.AF_INET6 });
-	for (let n in neighbors) {
-		let mac = lc(n.lladdr || ''), d = next.devices[mac];
-		if (!d || n.dev != next.lan || !(n.state & (C.NUD_REACHABLE|C.NUD_STALE|C.NUD_DELAY|C.NUD_PROBE|C.NUD_PERMANENT))) continue;
-		if (match(n.dst, /^fe80:/)) {
-			if (!d.linklocal || n.state == C.NUD_REACHABLE) d.linklocal = n.dst;
-		} else if (next.prefix && global_ip(n.dst) && net64(n.dst) + '/64' == next.prefix)
-			push(d.addresses, n.dst);
-		else continue;
-		owners[n.dst] = mac;
+// Only positive NUD evidence renews a lease. Retain probe targets longer
+// than permissions, in RAM only. A restart never imports a live lease.
+const lease = 90, remember = 300, interval = 20;
+const usable = C.NUD_REACHABLE | C.NUD_STALE | C.NUD_DELAY | C.NUD_PROBE;
+let state = saved(), bindings = {}, sampled = {}, started = false;
+
+function onlink(s, ip) {
+	return s.prefix && global_ip(ip) && net64(ip) + '/64' == s.prefix;
+}
+
+function solicit(lan, ip) {
+	// Ask Linux to resolve a missing entry or run NUD on a stale one.
+	// Never install an lladdr or force a neighbor to REACHABLE.
+	rt.request(C.RTM_NEWNEIGH, C.NLM_F_CREATE | C.NLM_F_ACK,
+	           { family: C.AF_INET6, dev: lan, dst: ip, flags: C.NTF_USE });
+	let err = rt.error();
+	if (err) warn('IPv6 neighbor discovery: ', err, '\n');
+}
+
+function hint(mac, now) {
+	return { mac, until: 0, retry: 0, forget: now + remember };
+}
+
+function neighbors(lan) {
+	let rows = rt.request(C.RTM_GETNEIGH, C.NLM_F_DUMP, { family: C.AF_INET6 });
+	assert(!rt.error(), 'Cannot inspect IPv6 neighbors');
+	let seen = {};
+	for (let n in rows) if (n.dev == lan && n.dst) seen[n.dst] = n;
+	return seen;
+}
+
+// Both LAN observations and rate-limited WAN misses are untrusted. Resolve
+// only new targets: NTF_USE must not change static neighbors or pin strangers.
+function sample() {
+	let f = popen('nft -j list set inet xwrt candidates6');
+	if (!f) return;
+	let data = f.read('all');
+	if (f.close() != 0) return;
+	let now = current(), fresh = {}, seen, budget = 16;
+	for (let row in json(data).nftables) for (let el in row?.set?.elem) {
+		let ip = el?.elem?.val ?? el;
+		if (type(ip) != 'string' || !onlink(state, ip) || bindings[ip]) continue;
+		if (sampled[ip] > now) {
+			fresh[ip] = sampled[ip];
+			continue;
+		}
+		if (budget <= 0) continue;
+		fresh[ip] = now + interval;
+		seen ||= neighbors(state.lan);
+		if (seen[ip] && !(seen[ip].state & C.NUD_FAILED)) continue;
+		budget--;
+		solicit(state.lan, ip);
+	}
+	sampled = fresh;
+}
+
+function discover(next, changed) {
+	let now = current(), seen = {};
+	if (changed || !next.prefix || !length(next.devices)) {
+		bindings = {};
+		sampled = {};
+	}
+	if (!next.prefix || !length(next.devices)) return;
+	if (!started && !changed) {
+		for (let mac, d in state.devices) {
+			if (!next.devices[mac]) continue;
+			for (let ip in [d.linklocal, ...d.addresses])
+				if (match(ip, /^fe80:/) || onlink(next, ip)) bindings[ip] = hint(mac, now);
+		}
+	}
+	seen = neighbors(next.lan);
+	for (let ip, n in seen) {
+		if (!(match(ip, /^fe80:/) || onlink(next, ip))) continue;
+		// Include other MACs in the snapshot so a reassignment revokes
+		// the old binding even when its new owner is not authorized.
+		let mac = lc(n.lladdr || '');
+		if (mac && bindings[ip]?.mac != mac) delete bindings[ip];
+		if (!next.devices[mac] || !(n.state & usable)) continue;
+		let b = bindings[ip] ||= hint(mac, now);
+		if (n.state & C.NUD_REACHABLE) {
+			b.until = now + lease;
+			b.forget = now + remember;
+			b.retry = 0;
+		}
+	}
+	for (let ip, b in bindings) {
+		let d = next.devices[b.mac], n = seen[ip], status = n?.state || 0;
+		if (!d || b.forget <= now || (status & (C.NUD_PERMANENT|C.NUD_NOARP))) {
+			delete bindings[ip];
+			continue;
+		}
+		if (!(status & (C.NUD_REACHABLE|C.NUD_DELAY|C.NUD_PROBE|C.NUD_INCOMPLETE)) && b.retry <= now) {
+			b.retry = now + interval;
+			solicit(next.lan, ip);
+		}
+		// A cache miss keeps the target for NDP, but never routes a
+		// packet to a new owner while resolution is pending.
+		if (!n || lc(n.lladdr || '') != b.mac || !(status & usable)) {
+			b.until = 0;
+			continue;
+		}
+		if (b.until <= now) continue;
+		if (match(ip, /^fe80:/)) {
+			if (!d.linklocal || status == C.NUD_REACHABLE) d.linklocal = ip;
+		} else
+			push(d.addresses, ip);
 	}
 	for (let mac, d in next.devices) sort(d.addresses);
 }
@@ -178,11 +270,12 @@ function advertise(s, targets, ttl) {
 	return system([ctl, 'ra', s.lan, s.source, split(s.prefix, '/')[0], '' + ttl, ...targets]) == 0;
 }
 
-let expiry, heartbeat, pending, bus, started = false;
+let expiry, heartbeat, pending, maintenance, learning, bus;
 function send_periodic() {
 	if (!state.ra || !state.prefix) return;
 	let targets = [], ttl = min(300, state.expires - current());
-	for (let mac, d in state.devices) if (d.linklocal) push(targets, d.linklocal);
+	for (let mac, d in state.devices)
+		if (d.linklocal && bindings[d.linklocal]?.until > current()) push(targets, d.linklocal);
 	if (ttl > 0 && length(targets)) {
 		advertise(state, targets, ttl);
 		heartbeat.set(90000);
@@ -204,9 +297,9 @@ function sync(full) {
 		next = { ...state, devices: {} };
 		for (let m, d in state.devices) next.devices[m] = { ports: d.ports, addresses: [], linklocal: '' };
 	}
-	discover(next);
 	let changed = state.prefix != next.prefix || state.lan != next.lan || state.source != next.source;
-	let withdrawn = [], granted = [], removed = {}, dropped = [], ports = [];
+	discover(next, changed);
+	let withdrawn = [], granted = [], removed = {}, dropped = [], ports = [], wanted = [];
 	for (let m, d in state.devices) {
 		let n = next.devices[m];
 		if (!n || changed) removed[m] = true;
@@ -220,7 +313,11 @@ function sync(full) {
 		// The newly native view cannot inherit previous synthetic answers.
 		if (next.prefix && (changed || !state.devices?.[m])) removed[m] = true;
 		if (d.linklocal && (changed || d.linklocal != state.devices?.[m]?.linklocal)) push(granted, d.linklocal);
-		for (let ip in d.addresses) for (let port in d.ports) push(ports, ip + ' . ' + port);
+		if (next.prefix) push(wanted, ...d.ports);
+		for (let ip in d.addresses) {
+			let ttl = min(bindings[ip].until, next.expires) - current();
+			if (ttl > 0) for (let port in d.ports) push(ports, ip + ' . ' + port + ' timeout ' + ttl + 's');
+		}
 	}
 
 	let lines = [];
@@ -229,6 +326,8 @@ function sync(full) {
 		replace_set(lines, 'wan', map(next.wan, d => sprintf('%J', d)));
 		replace_set(lines, 'lan64', next.prefix ? [next.prefix + ' timeout ' + min(next.ttl, 2592000) + 's'] : []);
 		replace_set(lines, 'public6', next.prefix ? keys(next.devices) : []);
+		replace_set(lines, 'ports6', uniq(wanted));
+		if (changed || !length(wanted)) push(lines, 'flush set inet xwrt candidates6');
 	}
 	replace_set(lines, 'inbound6', ports);
 	forget(lines, 'ipv6_allow_dyn', removed);
@@ -244,6 +343,9 @@ function sync(full) {
 	assert(writefile(statefile + '.new', serialized) == length(serialized) && rename(statefile + '.new', statefile),
 	       'Cannot publish IPv6 state');
 	if (full && state.prefix) expiry.set(min(state.ttl, 86400) * 1000);
+	if (state.prefix && length(state.devices) && maintenance.remaining() <= 0)
+		maintenance.set(interval * 1000);
+	if (length(wanted) && learning.remaining() <= 0) learning.set(3000);
 	if (changed || !started) {
 		send_periodic();
 		started = true;
@@ -268,6 +370,8 @@ function update(full) {
 		advertise(state, hosts, 0);
 		revoke(addresses);
 		state = {};
+		bindings = {};
+		sampled = {};
 		unlink(statefile);
 		expiry.set(2000);
 		return false;
@@ -284,14 +388,30 @@ function daemon() {
 	assert(obj, 'Failed to register IPv6 service');
 	heartbeat = loop.timer(-1, send_periodic);
 	expiry = loop.timer(-1, () => update(true));
-	pending = loop.timer(-1, () => update(false));
+	pending = loop.timer(-1, () => { if (state.prefix) update(false); });
+	maintenance = loop.timer(-1, () => { if (state.prefix && length(state.devices)) update(false); });
+	learning = loop.timer(-1, () => {
+		if (!state.prefix || !length(filter(values(state.devices), d => length(d.ports)))) return;
+		learning.set(3000);
+		try { sample(); } catch (e) { warn('IPv6 candidates: ', e, '\n'); }
+	});
 	let listener = rt.listener(ev => {
 		let n = ev.msg;
 		if (n?.family != C.AF_INET6 || n.dev != state.lan || !n.dst ||
-		    !(match(n.dst, /^fe80:/) || (state.prefix && global_ip(n.dst) && net64(n.dst) + '/64' == state.prefix))) return;
-		let mac = lc(n.lladdr || '');
-		let usable = ev.cmd == C.RTM_NEWNEIGH && !(n.state & (C.NUD_FAILED|C.NUD_INCOMPLETE)) && state.devices?.[mac];
-		if ((usable ? mac : null) != (owners[n.dst] || null)) pending.set(80);
+		    !(match(n.dst, /^fe80:/) || onlink(state, n.dst))) return;
+		let mac = lc(n.lladdr || ''), b = bindings[n.dst];
+		if (!b && !state.devices?.[mac]) return;
+		if (b && mac && mac != b.mac) delete bindings[n.dst];
+		else if (b && (ev.cmd == C.RTM_DELNEIGH || (n.state & (C.NUD_FAILED|C.NUD_INCOMPLETE)))) {
+			// Start resolution before coalescing the dump. A quick NA can
+			// preserve active flows, but a later STALE cannot inherit trust.
+			if (ev.cmd == C.RTM_DELNEIGH && b.until > current()) {
+				b.retry = current() + interval;
+				solicit(state.lan, n.dst);
+			}
+			b.until = 0;
+		}
+		if (pending.remaining() <= 0) pending.set(80);
 	}, [C.RTM_NEWNEIGH, C.RTM_DELNEIGH], [C.RTNLGRP_NEIGH]);
 	assert(listener, 'Failed to subscribe to IPv6 neighbors');
 	update(true);

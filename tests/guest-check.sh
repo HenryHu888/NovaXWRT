@@ -341,7 +341,7 @@ ip netns exec client ping -6 -w4 -c1 "$(link_local br-lan)%eth2"
 client_ipv6() {
 	ubus -t 15 call luci.novax_devices list >/dev/null
 	ubus -t 15 call luci.novax_devices ipv6 \
-		"{\"id\":\"br-lan/$client_mac\",\"mac\":\"$client_mac\",\"before\":\"$1/\",\"enabled\":$2,\"ports\":[]}" |
+		"{\"id\":\"br-lan/$client_mac\",\"mac\":\"$client_mac\",\"before\":\"$1\",\"enabled\":$2,\"ports\":${3:-[]}}" |
 		jsonfilter -e '@.ok' |grep -qx true
 }
 native_ready() {
@@ -352,12 +352,53 @@ if [ "$1" = first ]; then
 	ip -n client -6 addr show dev eth2 |grep -q 'fd00:3600:be:'
 	test -z "$(ip -n client -6 route show default)"
 	if ip -n client -6 addr show dev eth2 |grep -q '3fff:'; then exit 1; fi
-	client_ipv6 0 true
+	client_ipv6 0/ true
 fi
 for i in $(seq 1 15); do native_ready && break; sleep 1; done
 native_ready
 nft get element inet xwrt public6 "{ $client_mac }" >/dev/null
 passed directed-ra
+if [ "$profile:$scenario:$1" = base:fresh:first ]; then
+	step inbound6
+	client_ipv6 1/ true '["both:55555"]'
+	prefix=$(jsonfilter -i /var/run/xwrt-ipv6.json -e '@.prefix')
+	nas="${prefix%/64}abcd:1234"
+	# Model an existing, quiet SLAAC address. No DAD, client traffic or ping.
+	ip -n client -6 addr add "$nas/64" dev eth2 nodad
+	ip netns exec client dnsmasq -k -C /dev/null --no-resolv --no-hosts --port=55555 \
+		--pid-file=/tmp/inbound6.pid --address=/test.invalid/192.0.2.7 >/tmp/inbound6.log 2>&1 &
+	nas_pid=$!
+	inbound_query() {
+		ip netns exec isp dig -6 +short +tries=1 +time=1 -p 55555 "@$nas" test.invalid A "$1" |
+			grep -qx '192.0.2.7'
+	}
+	inbound_grant() {
+		nft get element inet xwrt inbound6 "{ $nas . $1 . 55555 }" >/dev/null 2>&1
+	}
+	inbound_ready() {
+		ip -6 neigh show to "$nas" dev br-lan | grep -q "$client_mac REACHABLE" &&
+			inbound_grant tcp && inbound_grant udp
+	}
+	sleep 1
+	test -z "$(ip -6 neigh show to "$nas" dev br-lan)"
+	if inbound_query +notcp; then exit 1; fi
+	for i in $(seq 1 10); do inbound_ready && break; sleep 1; done
+	inbound_ready
+	inbound_query +tcp
+	inbound_query +notcp
+	ip -6 neigh del "$nas" dev br-lan
+	for i in $(seq 1 5); do inbound_ready && break; sleep 1; done
+	inbound_ready
+	inbound_query +tcp
+	ip -6 neigh replace "$nas" dev br-lan lladdr 02:00:00:00:20:04 nud reachable
+	for i in $(seq 1 5); do inbound_grant tcp || break; sleep 1; done
+	if inbound_grant tcp || inbound_grant udp; then exit 1; fi
+	client_ipv6 1/both:55555 true
+	kill "$nas_pid"
+	ip -n client -6 addr del "$nas/64" dev eth2
+	ip -6 neigh del "$nas" dev br-lan
+	passed inbound6
+fi
 case "$profile" in
 	bench-*) . /tmp/profile.sh; measure direct ;;
 esac

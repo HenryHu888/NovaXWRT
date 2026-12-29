@@ -67,9 +67,9 @@ sysctl -eqw net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6ta
 ip addr add 10.0.0.1/24 dev br-lan
 ip -6 addr add fd00:3600:be::1/64 dev br-lan nodad
 ip -6 addr add 2001:db8:1::1/64 dev br-lan nodad
-unshare -n sleep 60 & a=$!
-unshare -n sleep 60 & b=$!
-unshare -n sleep 60 & w=$!
+unshare -n sleep 120 & a=$!
+unshare -n sleep 120 & b=$!
+unshare -n sleep 120 & w=$!
 native() { nsenter -t "$a" -n "$@"; }
 normal() { nsenter -t "$b" -n "$@"; }
 isp() { nsenter -t "$w" -n "$@"; }
@@ -108,9 +108,10 @@ for i in a b; do
 done
 sleep 4
 kill -HUP "$ra"
-for attempt in {1..70}; do
+for attempt in {1..150}; do
 	normal ip -6 -br addr | grep -q 'fd00:3600:be:' &&
-		native ip -6 -br addr | grep -q 'fd00:3600:be:' && break
+		native ip -6 -br addr | grep -q 'fd00:3600:be:' &&
+		native ip -6 -o addr show dev lan | grep '2001:db8:1:' | grep -qv tentative && break
 	sleep .1
 done
 native ip -6 route show default | grep 'via fe80:'
@@ -118,9 +119,25 @@ test -z "$(normal ip -6 route show default)"
 native ip -6 -br addr | grep -q 'fd00:3600:be:'
 normal ip -6 -br addr | grep -q 'fd00:3600:be:'
 if normal ip -6 -br addr | grep -q '2001:db8:'; then exit 1; fi
-native ping -6 -qc1 -W1 2001:db8:1::1 >/dev/null
-sleep .2
 portset() { router /usr/sbin/nft list set inet xwrt inbound6; }
+addr=$(native ip -6 -o addr show dev lan | awk '/2001:db8:1:/{sub(/\/.*/, "", $4); print $4; exit}')
+inbound_ready() {
+	ip -6 neigh show to "$addr" dev br-lan | grep -q '02:00:00:00:00:01 REACHABLE' &&
+		router /usr/sbin/nft get element inet xwrt inbound6 "{ $addr . tcp . 51413 }" >/dev/null 2>&1 &&
+		router /usr/sbin/nft get element inet xwrt inbound6 "{ $addr . udp . 51413 }" >/dev/null 2>&1
+}
+# An observed source is only a hint. A stale neighbor must pass NUD.
+native python3 - "$addr" <<'PY'
+import socket, sys
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as client:
+    client.bind((sys.argv[1], 0))
+    client.sendto(b"hello", ("2001:db8:1::1", 51413))
+PY
+for attempt in {1..120}; do inbound_ready && break; sleep .1; done
+inbound_ready
+ip -6 neigh del "$addr" dev br-lan
+for attempt in {1..50}; do inbound_ready && break; sleep .1; done
+inbound_ready
 portset | grep '2001:db8:1:.*tcp . 51413'
 portset | grep '2001:db8:1:.*udp . 51413'
 if native ping -6 -qc1 -W1 3fff:0:100::2 >/dev/null; then exit 1; fi
@@ -152,7 +169,7 @@ else:
 PY
 native python3 tmp/peer.py listen & peer=$!
 sleep .2
-isp python3 tmp/peer.py "$(native ip -6 -o addr show dev lan | awk '/2001:db8:1:/{sub(/\/.*/, "", $4); print $4; exit}')"
+isp python3 tmp/peer.py "$addr"
 wait "$peer"
 echo 'PASS WAN-initiated TCP/UDP and direct replies to an unlisted peer'
 
@@ -235,7 +252,10 @@ echo 'PASS client identity, forced AAAA, FakeIP TCP/UDP and manual-address denia
 ip -6 addr add 2001:db8:2::1/64 dev br-lan nodad
 echo '2001:db8:2::' >tmp/pd
 sync_policy
-sleep 2
+for attempt in {1..120}; do
+	native ip -6 -br addr | grep -q '2001:db8:2:' && break
+	sleep .1
+done
 native ip -6 -br addr | grep -q '2001:db8:2:'
 if portset | grep -q '2001:db8:1:'; then exit 1; fi
 if router /usr/sbin/nft list set inet xwrt ipv6_allow_dyn | grep -q '3fff:0:100:'; then exit 1; fi
@@ -246,7 +266,10 @@ native ping -6 -qc1 -W1 fd00:3600:be::1 >/dev/null
 normal ping -4 -qc1 -W1 10.0.0.1 >/dev/null
 echo '2001:db8:2::' >tmp/pd
 sync_policy
-sleep .2
+for attempt in {1..120}; do
+	native ip -6 route show default | grep -q 'via fe80:' && break
+	sleep .1
+done
 native ip -6 route show default | grep 'via fe80:'
 sed -i 's/public6 .1./public6 0/' etc/config/novax_devices
 sync_policy
