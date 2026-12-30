@@ -102,6 +102,8 @@ for target in mt3600be x86_64; do
 		work="$tmp/$target-$state"
 		cfg="$work/etc/config"
 		mkdir -p "$cfg" "$work/var/run" "$work/override" "$work/delta"
+		mkdir -p "$work/etc/sysctl.d"
+		cp files-"$target"/etc/sysctl.d/*.conf "$work/etc/sysctl.d/"
 		printf '%s\n' 'config upnpd config' > "$cfg/upnpd"
 		if [ "$state" = restored ]; then
 			restore_r2
@@ -144,6 +146,11 @@ for target in mt3600be x86_64; do
 			fi
 		else
 			test ! -f "$work/var/run/xwrt-restored"
+			if [ "$target" = mt3600be ]; then
+				! grep -q 'system.@system.*log_file' "$work/writes" || exit 1
+			else
+				grep -q 'log_file=.*/tmp/system.log' "$work/writes"
+			fi
 			grep -q 'set network.wg0.disabled=' "$work/writes"
 			grep -q 'set firewall.zone_wg.forward=' "$work/writes"
 			grep -q 'set passwall.@global' "$work/writes"

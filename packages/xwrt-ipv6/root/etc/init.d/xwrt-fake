@@ -15,6 +15,8 @@ start_service() {
 	local config=/usr/share/xwrt-ipv6/fake.json
 	if [ -x /usr/sbin/xwrt-fake ] && cmp -s "$config" /usr/share/xwrt-ipv6/fake.default; then
 		procd_set_param command /usr/sbin/xwrt-fake
+	elif [ -x /usr/libexec/xwrt-go ]; then
+		procd_set_param command /usr/libexec/xwrt-go /usr/bin/sing-box run -c "$config"
 	else
 		procd_set_param command /usr/bin/sing-box run -c "$config"
 	fi

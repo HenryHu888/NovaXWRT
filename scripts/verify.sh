@@ -36,6 +36,7 @@ test -s "$root/www/luci-static/resources/view/frpc.js"
 test -s "$root/etc/config/ddns-go"
 cmp feeds/packages/net/ddns-go/files/ddns-go.init "$root/etc/init.d/ddns-go"
 bash "$project/tests/check-ddns-go.sh" "$root"
+bash "$project/tests/check-memory.sh" "$root" "$target"
 test -x "$root/usr/sbin/xwrt-fake"
 test -x "$root/usr/sbin/xwrt-grants"
 cmp "$root/usr/share/xwrt-ipv6/fake.json" "$root/usr/share/xwrt-ipv6/fake.default"
@@ -91,7 +92,7 @@ awk '
 ' "$root"/lib/apk/packages/*.list
 for file in package/luci-app-mosdns/root/etc/{init.d/mosdns,hotplug.d/iface/99-mosdns} \
 	feeds/luci/applications/luci-app-passwall/root/etc/{init.d/passwall,hotplug.d/iface/98-passwall} \
-	feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/{app.sh,utils.sh,nftables.sh,rule_update.lua,helper_{chinadns_add,dnsmasq}.lua}; do
+	feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/{app.sh,utils.sh,monitor.sh,nftables.sh,rule_update.lua,helper_{chinadns_add,dnsmasq}.lua}; do
 	cmp "$file" "$root/${file#*/root/}"
 done
 for asset in "$project"/luci/brand/*; do
@@ -164,6 +165,10 @@ if [[ "$target" == x86_64 ]]; then
 	cp *-efi.img.gz *-efi.qcow2 "$out/"
 else
 	test -x "$root/usr/sbin/fanctrl-daemon"
+	if grep -E '^(htop|iperf3|tcpdump(-mini)?|jq) - ' *.manifest; then exit 1; fi
+	for pkg in zram-swap kmod-zram kmod-wireguard; do
+		grep -q "^$pkg - " *.manifest
+	done
 	grep -Fq 'snat.family = 4;' "$root/usr/share/ucode/fw4.uc"
 	if grep -q 'zone-masq.uc.*family: 6' "$root/usr/share/firewall4/templates/ruleset.uc"; then exit 1; fi
 	grep -q '^xwrt-ipv6 - ' *.manifest

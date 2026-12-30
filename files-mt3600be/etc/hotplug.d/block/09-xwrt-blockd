@@ -1,0 +1,11 @@
+#!/bin/sh
+# Start once, before 10-mount. Keep blockd through unplug and remount.
+case "$ACTION:$DEVNAME" in
+	add:mtd*|add:ubi*|add:loop*|add:ram*|add:zram*) ;;
+	add:?*)
+		if ! pidof blockd >/dev/null && /etc/init.d/blockd enabled; then
+			/etc/init.d/blockd start hotplug
+			ubus -t 3 wait_for block >/dev/null 2>&1 || :
+		fi
+		;;
+esac

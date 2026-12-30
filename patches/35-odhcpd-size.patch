@@ -1,0 +1,12 @@
+--- a/package/network/services/odhcpd/Makefile
++++ b/package/network/services/odhcpd/Makefile
+@@ -8,7 +8,8 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=odhcpd
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
++PKG_BUILD_FLAGS:=lto gc-sections
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL=$(PROJECT_GIT)/project/odhcpd.git

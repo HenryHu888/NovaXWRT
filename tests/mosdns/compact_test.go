@@ -80,6 +80,38 @@ func TestXWRTCompactSnapshot(t *testing.T) {
 	}
 }
 
+func TestXWRTKeyedAliases(t *testing.T) {
+	for _, typ := range []uint16{dns.TypeA, dns.TypeAAAA} {
+		for _, name := range []string{"host.example.", "HoSt.Example."} {
+			r := footprintReply(name, 2, typ)
+			first := r.Answer[0].(*dns.CNAME)
+			second := *first
+			first.Target = "MiXeD.invalid."
+			second.Hdr.Name = first.Target
+			r.Answer = append([]dns.RR{first, &second}, r.Answer[1:]...)
+			ref := copyNoOpt(r)
+			now := time.Now()
+			v := newKeyedItem(scopedKey(r, true), r, now, now.Add(time.Hour))
+			if v.address == nil || len(v.address.aliases) != 2 {
+				t.Fatal("alias chain missing")
+			}
+			first.Target, second.Target = "bad.", "other."
+			for range 2 {
+				got := v.reply()
+				if !reflect.DeepEqual(got.Question, ref.Question) || !reflect.DeepEqual(got.Answer, ref.Answer) {
+					t.Fatal("changed case or alias chain", got, ref)
+				}
+				got.Answer[0].(*dns.CNAME).Target = "changed."
+			}
+			single := footprintReply(name, 1, typ)
+			v = newKeyedItem(scopedKey(single, false), single, now, now.Add(time.Hour))
+			if v.address == nil || v.address.aliases != nil || v.reply().Question[0].Name != name {
+				t.Fatal("plain address retained aliases or changed name")
+			}
+		}
+	}
+}
+
 func TestXWRTCompactFallback(t *testing.T) {
 	for _, change := range []func(*dns.Msg){
 		func(r *dns.Msg) { r.Ns = []dns.RR{&dns.SOA{Hdr: dns.RR_Header{Rrtype: dns.TypeSOA}}} },

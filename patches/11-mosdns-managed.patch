@@ -5,7 +5,7 @@
  PKG_NAME:=luci-app-mosdns
  PKG_VERSION:=1.7.15
 -PKG_RELEASE:=1
-+PKG_RELEASE:=2
++PKG_RELEASE:=3
  
  LUCI_TITLE:=LuCI Support for mosdns
  LUCI_PKGARCH:=all
@@ -40,7 +40,7 @@
  reload_service() {
  	stop
  	sleep 1
-@@ -830,13 +834,16 @@
+@@ -830,23 +834,32 @@
  	config_load "mosdns"
  	config_foreach get_config "mosdns"
  	[ $enabled -ne 1 ] && return 1
@@ -64,7 +64,13 @@
  
  	procd_open_instance mosdns
  	procd_set_param env QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING=true
-@@ -845,8 +852,10 @@
+-	procd_set_param command $PROG start
++	if [ -x /usr/libexec/xwrt-go ]; then
++		procd_set_param command /usr/libexec/xwrt-go "$PROG" start
++	else
++		procd_set_param command $PROG start
++	fi
+ 	procd_append_param command -c "$CONF"
  	procd_append_param command -d "/etc/mosdns"
  	procd_set_param stdout 1
  	procd_set_param stderr 1
@@ -75,7 +81,7 @@
  
  	[ "$redirect" -ne 1 ] && restore_dhcp_setting
  	[ "$redirect" -eq 1 ] && dhcp_setting
-@@ -883,6 +892,7 @@
+@@ -883,6 +896,7 @@
  }
  
  stop_service() {
@@ -90,7 +96,7 @@
  PKG_NAME:=mosdns
  PKG_VERSION:=5.3.4
 -PKG_RELEASE:=15
-+PKG_RELEASE:=30
++PKG_RELEASE:=31
  
  PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
  PKG_SOURCE_URL:=https://codeload.github.com/IrineSistiana/mosdns/tar.gz/v$(PKG_VERSION)?

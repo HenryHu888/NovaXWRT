@@ -5,7 +5,7 @@
  PKG_NAME:=luci-app-passwall
  PKG_VERSION:=26.12.26
 -PKG_RELEASE:=1
-+PKG_RELEASE:=4
++PKG_RELEASE:=5
  PKG_PO_VERSION:=$(PKG_VERSION)
  
  PKG_CONFIG_DEPENDS:= \
@@ -158,12 +158,14 @@
  				USE_FAKEDNS=1
  				GLOBAL_SHUNT_NODE_FAKEDNS=1
  			}
-@@ -938,19 +945,29 @@
+@@ -938,25 +945,53 @@
  	}
  }
  
 +# Generate the complete native schedule in RAM, then publish only changes.
 +# Match PassWall-generated jobs, leaving the administrator's lines alone.
++monitor_job='* * * * * /usr/share/passwall/monitor.sh once > /dev/null 2>&1'
++
  clean_crontab() {
 -	touch /etc/crontabs/root
 -	#sed -i "/${CONFIG}/d" /etc/crontabs/root >/dev/null 2>&1
@@ -173,7 +175,8 @@
 -
 +	cron_tmp=$(mktemp /tmp/passwall-cron.XXXXXX) || return 1
 +	if [ -f /etc/crontabs/root ]; then
-+		sed -E '\@^[0-9]+ [0-9]+ \* \* [*0-6] (setsid )?(/etc/init.d/passwall (start|stop|restart)|lua /usr/share/passwall/(rule_update.lua log all|subscribe.lua start [[:alnum:]_,]+)) cron > /dev/null 2>&1 &$@d' /etc/crontabs/root > "$cron_tmp" || return 1
++		sed -E -e '\@^\* \* \* \* \* /usr/share/passwall/monitor\.sh once > /dev/null 2>&1$@d' \
++			-e '\@^[0-9]+ [0-9]+ \* \* [*0-6] (setsid )?(/etc/init.d/passwall (start|stop|restart)|lua /usr/share/passwall/(rule_update.lua log all|subscribe.lua start [[:alnum:]_,]+)) cron > /dev/null 2>&1 &$@d' /etc/crontabs/root > "$cron_tmp" || return 1
 +	fi
  	busybox pgrep -af "${CONFIG}/" | awk '/tasks\.sh/{print $1}' | xargs kill -9 >/dev/null 2>&1
  	rm -f ${LOCK_PATH}/${CONFIG}_tasks.lock
@@ -186,21 +189,47 @@
 +		fi
 +	fi
 +	rm -f "$cron_tmp"
-+	[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
++	local cron_ok=0
++	[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1 && cron_ok=1
++	if [ "${monitor_cron:-0}" = 1 ] &&
++	   { [ "$cron_ok" != 1 ] || ! grep -Fqx "$monitor_job" /etc/crontabs/root; }; then
++		# Keep recovery on read-only overlays or when cron cannot start.
++		"$APP_PATH/monitor.sh" >/dev/null 2>&1 &
++	fi
 +}
 +
  start_crontab() {
 -	local update_loop
-+	local cron_tmp update_loop
++	local cron_tmp update_loop monitor_cron=0
  	local setsid_cmd=""
  	command -v setsid >/dev/null 2>&1 && setsid_cmd="setsid "
  
-@@ -964,10 +981,10 @@
+ 	if [ "$ENABLED_DEFAULT_ACL" = "1" ] || [ "$ENABLED_ACLS" = "1" ]; then
+ 		local start_daemon=$(config_n_get @global_delay[0] start_daemon 0)
+-		[ "$start_daemon" = "1" ] && { $APP_PATH/monitor.sh > /dev/null 2>&1 & }
++		if [ "$start_daemon" = 1 ]; then
++			# Use procd's cron service on the 512 MiB target. A scheduled
++			# restart keeps the existing crontab and must not add a loop.
++			if [ -f /etc/sysctl.d/99-mt3600be.conf ] && /etc/init.d/cron enabled &&
++			   { [ "$1" != cron ] || grep -Fqx "$monitor_job" /etc/crontabs/root; }; then
++				monitor_cron=1
++			else
++				"$APP_PATH/monitor.sh" >/dev/null 2>&1 &
++			fi
++		fi
+ 	fi
+ 
+ 	if [ "$1" = "cron" ]; then
+@@ -964,10 +999,14 @@
  		return
  	fi
  
 -	clean_crontab
 +	clean_crontab || return 1
++
++	if [ "$monitor_cron" = 1 ]; then
++		echo "$monitor_job" >> "$cron_tmp"
++	fi
  
  	if [ "$ENABLED" != "1" ]; then
 -		[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
@@ -208,7 +237,7 @@
  		return
  	fi
  
-@@ -1001,7 +1018,7 @@
+@@ -1001,7 +1040,7 @@
  		if [ "$week" = "8" ]; then
  			update_loop=1
  		else
@@ -217,7 +246,7 @@
  		fi
  		echolog "$logmsg"
  	}
-@@ -1021,7 +1038,7 @@
+@@ -1021,7 +1060,7 @@
  		if [ "$rules_update_week_mode" = "8" ]; then
  			update_loop=1
  		else
@@ -226,7 +255,7 @@
  		fi
  		echolog "配置定时任务：自动更新规则。"
  	fi
-@@ -1049,7 +1066,7 @@
+@@ -1049,7 +1088,7 @@
  			if [ "$sub_update_week_mode" = "8" ]; then
  				update_loop=1
  			else
@@ -235,7 +264,7 @@
  			fi
  		done
  		rm -rf "$TMP_SUB_PATH"
-@@ -1065,14 +1082,14 @@
+@@ -1065,14 +1104,14 @@
  		echolog "运行于非代理模式，仅允许服务启停的定时任务。"
  	fi
  
@@ -254,7 +283,7 @@
  }
  
  get_direct_dns_mode() {
-@@ -1456,6 +1473,23 @@
+@@ -1456,6 +1495,23 @@
  		chinadns_port=11500
  		for sid in $items; do
  			[ "$(config_n_get $sid enabled)" = "1" ] || continue
@@ -278,7 +307,7 @@
  			has_enabled=1
  			eval $(uci -q show "${CONFIG}.${sid}" | cut -d'.' -sf 3-)
  
-@@ -1486,6 +1520,7 @@
+@@ -1486,6 +1542,7 @@
  				source_list="any"
  			fi
  
@@ -286,7 +315,7 @@
  			local acl_path=${TMP_ACL_PATH}/$sid
  			mkdir -p ${acl_path}
  			[ -n "${source_list}" ] && printf "%b\n" "${source_list}" | sed '/^$/d' > ${acl_path}/source_list
-@@ -1515,7 +1550,7 @@
+@@ -1515,7 +1572,7 @@
  				use_default_dns=${use_default_dns:-direct}
  			fi
  
@@ -295,7 +324,7 @@
  				local GLOBAL_NODE=$(get_cache_var "ACL_GLOBAL_node")
  				[ -n "${GLOBAL_NODE}" ] && {
  					local GLOBAL_redir_port=$(get_cache_var "ACL_GLOBAL_redir_port")
-@@ -1569,6 +1604,7 @@
+@@ -1569,6 +1626,7 @@
  						use_shunt_rules=0
  						need_shunt_rules "$tcp_proxy_mode" "$udp_proxy_mode" "$tcp_no_redir_ports" "$udp_no_redir_ports" && use_shunt_rules=1
  						run_dns() {
@@ -303,7 +332,7 @@
  							local dns_fwd_port=$1
  							[ -z "$dns_fwd_port" ] && {
  								dns_port=$(get_new_port $(expr $dns_port + 1))
-@@ -1679,7 +1715,7 @@
+@@ -1679,7 +1737,7 @@
  							if [ "${type}" = "sing-box" ] || [ "${type}" = "xray" ]; then
  								config_file="acl/${node}_${redir_port}.json"
  								_extra_param="socks_address=127.0.0.1 socks_port=$socks_port"
@@ -312,7 +341,7 @@
  									dns_port=$(get_new_port $(expr $dns_port + 1))
  									_dns_port=$dns_port
  									dnsmasq_filter_proxy_ipv6=0
-@@ -1766,18 +1802,22 @@
+@@ -1766,17 +1824,21 @@
  		mkdir -p ${GLOBAL_ACL_PATH}
  		start_global || {
  			echolog "全局节点启动失败，停止服务。"
@@ -330,15 +359,14 @@
 -	[ -n "$USE_TABLES" ] && source $APP_PATH/${USE_TABLES}.sh start
 +	[ "$ENABLED" != 1 ] || [ "$ENABLED_DEFAULT_ACL" = 1 ] || return 1
  	set_cache_var "USE_TABLES" "$USE_TABLES"
- 	if [ "$ENABLED_DEFAULT_ACL" = 1 ] || [ "$ENABLED_ACLS" = 1 ]; then
++	if [ "$ENABLED_DEFAULT_ACL" = 1 ] || [ "$ENABLED_ACLS" = 1 ]; then
 +		[ "$USE_TABLES" = nftables ] || return 1
 +		source $APP_PATH/nftables.sh start || return 1
 +	fi
-+	if [ "$ENABLED_DEFAULT_ACL" = 1 ] || [ "$ENABLED_ACLS" = 1 ]; then
+ 	if [ "$ENABLED_DEFAULT_ACL" = 1 ] || [ "$ENABLED_ACLS" = 1 ]; then
  		bridge_nf_ipt=$(sysctl -e -n net.bridge.bridge-nf-call-iptables)
  		set_cache_var "bak_bridge_nf_ipt" "$bridge_nf_ipt"
- 		sysctl -w net.bridge.bridge-nf-call-iptables=0 >/dev/null 2>&1
-@@ -1789,6 +1829,7 @@
+@@ -1789,6 +1851,7 @@
  	fi
  
  	start_crontab "$1"
@@ -346,7 +374,7 @@
  	echolog "运行完成！\n"
  
  	[ "$ENABLED" = 1 ] && [ "$1" = "boot" ] && {
-@@ -1875,6 +1916,19 @@
+@@ -1875,6 +1938,19 @@
  		fi
  	}
  	ENABLED_ACLS=$(config_n_get @global[0] acl_enable 0)
@@ -366,7 +394,7 @@
  	set_cache_var ENABLED_DEFAULT_ACL $ENABLED_DEFAULT_ACL
  	set_cache_var ENABLED_ACLS $ENABLED_ACLS
  
-@@ -1985,6 +2039,13 @@
+@@ -1985,6 +2061,13 @@
  
  arg1=$1
  shift
@@ -382,15 +410,66 @@
  	run_socks "$@"
 --- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/monitor.sh
 +++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/monitor.sh
-@@ -16,6 +16,7 @@
- sleep 58s 9>&-
- last_cleanup_date=$(date +%Y%m%d)
+@@ -6,26 +6,39 @@
+ 
+ MAX_RESTART_COUNT=10
+ RESTART_STATS_DIR="${TMP_PATH}/script_rstats"
+-mkdir -p "$RESTART_STATS_DIR"
++if [ "$1" = once ]; then
++	# A stale scheduled job must never revive a stopped or stopping service.
++	[ -s "$TMP_PATH/var" ] && [ -d "$TMP_SCRIPT_FUNC_PATH" ] || exit 0
++	exec 8>"$LOCK_PATH/$CONFIG.lock"
++	flock -n 8 || exit 0
++fi
+ 
+ [ "$(get_cache_var "ENABLED_DEFAULT_ACL")" != 1 ] && [ "$(get_cache_var "ENABLED_ACLS")" != 1 ] && exit 1
+ ENABLED=$(config_n_get @global_delay[0] start_daemon 0)
+ [ "$ENABLED" != 1 ] && exit 1
+ exec 9>"$LOCK_FILE"
+ flock -n 9 || exit 0
+-sleep 58s 9>&-
+-last_cleanup_date=$(date +%Y%m%d)
++mkdir -p "$RESTART_STATS_DIR" || exit 1
++if [ "$1" = once ]; then
++	[ ! -s "$RESTART_STATS_DIR/.day" ] || read -r last_cleanup_date < "$RESTART_STATS_DIR/.day"
++else
++	sleep 58s 9>&-
++	last_cleanup_date=$(date +%Y%m%d)
++fi
  while [ "$ENABLED" -eq 1 ]; do
 +	nx_restarted=0
  	for file in "$TMP_SCRIPT_FUNC_PATH"/*; do
  		[ -f "$file" ] || continue
  		{
-@@ -46,10 +47,15 @@
+ 			IFS= read -r pid
+ 			IFS= read -r start_time
+ 		} < "$file"
+-		cmd=$(sed '1,2d' "$file")
+-		[ -z "$cmd" ] && continue
++		# The steady-state check needs only two fields and /proc. Do not
++		# copy a potentially large restart command for every healthy worker.
++		current_start_time=$(get_process_start_time "$pid")
++		[ -n "$current_start_time" ] && [ "$current_start_time" = "$start_time" ] && continue
+ 
+-		filename=$(basename "$file")
++		filename=${file##*/}
+ 		stats_file="${RESTART_STATS_DIR}/${filename}.count"
+ 		if [ -s "$stats_file" ]; then
+ 			read restart_count < "$stats_file"
+@@ -36,26 +49,33 @@
+ 		# 检查是否超过最大重启次数
+ 		[ "$restart_count" -ge "$MAX_RESTART_COUNT" ] && continue
+ 
+-		current_start_time=$(get_process_start_time "$pid")
+-		if [ -z "$current_start_time" ] || [ "$current_start_time" != "$start_time" ]; then
++		cmd=$(sed '1,2d' "$file")
++		if [ -n "$cmd" ]; then
+ 			restart_count=$((restart_count + 1))
+ 			echo "$restart_count" > "$stats_file"
+ 			#echo "${cmd} 进程挂掉，重启" >> /tmp/log/passwall.log
+-			pid=$(sh -c "nohup ${cmd} & echo \$!" 9>&-)
++			pid=$(sh -c "nohup ${cmd} & echo \$!" 8>&- 9>&-)
+ 			{
  				printf '%s\n' "$pid" "$(get_process_start_time "$pid")"
  				printf '%s\n' "$cmd"
  			} > "$file"
@@ -400,9 +479,49 @@
  	done
  
 +	if [ "$nx_restarted" = 1 ] && [ -x /usr/sbin/v6dns-policy-apply ]; then
-+		/usr/sbin/v6dns-policy-apply sync 9>&- >/dev/null 2>&1 || :
++		/usr/sbin/v6dns-policy-apply sync 8>&- 9>&- >/dev/null 2>&1 || :
 +	fi
 +
  	# 每天清理一次统计文件（跨天后执行一次）
  	current_date=$(date +%Y%m%d)
  	if [ "$current_date" != "$last_cleanup_date" ]; then
+-		rm -f "${RESTART_STATS_DIR:?}"/* 2>/dev/null
++		[ -z "$last_cleanup_date" ] || rm -f "${RESTART_STATS_DIR:?}"/*.count 2>/dev/null
+ 		last_cleanup_date="$current_date"
++		[ "$1" != once ] || echo "$current_date" > "$RESTART_STATS_DIR/.day"
+ 	fi
+ 
++	[ "$1" != once ] || exit 0
+ 	sleep 58s 9>&-
+ done
+--- a/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/utils.sh
++++ b/feeds/luci/applications/luci-app-passwall/root/usr/share/passwall/utils.sh
+@@ -460,7 +460,13 @@
+ }
+ 
+ get_process_start_time() {
+-	sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'
++	local stat
++	case "$1" in ''|*[!0-9]*) return 0 ;; esac
++	IFS= read -r stat 2>/dev/null < "/proc/$1/stat" || return 0
++	# comm can contain spaces and closing parentheses. starttime is
++	# field 22, the 20th word after the final ") ".
++	set -- ${stat##*) }
++	[ "$#" -ge 20 ] && printf '%s\n' "${20}"
+ }
+ 
+ ln_run() {
+@@ -485,6 +491,13 @@
+ 		echolog "  - 找不到 ${ln_name}，无法启动..."
+ 		return 1
+ 	}
++
++	# Record the exec wrapper in the restart command as well. The Lua
++	# launcher still sets the direct group before running either path.
++	if [ "$ln_name" = sing-box ] && [ "${file_func##*/}" = sing-box ] && [ -x /usr/libexec/xwrt-go ]; then
++		set -- "$file_func" "$@"
++		file_func=/usr/libexec/xwrt-go
++	fi
+ 
+ 	# Lua 5.1 only sets arg for scripts. Use exec to preserve the monitored PID.
+ 	case "$ln_name" in

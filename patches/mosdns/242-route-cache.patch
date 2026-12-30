@@ -383,7 +383,7 @@
 +			keep = stale
 +		}
 +	}
-+	v := newItem(r, now, expiry)
++	v := newKeyedItem(msgKey, r, now, expiry)
 +	if previous != nil {
 +		return backend.Refresh(key(msgKey), match, v, keep)
  	}
@@ -804,13 +804,13 @@
 -				storedTime:     storedTime,
 -				expirationTime: msgExpTime,
 -			}
-+			i := newItem(resp, storedTime, msgExpTime)
++			i := newKeyedItem(string(entry.GetKey()), resp, storedTime, msgExpTime)
  			c.backend.Store(key(entry.GetKey()), i, cacheExpTime)
  		}
  		return nil
 --- /dev/null
 +++ b/plugin/executable/cache/address_snapshot.go
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,202 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package cache
 +
@@ -827,16 +827,16 @@
 +	header   dns.MsgHdr
 +	question dns.Question
 +	records  []addressRecord
-+	aliases  int
++	aliases  []string
 +	compress bool
 +}
 +
++// Keep the common record array pointer-free. Only CNAMEs need a string.
 +type addressRecord struct {
-+	target string // only for CNAME
-+	ip     [16]byte
-+	ttl    uint32
-+	rdlen  uint16
-+	width  uint8
++	ip    [16]byte
++	ttl   uint32
++	rdlen uint16
++	width uint8
 +}
 +
 +func newItem(m *dns.Msg, stored, expire time.Time) *item {
@@ -845,6 +845,17 @@
 +		return compact
 +	}
 +	return &item{resp: copyNoOpt(m), storedTime: stored, expirationTime: expire}
++}
++
++// A cache key stores the lowercase question after a four-byte prefix.
++// Share its immutable bytes only on exact equality. Never fold the original
++// case of an answer, including on a refresh or a dump round trip.
++func newKeyedItem(k string, m *dns.Msg, stored, expire time.Time) *item {
++	v := newItem(m, stored, expire)
++	if s := v.address; s != nil && len(k) >= 4 && s.question.Name == k[4:] {
++		s.question.Name = k[4:]
++	}
++	return v
 +}
 +
 +func compactItem(m *dns.Msg) *item {
@@ -905,16 +916,19 @@
 +		v = &a.item
 +		v.address = &a.s
 +		a.s.records = make([]addressRecord, len(m.Answer))
++		if aliases != 0 {
++			a.s.aliases = make([]string, aliases)
++		}
 +	}
 +	s := v.address
-+	s.header, s.question, s.aliases, s.compress = m.MsgHdr, q, aliases, m.Compress
++	s.header, s.question, s.compress = m.MsgHdr, q, m.Compress
 +	for i, rr := range m.Answer {
 +		d := &s.records[i]
 +		h := rr.Header()
 +		d.ttl, d.rdlen = h.Ttl, h.Rdlength
 +		switch r := rr.(type) {
 +		case *dns.CNAME:
-+			d.target = r.Target
++			s.aliases[i] = r.Target
 +		case *dns.A:
 +			d.width = uint8(copy(d.ip[:], r.A))
 +		case *dns.AAAA:
@@ -985,16 +999,16 @@
 +	m := &out.m
 +	m.MsgHdr, m.Compress, m.Question = s.header, s.compress, out.q[:]
 +	m.Answer = make([]dns.RR, len(s.records))
-+	aliases := make([]dns.CNAME, s.aliases)
++	aliases := make([]dns.CNAME, len(s.aliases))
 +	for i := range aliases {
 +		r := &s.records[i]
-+		aliases[i] = dns.CNAME{Hdr: dns.RR_Header{Name: name, Class: dns.ClassINET, Rrtype: dns.TypeCNAME, Ttl: r.ttl, Rdlength: r.rdlen}, Target: r.target}
++		aliases[i] = dns.CNAME{Hdr: dns.RR_Header{Name: name, Class: dns.ClassINET, Rrtype: dns.TypeCNAME, Ttl: r.ttl, Rdlength: r.rdlen}, Target: s.aliases[i]}
 +		m.Answer[i] = &aliases[i]
-+		name = r.target
++		name = s.aliases[i]
 +	}
-+	ips := make([]privateAddress[T], len(s.records)-s.aliases)
++	ips := make([]privateAddress[T], len(s.records)-len(aliases))
 +	for i := range ips {
-+		j := i + s.aliases
++		j := i + len(aliases)
 +		m.Answer[j] = makeAddress(&ips[i].rr, &ips[i].ip, name, &s.records[j])
 +	}
 +	return m

@@ -7,13 +7,17 @@ if [ "$(uci -q get 'system.@imm_init[0]')" = imm_init ]; then
 	exit 0
 fi
 
+# logd already buffers the same events. Avoid a second reader and tmpfs
+# rotation on a fresh MT installation. Restored log destinations stay intact.
+file_log="set system.@system[0].log_file='/tmp/system.log'"
+[ ! -f /etc/sysctl.d/99-mt3600be.conf ] || file_log=
 uci -q batch <<-EOF
 	set system.@system[0].hostname='XWRT'
 	set system.@system[0].zonename='Asia/Shanghai'
 	set system.@system[0].timezone='CST-8'
 	set system.@system[0].log_size='128'
 	set system.@system[0].log_buffer_size='128'
-	set system.@system[0].log_file='/tmp/system.log'
+	$file_log
 	commit system
 EOF
 

@@ -1,0 +1,86 @@
+--- a/package/system/zram-swap/Makefile
++++ b/package/system/zram-swap/Makefile
+@@ -5,7 +5,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=zram-swap
+-PKG_RELEASE:=32
++PKG_RELEASE:=33
+ 
+ PKG_BUILD_DIR := $(BUILD_DIR)/$(PKG_NAME)
+ 
+--- a/package/system/zram-swap/files/zram.init
++++ b/package/system/zram-swap/files/zram.init
+@@ -5,24 +5,11 @@
+ extra_command "compact" "Trigger compaction for all zram swap devices"
+ extra_command "status" "Print out information & statistics about zram swap devices"
+ 
+-ram_getsize()
++zram_getsize()
+ {
+-	local line
+-
+-	while read line; do case "$line" in MemTotal:*) set $line; echo "$2"; break ;; esac; done </proc/meminfo
+-}
+-
+-zram_getsize()	# in megabytes
+-{
+-	local zram_size="$( uci -q get system.@system[0].zram_size_mb )"
+-	local ram_size="$( ram_getsize )"
+-
+-	if [ -z "$zram_size" ]; then
+-		# e.g. 6mb for 16mb-routers or 61mb for 128mb-routers
+-		echo $(( ram_size / 2048 ))
+-	else
+-		echo "$zram_size"
+-	fi
++	# Keep operator overrides, including zero, on a configuration restore.
++	local size="$(uci -q get system.@system[0].zram_size_mb)"
++	echo "${size:-96}"
+ }
+ 
+ zram_dev()
+@@ -60,8 +47,7 @@
+ 	local zram_comp_algo="$( uci -q get system.@system[0].zram_comp_algo )"
+ 
+ 	if [ -z "$zram_comp_algo" ]; then
+-		# default to lzo, which is always available
+-		zram_comp_algo="lzo"
++		zram_comp_algo="zstd"
+ 	fi
+ 
+ 	if [ $(grep -c "$zram_comp_algo" /sys/block/$( basename $dev )/comp_algorithm) -ne 0 ]; then
+@@ -89,11 +75,11 @@
+ 		print "\nDATA\n----" }
+ 		{ printf fmt, "Original data size", $1/1024/1024, "MiB"
+ 		printf fmt, "Compressed data size", $2/1024/1024, "MiB"
+-		printf fmt, "Compress ratio", $1/$2, ""
++		printf fmt, "Compress ratio", ($2 ? $1/$2 : 0), ""
+ 		print "\nMEMORY\n------"
+ 		printf fmt, "Memory used, total", $3/1024/1024, "MiB"
+ 		printf fmt, "Allocator overhead", ($3-$2)/1024/1024, "MiB"
+-		printf fmt, "Allocator efficiency", $2/$3*100, "%"
++		printf fmt, "Allocator efficiency", ($3 ? $2/$3*100 : 0), "%"
+ 		printf fmt, "Maximum memory ever used", $5/1024/1024, "MiB"
+ 		printf fmt, "Memory limit", $4/1024/1024, "MiB"
+ 		print "\nPAGES\n-----"
+@@ -135,6 +121,11 @@
+ 		return 1
+ 	fi
+ 
++	local zram_size="$(zram_getsize)"
++	case "$zram_size" in
++		0) return 0 ;;
++		''|0*|*[!0-9]*) return 1 ;;
++	esac
+ 	local zram_dev="$( zram_getdev )"
+ 
+ 	[ -e "$zram_dev" ] || {
+@@ -142,7 +133,6 @@
+ 		return 1
+ 	}
+ 
+-	local zram_size="$( zram_getsize )"
+ 	local zram_priority="$( uci -q get system.@system[0].zram_priority )"
+ 
+ 	if [ -z "$zram_priority" ]; then

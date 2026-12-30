@@ -79,7 +79,15 @@ select_list() {
 
 stage_list() {
 	local hash="${1%% *}" path="${1#*  }" dest="$2" copy
-	cp "$path" "$dest" || return 1
+	# Only link the immutable SquashFS copy. Updated lists must stay pinned
+	# even if the updater replaces or truncates the writable file later.
+	local rom="/rom/usr/share/passwall/rules/${dest##*/}"
+	if [ -f "$rom" ] && [ ! -L "$rom" ] && [ -r "$rom.sha256" ] &&
+	   [ "$(cat "$rom.sha256")" = "$hash" ] && cmp -s "$path" "$rom"; then
+		ln -s "$rom" "$dest" || return 1
+	else
+		cp "$path" "$dest" || return 1
+	fi
 	copy="$(sha256sum "$dest")" || return 1
 	[ "${copy%% *}" = "$hash" ] && printf '%s\n' "$hash" > "$dest.sha256"
 }

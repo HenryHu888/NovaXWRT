@@ -2,10 +2,14 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=xwrt-ipv6
-PKG_RELEASE:=5
+PKG_RELEASE:=6
+PKG_BUILD_FLAGS:=lto gc-sections
+PKG_ASLR_PIE_REGULAR:=1
 PKG_LICENSE:=GPL-2.0-only
 
 include $(INCLUDE_DIR)/package.mk
+
+TARGET_CFLAGS += -O2
 
 define Package/xwrt-ipv6
   SECTION:=net

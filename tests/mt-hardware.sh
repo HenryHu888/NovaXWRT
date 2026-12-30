@@ -6,7 +6,9 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 awk -F '[[:space:]]*=[[:space:]]*' '
 	$1 == "net.core.rmem_default" { buffer = $2 }
 	$1 == "net.netfilter.nf_conntrack_max" { flows = $2 }
-	END { exit !(buffer == 1048576 && flows == 131072) }
+	$1 == "vm.swappiness" { swappiness = $2 }
+	$1 == "vm.page-cluster" { cluster = $2 }
+	END { exit !(buffer == 1048576 && flows == 131072 && swappiness == 1 && cluster == "0") }
 ' /etc/sysctl.d/*.conf /etc/sysctl.conf
 mkdir -p /tmp/.uci /tmp/lock /tmp/run /tmp/hw/proc/irq /tmp/hw/proc/sys/net/bridge /tmp/hw/sys/devices/system/cpu/cpufreq/policy0
 cd /tmp/hw

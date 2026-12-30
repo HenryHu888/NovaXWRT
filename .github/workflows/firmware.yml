@@ -152,10 +152,10 @@ jobs:
           trap 'rm -f -- "$key"' EXIT
           printf '%s\n' "${XWRT_OTA_KEY:?Missing OTA signing key}" > "$key"
           unset XWRT_OTA_KEY
-          # r4 and r5 retain the r2 configuration. Run numbers span dates if a push
+          # r4 through r6 retain the r2 configuration. Run numbers span dates if a push
           # crosses midnight. Future releases require their own compatibility review.
           compat=()
-          if [[ "$XWRT_RELEASE_TAG" == *-r4 || "$XWRT_RELEASE_TAG" == *-r5 ]]; then
+          if [[ "$XWRT_RELEASE_TAG" == *-r4 || "$XWRT_RELEASE_TAG" == *-r5 || "$XWRT_RELEASE_TAG" == *-r6 ]]; then
             compat=(--keep-from v2026.12.29-r2)
           fi
           python3 -I scripts/release-ota.py "${compat[@]}" --usign "$RUNNER_TEMP/usign/build/usign" \
