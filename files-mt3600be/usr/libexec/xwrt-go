@@ -2,7 +2,7 @@
 # Soft Go runtime budgets per process, not RSS limits. Keep explicit settings
 # (including frpc's list env). exec preserves the PID tracked by the supervisor.
 case "${1##*/}" in
-	mosdns)   gc=50 limit=48MiB ;;
+	mosdns)   gc=70 limit=48MiB ;;
 	sing-box) gc=60 limit=80MiB ;;
 	ddns-go)  gc=70 limit=16MiB ;;
 	frpc)     gc=70 limit=32MiB ;;

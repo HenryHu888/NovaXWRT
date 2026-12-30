@@ -56,6 +56,17 @@ for pair in client:eth2 isp:eth3; do
 	ip -n "$ns" link set lo up
 	ip -n "$ns" link set "$dev" up
 done
+# procd can acknowledge restart before the new crond has exec'd.
+# Still require a live process and a future deadline before the job runs.
+wait_for_crond() {
+	local n
+	for n in 1 2 3; do
+		pidof crond && return 0
+		sleep 1
+	done
+	pidof crond
+}
+
 step boot-services
 # The serial console can precede both first-boot defaults and DNS startup.
 i=0
@@ -625,7 +636,7 @@ test "$(grep -c 'subscribe.lua start' /etc/crontabs/root)" = 1
 test "$(grep -c 'rule_update.lua log' /etc/crontabs/root)" = 1
 grep -Eq '^0 4 \* \* \* .*subscribe.lua start sub_novax cron ' /etc/crontabs/root
 grep -Eq '^20 5 \* \* 1 .*rule_update.lua log all cron ' /etc/crontabs/root
-pidof crond
+wait_for_crond
 passed schedule
 grep -qx '# novax-policy-frontend' /tmp/dnsmasq*.d/dnsmasq-passwall.conf
 test "$(grep -hc '^server=' /tmp/dnsmasq*.d/dnsmasq-passwall.conf)" = 1
@@ -711,7 +722,8 @@ if [ "$1" = reboot ] && [ "$scenario" = fresh ]; then
 	awk -v due="$due" '/subscribe\.lua start sub_novax cron / {
 		if (sprintf("%02d:%02d", $2, $1) == due) found++
 	} END {exit found != 1}' /etc/crontabs/root
-	pidof crond
+	wait_for_crond
+	test "$(date +%s)" -lt "$deadline"
 	before=$(sha256sum /etc/config/passwall)
 	pids=$(pidof sing-box)
 	step subscription-execute

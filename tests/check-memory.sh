@@ -55,7 +55,7 @@ check_budget() {
 	[[ "$("$wrap" "$program" "a b")" == "$2 $3 1 a b" ]]
 	[[ "$(GOGC=85 GOMEMLIMIT=111MiB "$wrap" "$program" test)" == '85 111MiB 1 test' ]]
 }
-check_budget mosdns 50 48MiB
+check_budget mosdns 70 48MiB
 check_budget sing-box 60 80MiB
 check_budget frpc 70 32MiB
 check_budget ddns-go 70 16MiB

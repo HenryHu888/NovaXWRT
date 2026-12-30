@@ -9,7 +9,7 @@
  )
  
  const (
-@@ -35,32 +37,66 @@
+@@ -35,32 +37,75 @@
  type TestAndSetFunc[K comparable, V any] func(key K, v V, ok bool) (newV V, setV, deleteV bool)
  
  type Map[K Hashable, V any] struct {
@@ -19,6 +19,8 @@
  
  func NewMap[K Hashable, V any]() *Map[K, V] {
 -	m := new(Map[K, V])
+-	for i := range m.shards {
+-		m.shards[i] = newShard[K, V](0)
 +	return NewMapCache[K, V](0)
 +}
 +
@@ -31,8 +33,7 @@
 +		n = min(size, n)
 +	}
 +	m := &Map[K, V]{shards: make([]shard[K, V], n)}
- 	for i := range m.shards {
--		m.shards[i] = newShard[K, V](0)
++	for i := range m.shards {
 +		s := &m.shards[i]
 +		s.max = size / n
 +		if i < size%n {
@@ -50,12 +51,22 @@
 -func NewMapCache[K Hashable, V any](size int) *Map[K, V] {
 -	sizePreShard := size / MapShardSize
 -	m := new(Map[K, V])
+-	for i := range m.shards {
+-		m.shards[i] = newShard[K, V](sizePreShard)
 +// NewExpiringMap stores nonzero deadlines alongside the ordinary capacity
 +// policy. A stale minimum can cost one extra visit, never a late cleanup.
 +func NewExpiringMap[K Hashable, V any](size int, deadline func(V) time.Time) *Map[K, V] {
 +	m := NewMapCache[K, V](size)
- 	for i := range m.shards {
--		m.shards[i] = newShard[K, V](sizePreShard)
++	// Each shard keeps one slot so a first insert can always succeed
++	// without locking a second shard. Share the rest within this cache
++	// only. Distinct DNS routes must never take slots from each other.
++	var spare *atomic.Int64
++	if size > len(m.shards) {
++		spare = new(atomic.Int64)
++		spare.Store(int64(size - len(m.shards)))
++	}
++	for i := range m.shards {
++		m.shards[i].spare = spare
 +		m.shards[i].deadline = deadline
  	}
  	return m
@@ -72,7 +83,7 @@
 +			for k, e := range s.m {
 +				at := s.deadline(e.value)
 +				if now.After(at) {
-+					delete(s.m, k)
++					s.remove(k)
 +				} else {
 +					s.note(at)
 +				}
@@ -88,7 +99,7 @@
  }
  
  func (m *Map[K, V]) Get(key K) (V, bool) {
-@@ -102,38 +138,127 @@
+@@ -102,56 +147,175 @@
  	}
  }
  
@@ -96,6 +107,16 @@
 -	l   sync.RWMutex
 -	max int // Negative or zero max means no limit.
 -	m   map[K]V
+-}
+-
+-func newShard[K comparable, V any](max int) shard[K, V] {
+-	return shard[K, V]{
+-		max: max,
+-		m:   make(map[K]V),
+-	}
+-}
+-
+-func (m *shard[K, V]) get(key K) (V, bool) {
 +// Readers share a write generation. Once marked, repeat hits only read it.
 +const reused uint64 = 1 << 63
 +
@@ -107,18 +128,15 @@
 +type shard[K Hashable, V any] struct {
 +	l          sync.RWMutex
 +	max        int
++	spare      *atomic.Int64
 +	m          map[K]*entry[V]
 +	clock      uint64
 +	evicted    []uint64
 +	adaptUntil uint64
 +	deadline   func(V) time.Time
 +	first      [2]time.Time
- }
- 
--func newShard[K comparable, V any](max int) shard[K, V] {
--	return shard[K, V]{
--		max: max,
--		m:   make(map[K]V),
++}
++
 +// A restored deadline uses wall time. A live deadline can use the monotonic
 +// clock. Do not combine their minima across a clock adjustment at boot.
 +func (m *shard[K, V]) note(at time.Time) {
@@ -136,11 +154,10 @@
 +		if !at.IsZero() && now.After(at) {
 +			return true
 +		}
- 	}
++	}
 +	return false
- }
- 
--func (m *shard[K, V]) get(key K) (V, bool) {
++}
++
 +func (m *shard[K, V]) get(key K) (v V, ok bool) {
  	m.l.RLock()
  	defer m.l.RUnlock()
@@ -165,6 +182,9 @@
 -			if len(m.m)+1 <= m.max {
 -				break
 -			}
+-		}
+-	}
+-	m.m[key] = v
 +	m.put(key, v)
 +}
 +
@@ -179,7 +199,7 @@
 +	}
 +	m.clock++
 +	var e *entry[V]
-+	if m.max > 0 && len(m.m) >= m.max {
++	if !m.canGrow() {
 +		victim := m.victim(key)
 +		e = m.m[victim]
 +		delete(m.m, victim)
@@ -198,7 +218,7 @@
 +	}
 +	slots := uint64(len(m.evicted))
 +	h := key.Sum()/MapShardSize + 1
-+	capacity := uint64(m.max)
++	capacity := uint64(len(m.m))
 +	if m.evicted[h%slots] == h {
 +		m.adaptUntil = m.clock + capacity
 +	}
@@ -224,17 +244,46 @@
 +		sampled++
 +		if r <= cutoff || sampled == 48 {
 +			break
- 		}
- 	}
--	m.m[key] = v
++		}
++	}
 +
 +	h = victim.Sum()/MapShardSize + 1
 +	m.evicted[h%slots] = h
 +	return victim
++}
++
++// All changes to the pool happen under this shard's existing write
++// lock. Hits, updates and an eviction followed by reuse need no credit.
++func (m *shard[K, V]) canGrow() bool {
++	if m.spare == nil {
++		return m.max <= 0 || len(m.m) < m.max
++	}
++	if len(m.m) == 0 {
++		return true
++	}
++	for n := m.spare.Load(); n > 0; n = m.spare.Load() {
++		if m.spare.CompareAndSwap(n, n-1) {
++			return true
++		}
++	}
++	return false
++}
++
++func (m *shard[K, V]) remove(key K) {
++	before := len(m.m)
++	delete(m.m, key)
++	if m.spare != nil && before > 1 && len(m.m) < before {
++		m.spare.Add(1)
++	}
  }
  
  func (m *shard[K, V]) del(key K) {
-@@ -145,11 +270,15 @@
+ 	m.l.Lock()
+ 	defer m.l.Unlock()
+-	delete(m.m, key)
++	m.remove(key)
+ }
+ 
  func (m *shard[K, V]) testAndSet(key K, f func(v V, ok bool) (newV V, setV, delV bool)) {
  	m.l.Lock()
  	defer m.l.Unlock()
@@ -250,14 +299,21 @@
 -		m.m[key] = newV
 +		m.put(key, newV)
  	case deleteV && ok:
- 		delete(m.m, key)
+-		delete(m.m, key)
++		m.remove(key)
  	}
-@@ -164,20 +293,27 @@
+ }
+ 
+@@ -164,22 +328,33 @@
  func (m *shard[K, V]) flush() {
  	m.l.Lock()
  	defer m.l.Unlock()
 -	m.m = make(map[K]V)
++	n := len(m.m)
 +	m.m = make(map[K]*entry[V])
++	if m.spare != nil && n > 1 {
++		m.spare.Add(int64(n - 1))
++	}
 +	m.evicted = nil
 +	m.clock = 0
 +	m.adaptUntil = 0
@@ -281,5 +337,8 @@
 +				m.note(m.deadline(newV))
 +			}
  		case deleteV:
- 			delete(m.m, k)
+-			delete(m.m, k)
++			m.remove(k)
  		}
+ 	}
+ 	return nil

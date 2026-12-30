@@ -22,10 +22,7 @@ import (
 	"github.com/miekg/dns"
 )
 
-const (
-	keys    = 8192
-	clients = 8
-)
+const clients = 8
 
 func must(err error) {
 	if err != nil {
@@ -79,7 +76,7 @@ func (u *upstream) listen(route int) {
 	go func() { must(s.ActivateAndServe()) }()
 }
 
-func config(rules, addr string, up *[2]upstream) string {
+func config(rules, addr string, up *[2]upstream, perRoute int) string {
 	out := "log:\n  level: error\nplugins:\n"
 	for i, name := range []string{"chnlist", "gfwlist"} {
 		out += fmt.Sprintf(`  - tag: %s
@@ -89,7 +86,7 @@ func config(rules, addr string, up *[2]upstream) string {
   - tag: cache%d
     type: cache
     args:
-      size: 16384
+      size: %d
       lazy_cache_ttl: 86400
       coalesce_misses: true
       prefetch: true
@@ -107,7 +104,7 @@ func config(rules, addr string, up *[2]upstream) string {
       - exec: $cache%d
       - matches: "!has_resp"
         exec: $forward%d
-`, name, filepath.Join(rules, name), i, i, up[i].addr, i, i, i)
+`, name, filepath.Join(rules, name), i, perRoute, i, up[i].addr, i, i, i)
 	}
 	out += `  - tag: main
     type: sequence
@@ -135,17 +132,17 @@ type fixture struct {
 	first net.IP
 }
 
-func queries(rules string) []fixture {
+func queries(rules string, keys int) []fixture {
 	b, err := os.ReadFile(filepath.Join(rules, "chnlist"))
 	must(err)
 	names := strings.Fields(string(b))
-	if len(names) < keys/2 {
+	if len(names) < 4096 {
 		panic("use the packaged chnlist and gfwlist")
 	}
 	qs := make([]fixture, keys)
 	for i := range qs {
 		route := i % 2
-		suffix := names[i/2]
+		suffix := names[(i/2)%len(names)]
 		if route == 1 {
 			suffix = "cache-fixture.invalid"
 		}
@@ -289,7 +286,19 @@ func main() {
 	must(err)
 	bin, err = filepath.Abs(bin)
 	must(err)
-	qs := queries(rules)
+	// Keep the short warm-cache fixture for historical comparisons.
+	// Full runs must occupy both route caches with actual DNS keys.
+	keys, perRoute := 8192, 16384
+	switch os.Getenv("XWRT_DNS_FULL") {
+	case "":
+	case "32768":
+		keys = 32768
+	case "131072":
+		keys, perRoute = 131072, 65536
+	default:
+		panic("XWRT_DNS_FULL must be 32768 or 131072")
+	}
+	qs := queries(rules, keys)
 	var u [2]upstream
 	for i := range u {
 		u[i].listen(i)
@@ -300,7 +309,7 @@ func main() {
 	dir, err := os.MkdirTemp("", "xwrt-dns-")
 	must(err)
 	defer os.RemoveAll(dir)
-	must(os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(config(rules, addr, &u)), 0600))
+	must(os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(config(rules, addr, &u, perRoute)), 0600))
 	must(l.Close())
 	cmd := exec.Command(bin, "start", "-c", "config.yaml")
 	cmd.Dir = dir
@@ -327,6 +336,9 @@ func main() {
 	results["initial_KiB"] = anon
 	results["initial_file_KiB"] = fileKiB(pid)
 	udpRounds, tcpRounds := 12, 4
+	if keys == 2*perRoute {
+		udpRounds, tcpRounds = 4, 2
+	}
 	if os.Getenv("XWRT_DNS_SHORT") == "1" {
 		udpRounds, tcpRounds = 2, 2
 	}
@@ -341,7 +353,7 @@ func main() {
 		if phase.name == "cold" {
 			results["distinct"] = [2]int64{u[0].unique.Load(), u[1].unique.Load()}
 		}
-		if u[0].unique.Load() != keys/2 || u[1].unique.Load() != keys/2 || (phase.name != "cold" && result.Forwards != 0) {
+		if u[0].unique.Load() != int64(keys/2) || u[1].unique.Load() != int64(keys/2) || (phase.name != "cold" && result.Forwards != 0) {
 			panic(fmt.Sprintf("unexpected forwarding count: %v", results))
 		}
 	}
