@@ -70,6 +70,7 @@ XWRT 默认接管局域网的 TCP/UDP 53，拦截发往外网的 TCP/UDP 853。�
 - **域名表**　ChinaDNS-NG 和 MosDNS 共用校验过的规则。内置和更新后的 `chnlist` 都保留具体域名，按顶级域名匹配的规则只留 [`.cn` 和 `.中国`](files-common/usr/share/passwall/chnlist-tlds)。
 - **[DNS 缓存](patches/mosdns/242-route-cache.patch)**　解析线路和 IPv6 权限相同的设备可以共用结果，同时查同一个域名时还能合并请求。缓存时间扣除上游已经缓存的时长（HTTP `Age`）。查不到记录时，缓存时间还受 SOA 记录限制，这类答复和 AAAA 记录过期后都不再使用。
 - **[宽带重连](patches/mosdns/240-doh-transport.patch)**　直连 DoH 复用 HTTP/2 会话，限制同时进行的握手数。外网换 IP 时只关闭绑定旧地址的直连 DoH 连接。[PPPoE](patches/06-ppp-single-dhcpv6.patch) 完成 IPv6CP 协商后，由 `wan6` 维护唯一的 DHCPv6 客户端。
+- **[DDNS-Go](patches/33-ddns-go-local-resolver.patch)**　「自定义 DNS 服务器」留空时，DDNS-Go 使用本机 `127.0.0.1`，避免启动时回退到被防火墙拦截的公网 DNS。保留配置升级后同样生效。已填写的 DNS 地址优先，仍受出站规则限制。
 - **[规则更新](patches/17-passwall-updates.patch)**　PassWall 默认每天 04:00 更新向导订阅，周一 05:20 更新域名、路由、GeoIP 和 GeoSite。规则下载后先校验再替换，域名表校验失败时沿用上次有效副本或固件内置版本。
 
 ### 上游 DNS 策略

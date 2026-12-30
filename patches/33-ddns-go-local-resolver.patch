@@ -1,0 +1,31 @@
+diff --git a/feeds/packages/net/ddns-go/Makefile b/feeds/packages/net/ddns-go/Makefile
+index 4778268..0ab629f 100644
+--- a/feeds/packages/net/ddns-go/Makefile
++++ b/feeds/packages/net/ddns-go/Makefile
+@@ -5,9 +5,9 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=ddns-go
+ PKG_VERSION:=6.17.0
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+ PKG_SOURCE_URL:=https://codeload.github.com/jeessy2/ddns-go/tar.gz/v$(PKG_VERSION)?
+ PKG_HASH:=b1693abe90941d9d6eaf893e73bd05c1e122cd2fff5f69409987b524b12f2ad0
+diff --git a/feeds/packages/net/ddns-go/files/ddns-go.init b/feeds/packages/net/ddns-go/files/ddns-go.init
+index db1841b..2b4819b 100644
+--- a/feeds/packages/net/ddns-go/files/ddns-go.init
++++ b/feeds/packages/net/ddns-go/files/ddns-go.init
+@@ -17,9 +17,10 @@ start_service() {
+ 
+ 	local listen ttl dns noweb insecure
+ 	config_get listen "config" "listen" "[::]:9876"
+ 	config_get ttl "config" "ttl" "300"
+-	config_get dns "config" "dns"
++	# XWRT blocks direct WAN DNS. Keep startup retries on the local resolver.
++	config_get dns "config" "dns" "127.0.0.1"
+ 	config_get_bool noweb "config" "noweb" "0"
+ 	config_get_bool insecure "config" "insecure" "0"
+ 
+ 	[ -d "${YAML%/*}" ] || mkdir -p "${YAML%/*}"
