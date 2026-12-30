@@ -1,6 +1,22 @@
 --- a/package/mtk/applications/mtwifi-cfg-ucode/files/lib/wifi/mtwifi.uc
 +++ b/package/mtk/applications/mtwifi-cfg-ucode/files/lib/wifi/mtwifi.uc
-@@ -45,19 +45,19 @@
+@@ -26,6 +26,15 @@
+ 
+ import * as driver from 'mtwifi.driver';
+ 
++// Retain both saved sections when probing was explicitly deferred.
++// A missing section must instead trigger normal driver-backed detection.
++if (fs.access('/var/run/xwrt-mtwifi/deferred') && !fs.access('/sys/module/mt_wifi')) {
++    if (system(['/usr/libexec/xwrt-mtwifi', 'detect']) != 0)
++        exit(1);
++    if (!fs.access('/sys/module/mt_wifi'))
++        exit(0);
++}
++
+ // check if driver is installed in kmods
+ if (!driver.is_kmod()) {
+     exit(1);
+@@ -45,19 +54,19 @@
  /**
   * Return the first-boot UCI defaults for one band.
   *
@@ -26,7 +42,7 @@
      }
  }
  
-@@ -109,11 +109,11 @@
+@@ -109,11 +118,11 @@
          "type": "mtwifi",
          "band": band,
          "channel": "auto",
@@ -40,7 +56,7 @@
          "serialize": 1
      });
  
-@@ -127,7 +127,10 @@
+@@ -127,7 +136,10 @@
          "network": "lan",
          "mode": "ap",
          "ssid": defs.ssid,
@@ -106,3 +122,38 @@
  SREnable=1
  SRDPDEnable=0
  SRMode=0
+--- a/package/mtk/applications/mtwifi-cfg-ucode/Makefile
++++ b/package/mtk/applications/mtwifi-cfg-ucode/Makefile
+@@ -7,7 +7,7 @@
+ PKG_NAME:=mtwifi-cfg-ucode
+ PKG_LICENSE:=GPL-2.0
+ PKG_VERSION:=4
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ 
+ include $(INCLUDE_DIR)/package.mk
+ 
+--- a/package/mtk/applications/mtwifi-cfg-ucode/files/lib/netifd/wireless/mtwifi.sh
++++ b/package/mtk/applications/mtwifi-cfg-ucode/files/lib/netifd/wireless/mtwifi.sh
+@@ -21,6 +21,7 @@
+ 'use strict';
+ 
+ import * as uci from 'uci';
++import * as fs from 'fs';
+ import * as l1parser from 'l1parser';
+ import * as datconf from 'datconf';
+ 
+@@ -151,6 +152,13 @@
+ }
+ 
+ function handle_setup(data) {
++    // This is also reached by a direct wifi reload, before the wpad trigger.
++    if (!data.config.disabled && fs.access('/var/run/xwrt-mtwifi/deferred') &&
++        system(['/usr/libexec/xwrt-mtwifi', 'load']) != 0) {
++        netifd.setup_failed("MTWIFI_DRIVER_NOT_READY");
++        return;
++    }
++
+     let l1 = l1parser.open();
+     let all_devs = l1.getall();
+     let cur_dev = all_devs[cur_devname];

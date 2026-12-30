@@ -169,3 +169,95 @@ func TestXWRTSYNFailure(t *testing.T) {
 		t.Fatal("failed open leaked a stream", err)
 	}
 }
+
+// Mixed PSH boundaries must be invisible to the address, length and
+// payload reads of UoT. A remote FIN must not discard a delivered suffix.
+func TestXWRTPacketStream(t *testing.T) {
+	s := newStream(7, &Session{})
+	c := ForPackets(s)
+	frames := [][]byte{{0}, {4, 1, 2}, {3, 4, 0, 3, 5, 6, 7}}
+	done := make(chan error, 1)
+	go func() {
+		for _, part := range frames {
+			b := buf.NewSize(len(part))
+			copy(b.Extend(len(part)), part)
+			if err := s.pipeW.WriteBuffer(b); err != nil {
+				done <- err
+				return
+			}
+		}
+		s.closeLocally()
+		done <- nil
+	}()
+	read := func(want ...byte) {
+		t.Helper()
+		out := make([]byte, len(want))
+		if _, err := io.ReadFull(c, out); err != nil || !bytes.Equal(out, want) {
+			t.Fatal(out, err)
+		}
+	}
+	read(0, 4)
+	read(1, 2)
+	if err := c.SetReadDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal(err)
+	}
+	c.SetReadDeadline(time.Time{})
+	read(3, 4)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	read(0, 3)
+	read(5, 6, 7)
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
+		t.Fatal(err)
+	}
+	c.Close()
+}
+
+func TestXWRTPacketClose(t *testing.T) {
+	for _, partial := range []bool{true, false} {
+		a, b := net.Pipe()
+		conn := &onSYN{Conn: a}
+		sess := NewClientSession(conn, nil, nil)
+		conn.session = sess
+		sess.sendPadding = false
+		s, err := sess.OpenStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := ForPackets(s).(*PacketStream)
+		done := make(chan error, 1)
+		if partial {
+			frame := buf.NewSize(500)
+			frame.Extend(500)
+			go func() { done <- s.pipeW.WriteBuffer(frame) }()
+			if _, err = c.Read(make([]byte, 1)); err != nil {
+				t.Fatal(err)
+			}
+			if <-done != nil || c.rest == nil {
+				t.Fatal("missing remainder")
+			}
+		} else {
+			go func() { _, err := c.Read(make([]byte, 2)); done <- err }()
+		}
+		c.Close()
+		if !partial {
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("read after close")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("read hung")
+			}
+		}
+		if c.rest != nil {
+			t.Fatal("frame retained after close")
+		}
+		sess.Close()
+		b.Close()
+	}
+}

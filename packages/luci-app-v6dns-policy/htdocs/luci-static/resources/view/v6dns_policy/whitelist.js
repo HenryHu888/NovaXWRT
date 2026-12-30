@@ -6,8 +6,8 @@
 return view.extend({
 	render: function() {
 		const m = new form.Map('v6dns_policy', _('IPv6 Access & Resolution Whitelist'),
-			nx.t('白名单内，公网 IPv6 设备可获取 A 和 AAAA，普通设备优先使用 A，仅在没有 A 时使用 FakeIP。强制 IPv6 后，前者只获取 AAAA，后者使用 FakeIP，均不回退 IPv4。',
-				'For listed domains, public IPv6 devices receive A and AAAA. Other devices use FakeIP only when A is absent. Force IPv6 requires AAAA or FakeIP respectively, with no IPv4 fallback.'));
+			nx.t('在「终端设备」中允许访问白名单外目标的设备也可解析其他域名的 AAAA。白名单内，公网 IPv6 设备可获取 A 和 AAAA，普通设备优先使用 A，仅在没有 A 时使用 FakeIP。强制 IPv6 后，前者只获取 AAAA，后者使用 FakeIP，均不回退 IPv4。',
+				'Devices with extended IPv6 access can also resolve unlisted AAAA records. For listed domains, public IPv6 devices receive A and AAAA. Other devices use FakeIP only when A is absent. Force IPv6 requires AAAA or FakeIP respectively, with no IPv4 fallback.'));
 
 		const s1 = m.section(form.GridSection, 'whitelist_domain', _('Table A — Whitelisted IPv6 Domains'));
 		s1.addremove = true;

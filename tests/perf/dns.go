@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -168,12 +169,22 @@ func queries(rules string) []fixture {
 }
 
 type metrics struct {
-	Queries  int
-	Millis   int64
-	QPS      int
-	CPUms    int64
-	AnonKiB  int
-	Forwards int64
+	Queries             int
+	Millis              int64
+	QPS                 int
+	CPUms               int64
+	AnonKiB             int
+	Forwards            int64
+	P50us, P95us, P99us int64
+	FileKiB             int
+}
+
+func fileKiB(pid int) int {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	must(err)
+	v, err := strconv.Atoi(strings.Fields(strings.SplitN(string(b), "RssFile:", 2)[1])[0])
+	must(err)
+	return v
 }
 
 func info(pid int) (int64, int) {
@@ -197,6 +208,7 @@ func info(pid int) (int64, int) {
 func bench(pid int, addr string, upstreams *[2]upstream, qs []fixture, rounds int, network string) metrics {
 	forwards := func() int64 { return upstreams[0].count.Load() + upstreams[1].count.Load() }
 	before := forwards()
+	rtts := make([]time.Duration, len(qs)*rounds)
 	cpu, _ := info(pid)
 	started := time.Now()
 	var wg sync.WaitGroup
@@ -216,7 +228,8 @@ func bench(pid int, addr string, upstreams *[2]upstream, qs []fixture, rounds in
 				f := qs[(i*1619)%len(qs)]
 				q := *f.q
 				q.Id = uint16(i + 7)
-				a, _, err := c.ExchangeWithConn(&q, conn)
+				a, elapsed, err := c.ExchangeWithConn(&q, conn)
+				rtts[i] = elapsed
 				if err != nil {
 					failures <- err
 					return
@@ -255,7 +268,9 @@ func bench(pid int, addr string, upstreams *[2]upstream, qs []fixture, rounds in
 	elapsed := time.Since(started)
 	after, anon := info(pid)
 	n := len(qs) * rounds
-	return metrics{n, elapsed.Milliseconds(), int(float64(n) / elapsed.Seconds()), after - cpu, anon, forwards() - before}
+	slices.Sort(rtts)
+	return metrics{n, elapsed.Milliseconds(), int(float64(n) / elapsed.Seconds()), after - cpu, anon, forwards() - before,
+		rtts[(n-1)/2].Microseconds(), rtts[(n*95-1)/100].Microseconds(), rtts[(n*99-1)/100].Microseconds(), fileKiB(pid)}
 }
 
 func main() {
@@ -310,10 +325,15 @@ func main() {
 	pid := cmd.Process.Pid
 	_, anon := info(pid)
 	results["initial_KiB"] = anon
+	results["initial_file_KiB"] = fileKiB(pid)
+	udpRounds, tcpRounds := 12, 4
+	if os.Getenv("XWRT_DNS_SHORT") == "1" {
+		udpRounds, tcpRounds = 2, 2
+	}
 	for _, phase := range []struct {
 		name, network string
 		rounds        int
-	}{{"cold", "udp", 1}, {"udp", "udp", 12}, {"tcp", "tcp", 4}} {
+	}{{"cold", "udp", 1}, {"udp", "udp", udpRounds}, {"tcp", "tcp", tcpRounds}} {
 		result := bench(pid, addr, &u, qs, phase.rounds, phase.network)
 		results[phase.name] = result
 		// The upstream may retry a lost UDP reply. Count retries in Forwards

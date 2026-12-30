@@ -4,6 +4,11 @@ table inet xwrt {
 	set lan { type ifname; elements = { "br-lan" }; }
 	set wan { type ifname; }
 	set public6 { type ether_addr; }
+	set dual6 { type ether_addr; }
+	# A ledger for cleanup, never a source of permission. Record temporary
+	# addresses even before NUD confirms them. Allocation failure falls
+	# through to the ordinary destination checks.
+	set dual6_seen { type ether_addr . ipv6_addr; flags dynamic; size 4096; }
 	set lan64 { type ipv6_addr; flags interval,timeout; }
 	set inbound6 { type ipv6_addr . inet_proto . inet_service; flags timeout; }
 	# A packet can suggest a target for NDP, never grant access.
@@ -30,6 +35,9 @@ table inet xwrt {
 		ct direction reply ct mark & 0x20000000 != 0 ip6 saddr . meta l4proto . th sport @inbound6 return
 		ct state related meta l4proto ipv6-icmp return
 		ct direction reply counter drop
+		# Still subject to the PassWall prerouting hooks and fw4. Never
+		# admit replies, untracked traffic or a source outside the live PD.
+		ct direction original ether saddr @dual6 ip6 daddr 2000::/3 add @dual6_seen { ether saddr . ip6 saddr } counter return
 		ip6 daddr @ipv6_allow_static return
 		ether saddr . ip6 daddr @ipv6_allow_dyn return
 		counter drop

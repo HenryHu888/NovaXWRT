@@ -10,7 +10,7 @@ scope=$6
 case "$mode" in direct|box|socks) ;; *) exit 2 ;; esac
 case "$receiver" in micro|nagle|nodelay|upstream|downstream) ;; *) exit 2 ;; esac
 case "$scope" in
-	full|china|diag|brief|split|baseline|allowlist|fan|hardware|services|web|pending) ;;
+	full|china|diag|brief|split|baseline|allowlist|fan|hardware|services|deferred|web|pending) ;;
 	burst-h1|burst-h2|burst-fail|burst-stall|burst-stall-long) export BURST_MODE="${scope#burst-}" ;;
 	*) exit 2 ;;
 esac
@@ -34,7 +34,7 @@ version="$d/root/etc/xwrt_version"
 if [[ ! -f "$version" ]]; then version="$d/root/etc/novaxwrt_version"; fi
 test "$(cat "$version")" = "$r"
 case "$scope" in
-	allowlist|fan|hardware|services|web) guest="mt-$scope.sh" ;;
+	allowlist|fan|hardware|services|deferred|web) guest="mt-$scope.sh" ;;
 	*)
 		guest=mt-tail-inside.sh
 		cp "$helper" "$d/root/tmp/mock-isp"

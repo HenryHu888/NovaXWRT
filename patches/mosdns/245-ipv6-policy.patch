@@ -66,7 +66,7 @@
  	_ "github.com/IrineSistiana/mosdns/v5/plugin/mark"
 --- /dev/null
 +++ b/plugin/executable/xwrt/devices.go
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,114 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package xwrt
 +
@@ -86,6 +86,7 @@
 +type deviceState struct {
 +	prefix  string
 +	clients map[mac]*client
++	dual    map[mac]bool
 +}
 +
 +type devices struct {
@@ -105,7 +106,7 @@
 +// snapshot needs another initial lookup for the configured names.
 +func (d *devices) publish(next *deviceState) {
 +	old := d.current.Load()
-+	if old == next || (old != nil && next != nil && old.prefix == next.prefix && maps.Equal(old.clients, next.clients)) {
++	if old == next || (old != nil && next != nil && old.prefix == next.prefix && maps.Equal(old.clients, next.clients) && maps.Equal(old.dual, next.dual)) {
 +		return
 +	}
 +	d.current.Store(next)
@@ -118,7 +119,7 @@
 +func (d *devices) refresh() {
 +	var snapshot struct {
 +		Prefix  string
-+		Devices map[string]struct{}
++		Devices map[string]struct{ Dual bool }
 +	}
 +	b, err := os.ReadFile(stateFile)
 +	if err != nil || json.Unmarshal(b, &snapshot) != nil || snapshot.Prefix == "" {
@@ -126,12 +127,15 @@
 +		return
 +	}
 +	old := d.current.Load()
-+	next := &deviceState{snapshot.Prefix, make(map[mac]*client, len(snapshot.Devices))}
-+	for s := range snapshot.Devices {
++	next := &deviceState{prefix: snapshot.Prefix, clients: make(map[mac]*client, len(snapshot.Devices)), dual: make(map[mac]bool)}
++	for s, dev := range snapshot.Devices {
 +		if hw, err := net.ParseMAC(s); err == nil && len(hw) == 6 {
 +			// Preserve ownership across neighbour updates, never across a
 +			// device removal or a delegated-prefix change.
 +			m := mac(hw)
++			if dev.Dual {
++				next.dual[m] = true
++			}
 +			if old != nil && old.prefix == next.prefix {
 +				next.clients[m] = old.clients[m]
 +			}
@@ -652,7 +656,7 @@
 +}
 --- /dev/null
 +++ b/plugin/executable/xwrt/policy.go
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,339 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Package xwrt applies LAN permissions around the entire resolver continuation.
 +// Cached records are always genuine DNS answers. Client grants and FakeIP
@@ -749,7 +753,13 @@
 +func (g *gate) Exec(ctx context.Context, q *query_context.Context, next sequence.ChainWalker) error {
 +	m, known := q.TakeDeviceMAC()
 +	router := known && m == mac{}
-+	device := g.state.lookup(m)
++	// Read identity and scope from a single immutable generation. A dual
++	// client must never turn an unlisted lookup into a persistent grant.
++	var device *client
++	state := g.state.current.Load()
++	if known && state != nil {
++		device = state.clients[m]
++	}
 +	q.NativeIPv6 = known && (router || device != nil)
 +	question := q.QQuestion()
 +	name, typ := question.Name, question.Qtype
@@ -759,7 +769,13 @@
 +	if allowed {
 +		_, force = g.forced.Match(name)
 +	}
-+	native := allowed && q.NativeIPv6
++	dual := device != nil && state.dual[m] && question.Qclass == dns.ClassINET
++	native := (allowed || dual) && q.NativeIPv6
++	if dual && !allowed {
++		// Query-local marker for an explicit AAAA override with block_other.
++		// It is neither a packet mark nor part of the upstream exchange.
++		q.SetMark(6006)
++	}
 +	hints := native && !force && (typ == dns.TypeSVCB || typ == dns.TypeHTTPS)
 +
 +	switch typ {
@@ -789,13 +805,22 @@
 +	}
 +	// This also removes hints from ANY and glue from unrelated responses.
 +	keep6 := native && typ == dns.TypeAAAA && r.Rcode == dns.RcodeSuccess && !r.Truncated
++	if device != nil && (keep6 || hints) {
++		now := g.state.current.Load()
++		if now == nil || now.clients[m] != device || (dual && !now.dual[m]) {
++			return empty(q, dns.RcodeSuccess)
++		}
++	}
 +	sanitize(r, keep6, hints, force)
++	if hints && !dual && !router {
++		stripUnverifiedHints(r)
++	}
 +	if native && typ == dns.TypeAAAA && !r.Truncated {
 +		var addrs []answer
 +		if keep6 {
 +			addrs = targets(r, name)
 +		}
-+		if !router && (len(addrs) != 0 || negativeAAAA(r)) {
++		if allowed && !router && (len(addrs) != 0 || negativeAAAA(r)) {
 +			if device != g.state.lookup(m) {
 +				return empty(q, dns.RcodeSuccess)
 +			}
@@ -813,6 +838,38 @@
 +		return g.synthesize(ctx, q, next, m)
 +	}
 +	return nil
++}
++
++// A ServiceMode hint is not a verified AAAA RRset. On a restricted
++// device retain ALPN, ECH and other parameters, but do not suggest a
++// destination the gate has not authorized. Discard a record if the
++// publisher made the removed key mandatory.
++func stripUnverifiedHints(r *dns.Msg) {
++	r.Answer = slices.DeleteFunc(r.Answer, func(rr dns.RR) bool {
++		var svc *dns.SVCB
++		switch v := rr.(type) {
++		case *dns.HTTPS:
++			svc = &v.SVCB
++		case *dns.SVCB:
++			svc = v
++		default:
++			return false
++		}
++		for _, param := range svc.Value {
++			if m, ok := param.(*dns.SVCBMandatory); ok && slices.Contains(m.Code, dns.SVCB_IPV6HINT) {
++				r.AuthenticatedData = false
++				return true
++			}
++		}
++		svc.Value = slices.DeleteFunc(svc.Value, func(v dns.SVCBKeyValue) bool {
++			if v.Key() == dns.SVCB_IPV6HINT {
++				r.AuthenticatedData = false
++				return true
++			}
++			return false
++		})
++		return false
++	})
 +}
 +
 +// A failed lookup, an incomplete reply or an empty policy response

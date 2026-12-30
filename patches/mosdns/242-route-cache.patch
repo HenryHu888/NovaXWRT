@@ -810,7 +810,7 @@
  		return nil
 --- /dev/null
 +++ b/plugin/executable/cache/address_snapshot.go
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,243 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package cache
 +
@@ -823,12 +823,25 @@
 +// Most positive A/AAAA replies are a CNAME chain followed by an RRset.
 +// Retain the question and each alias once. Keep the original ID, flags,
 +// order, IP widths, TTLs and RDLENGTHs. Never retain mutable caller slices.
++// Keep the header in its native layout so cache hits copy it directly.
 +type addressSnapshot struct {
-+	header   dns.MsgHdr
-+	question dns.Question
++	name     string
++	aliases  []aliasRecord
 +	records  []addressRecord
-+	aliases  []string
++	header   dns.MsgHdr
++	qtype    uint16
 +	compress bool
++}
++
++func (s *addressSnapshot) question() dns.Question {
++	return dns.Question{Name: s.name, Qtype: s.qtype, Qclass: dns.ClassINET}
++}
++
++// Alias metadata travels with its target. A CNAME has no IP payload.
++type aliasRecord struct {
++	target string
++	ttl    uint32
++	rdlen  uint16
 +}
 +
 +// Keep the common record array pointer-free. Only CNAMEs need a string.
@@ -852,14 +865,14 @@
 +// case of an answer, including on a refresh or a dump round trip.
 +func newKeyedItem(k string, m *dns.Msg, stored, expire time.Time) *item {
 +	v := newItem(m, stored, expire)
-+	if s := v.address; s != nil && len(k) >= 4 && s.question.Name == k[4:] {
-+		s.question.Name = k[4:]
++	if s := v.address; s != nil && len(k) >= 4 && s.name == k[4:] {
++		s.name = k[4:]
 +	}
 +	return v
 +}
 +
 +func compactItem(m *dns.Msg) *item {
-+	if m.Rcode != dns.RcodeSuccess || len(m.Question) != 1 || len(m.Answer) == 0 ||
++	if m.Opcode != dns.OpcodeQuery || m.Rcode != dns.RcodeSuccess || len(m.Question) != 1 || len(m.Answer) == 0 ||
 +		len(m.Ns) != 0 || len(m.Extra) > 1 || (len(m.Extra) == 1 && m.Extra[0].Header().Rrtype != dns.TypeOPT) {
 +		return nil
 +	}
@@ -898,37 +911,48 @@
 +	}
 +
 +	var v *item
-+	if len(m.Answer) == 1 {
-+		// One allocation including metadata for the most frequent shape.
++	n := len(m.Answer) - aliases
++	if n == 1 && aliases == 0 {
 +		a := new(struct {
 +			item
 +			s   addressSnapshot
 +			one [1]addressRecord
 +		})
-+		v = &a.item
-+		v.address = &a.s
++		v, a.item.address = &a.item, &a.s
 +		a.s.records = a.one[:]
++	} else if aliases == 1 {
++		// Most CDN chains need just one alias. Put it alongside the
++		// snapshot instead of retaining another small heap allocation.
++		a := new(struct {
++			item
++			s   addressSnapshot
++			one [1]aliasRecord
++		})
++		v, a.item.address = &a.item, &a.s
++		a.s.aliases = a.one[:]
++		a.s.records = make([]addressRecord, n)
 +	} else {
 +		a := new(struct {
 +			item
 +			s addressSnapshot
 +		})
-+		v = &a.item
-+		v.address = &a.s
-+		a.s.records = make([]addressRecord, len(m.Answer))
++		v, a.item.address = &a.item, &a.s
++		a.s.records = make([]addressRecord, n)
 +		if aliases != 0 {
-+			a.s.aliases = make([]string, aliases)
++			a.s.aliases = make([]aliasRecord, aliases)
 +		}
 +	}
 +	s := v.address
-+	s.header, s.question, s.compress = m.MsgHdr, q, m.Compress
-+	for i, rr := range m.Answer {
++	s.name, s.qtype, s.header, s.compress = q.Name, q.Qtype, m.MsgHdr, m.Compress
++	for i, rr := range m.Answer[:aliases] {
++		r := rr.(*dns.CNAME)
++		s.aliases[i] = aliasRecord{target: r.Target, ttl: r.Hdr.Ttl, rdlen: r.Hdr.Rdlength}
++	}
++	for i, rr := range m.Answer[aliases:] {
 +		d := &s.records[i]
 +		h := rr.Header()
 +		d.ttl, d.rdlen = h.Ttl, h.Rdlength
 +		switch r := rr.(type) {
-+		case *dns.CNAME:
-+			s.aliases[i] = r.Target
 +		case *dns.A:
 +			d.width = uint8(copy(d.ip[:], r.A))
 +		case *dns.AAAA:
@@ -940,7 +964,7 @@
 +
 +func (v *item) question() (dns.Question, bool) {
 +	if v.address != nil {
-+		return v.address.question, true
++		return v.address.question(), true
 +	}
 +	if v.resp == nil || len(v.resp.Question) != 1 {
 +		return dns.Question{}, false
@@ -953,7 +977,7 @@
 +		return cloneReply(v.resp)
 +	}
 +	s := v.address
-+	if s.question.Qtype == dns.TypeA {
++	if s.qtype == dns.TypeA {
 +		return expand[dns.A](s)
 +	}
 +	return expand[dns.AAAA](s)
@@ -981,35 +1005,52 @@
 +}
 +
 +func expand[T dns.A | dns.AAAA](s *addressSnapshot) *dns.Msg {
-+	name := s.question.Name
-+	if len(s.records) == 1 {
++	name := s.name
++	if len(s.records) == 1 && len(s.aliases) == 0 {
 +		a := new(addressReply[T])
-+		a.question[0] = s.question
++		a.question[0] = s.question()
 +		a.answer[0] = makeAddress(&a.rr, &a.ip, name, &s.records[0])
 +		a.msg = dns.Msg{MsgHdr: s.header, Compress: s.compress, Question: a.question[:], Answer: a.answer[:]}
 +		return &a.msg
 +	}
 +	// Group arrays so a large answer does not require two allocations
 +	// per RR. A private backing array keeps client mutations independent.
-+	out := new(struct {
++	type reply struct {
 +		m dns.Msg
 +		q [1]dns.Question
-+	})
-+	out.q[0] = s.question
++	}
++	var out *reply
++	var aliases []dns.CNAME
++	n := len(s.aliases) + len(s.records)
++	if len(s.aliases) == 1 && n <= 8 {
++		// Bundle the common CNAME with its question and answer slots.
++		// Size the IP array independently. Large chains retain exact sizes.
++		v := new(struct {
++			reply
++			alias [1]dns.CNAME
++			slots [8]dns.RR
++		})
++		out = &v.reply
++		aliases = v.alias[:]
++		out.m.Answer = v.slots[:n:n]
++	} else {
++		out = new(reply)
++		aliases = make([]dns.CNAME, len(s.aliases))
++		out.m.Answer = make([]dns.RR, n)
++	}
++	out.q[0] = s.question()
 +	m := &out.m
 +	m.MsgHdr, m.Compress, m.Question = s.header, s.compress, out.q[:]
-+	m.Answer = make([]dns.RR, len(s.records))
-+	aliases := make([]dns.CNAME, len(s.aliases))
 +	for i := range aliases {
-+		r := &s.records[i]
-+		aliases[i] = dns.CNAME{Hdr: dns.RR_Header{Name: name, Class: dns.ClassINET, Rrtype: dns.TypeCNAME, Ttl: r.ttl, Rdlength: r.rdlen}, Target: s.aliases[i]}
++		r := &s.aliases[i]
++		aliases[i] = dns.CNAME{Hdr: dns.RR_Header{Name: name, Class: dns.ClassINET, Rrtype: dns.TypeCNAME, Ttl: r.ttl, Rdlength: r.rdlen}, Target: r.target}
 +		m.Answer[i] = &aliases[i]
-+		name = s.aliases[i]
++		name = r.target
 +	}
-+	ips := make([]privateAddress[T], len(s.records)-len(aliases))
++	ips := make([]privateAddress[T], len(s.records))
 +	for i := range ips {
 +		j := i + len(aliases)
-+		m.Answer[j] = makeAddress(&ips[i].rr, &ips[i].ip, name, &s.records[j])
++		m.Answer[j] = makeAddress(&ips[i].rr, &ips[i].ip, name, &s.records[i])
 +	}
 +	return m
 +}

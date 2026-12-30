@@ -10,7 +10,7 @@ const method = (method, params = []) => rpc.declare({ object: 'luci.novax_device
 const list = method('list'), progress = method('progress');
 const rename = method('rename', ['id', 'mac', 'before', 'value']);
 const change = method('policy', ['id', 'mac', 'before', 'choice']);
-const ipv6 = method('ipv6', ['id', 'mac', 'before', 'enabled', 'ports']);
+const ipv6 = method('ipv6', ['id', 'mac', 'before', 'enabled', 'ports', 'dual']);
 const states = { online: '在线', stale: '陈旧', unknown: '待确认' };
 const reasons = {
 	absent: '未安装 PassWall。', disabled: 'PassWall 已关闭，当前不下发代理策略。',
@@ -137,7 +137,7 @@ return view.extend({
 			const v = r.ipv6, panel = E('section', { 'class': 'nd-ipv6' });
 			const detail = E('div', {}, [E('h4', {}, ['公网 IPv6']), E('strong', {}, [publicStatus(r, data)])]);
 			for (const ip of v.addresses) detail.append(field('bdi', 'nd-value', ip));
-			detail.append(small('主动访问仍受全局 IPv6 白名单和设备分流策略限制。'));
+			detail.append(small(v.dual ? '出站范围为所有公网 IPv6 目标，仍按设备分流。' : '默认只允许访问 IPv6 白名单目标。'));
 			panel.append(detail);
 			if (ro || (!r.can_target && !v.enabled)) {
 				detail.append(small(ro ? '允许入站 · ' + (v.ports.join('、') || '无') : reasons.identity));
@@ -145,6 +145,12 @@ return view.extend({
 			}
 			const toggle = nx.input(id + '-public', v.enabled, 'checkbox');
 			detail.append(nx.line('允许公网 IPv6', toggle));
+			const dual = nx.input(id + '-dual', !!v.dual, 'checkbox');
+			const outbound = E('div', {}, [
+				nx.line('允许访问白名单外的公网 IPv6', dual),
+				small('开启后，普通域名可返回 A 和 AAAA，也可访问直接获得的公网 IPv6 地址。强制 IPv6 和原有分流仍生效。直连时对端可见设备公网地址。')
+			]);
+			detail.append(outbound);
 			if (!r.can_target) detail.append(small('当前只能撤销授权或移除端口。'));
 			const fields = E('div', { 'class': 'nd-ports' }, [E('h4', {}, ['允许公网入站的端口'])]);
 			const groups = [['tcp', 'TCP'], ['udp', 'UDP'], ['both', 'TCP + UDP']].map(([proto, label]) => {
@@ -157,7 +163,8 @@ return view.extend({
 			fields.append(small('多个端口用逗号分隔。入站和对应回包直连。关闭公网 IPv6 会移除全部入站授权。'));
 			const off = small('关闭并应用后会移除全部入站授权。');
 			function display() {
-				fields.hidden = !toggle.checked;
+				fields.hidden = outbound.hidden = !toggle.checked;
+				dual.disabled = !r.can_target && !v.dual;
 				off.hidden = toggle.checked || !v.enabled;
 			}
 			toggle.onchange = display;
@@ -180,7 +187,7 @@ return view.extend({
 				}
 				writing = save.disabled = true;
 				try {
-					const res = await ipv6(r.id, r.mac, v.before, toggle.checked, ports);
+					const res = await ipv6(r.id, r.mac, v.before, toggle.checked, ports, toggle.checked && dual.checked);
 					if (!res.ok && res.error !== 'sync6') return nx.report(feedback, reasons[res.error] || reasons.storage, true);
 					writing = false;
 					await update(true);
@@ -268,7 +275,7 @@ return view.extend({
 			if (p.inactive && !p.missing) box.append(small('已保存，尚未确认启用。'));
 			box.append(feedback);
 			if (proxy.installed) {
-				const scope = small('按主 LAN 的源 MAC 分流 IPv4 新连接、原生 IPv6 和 FakeIP 流量。系统 DNS 统一执行 IPv6 白名单。');
+				const scope = small('按主 LAN 的源 MAC 分流 IPv4 新连接、原生 IPv6 和 FakeIP 流量。系统 DNS 遵循设备的 IPv6 出站范围。');
 				scope.id = id + '-scope';
 				box.querySelector('select')?.setAttribute('aria-describedby', scope.id);
 				box.append(scope);

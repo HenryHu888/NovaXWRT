@@ -324,7 +324,171 @@
  	"syscall"
  	"unsafe"
  
-@@ -208,26 +209,32 @@
+@@ -90,13 +91,12 @@
+ var _ N.VectorisedReadWaiter = (*vectorisedSyscallReadWaiter)(nil)
+ 
+ type vectorisedSyscallReadWaiter struct {
+-	rawConn     syscall.RawConn
+-	readBuffers int
+-	readErr     error
+-	readFunc    func(fd uintptr) (done bool)
+-	buffers     []*buf.Buffer
+-	iovecList   []unix.Iovec
+-	options     N.ReadWaitOptions
++	rawConn   syscall.RawConn
++	readErr   error
++	readFunc  func(fd uintptr) (done bool)
++	buffers   []*buf.Buffer
++	iovecList []unix.Iovec
++	options   N.ReadWaitOptions
+ }
+ 
+ func createVectorisedSyscallReadWaiter(reader any) (*vectorisedSyscallReadWaiter, bool) {
+@@ -109,59 +109,79 @@
+ 	return nil, false
+ }
+ 
+-func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOptions) (needCopy bool) {
++// Unused buffers belong to a syscall, never to a parked socket. Only
++// reuse buffers with the same size and headroom. The ordinary eight-way
++// readv keeps its full capacity even on the first read after a long idle.
++type readvScratch struct {
++	options N.ReadWaitOptions
++	buffers []*buf.Buffer
++}
++
++var readvPool = sync.Pool{New: func() any { return new(readvScratch) }}
++
++func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOptions) bool {
++	if options.BatchSize <= 0 {
++		options.BatchSize = DefaultBatchSize
++	}
+ 	w.options = options
+-	w.buffers = make([]*buf.Buffer, options.BatchSize)
+ 	w.iovecList = make([]unix.Iovec, options.BatchSize)
+-	w.readFunc = func(fd uintptr) (done bool) {
++	w.readFunc = w.receive
++	return false
++}
++
++func (w *vectorisedSyscallReadWaiter) receive(fd uintptr) bool {
++	s := readvPool.Get().(*readvScratch)
++	if s.options != w.options {
++		buf.ReleaseMulti(s.buffers)
++		s.options = w.options
++		s.buffers = make([]*buf.Buffer, w.options.BatchSize)
++	}
++	for i, b := range s.buffers {
++		if b == nil {
++			b = w.options.NewBuffer()
++			s.buffers[i] = b
++		}
++		w.iovecList[i] = b.Iovec(b.FreeLen())
++	}
++	var n uintptr
++	var errno unix.Errno
++	for {
++		n, _, errno = unix.Syscall(unix.SYS_READV, fd, uintptr(unsafe.Pointer(&w.iovecList[0])), uintptr(len(w.iovecList)))
++		if errno == unix.EINTR {
++			continue
++		}
++		if n != 0 || errno != 0 || !isEmptyDatagram(fd) {
++			break
++		}
++	}
++	// Iovec.Base is a GC root too. Do not leave it pointing into the pool.
++	clear(w.iovecList)
++	w.readErr = nil
++	switch {
++	case errno == unix.EAGAIN || errno == unix.EWOULDBLOCK:
++	case errno != 0:
++		w.readErr = errno
++	case n == 0:
++		w.readErr = io.EOF
++	default:
++		width := s.buffers[0].FreeLen()
++		w.buffers = make([]*buf.Buffer, (int(n)+width-1)/width)
+ 		for i := range w.buffers {
+-			buffer := w.buffers[i]
+-			if buffer == nil {
+-				buffer = w.options.NewBuffer()
+-				w.buffers[i] = buffer
+-			}
+-			w.iovecList[i] = buffer.Iovec(buffer.FreeLen())
+-		}
+-		var (
+-			readN     uintptr
+-			readErrno unix.Errno
+-		)
+-		for {
+-			//nolint:staticcheck
+-			readN, _, readErrno = unix.Syscall(unix.SYS_READV, fd, uintptr(unsafe.Pointer(&w.iovecList[0])), uintptr(len(w.iovecList)))
+-			if readN != 0 || readErrno != 0 || !isEmptyDatagram(fd) {
+-				break
+-			}
+-		}
+-		//goland:noinspection GoDirectComparisonOfErrors
+-		if readErrno == unix.EAGAIN || readErrno == unix.EWOULDBLOCK {
+-			return false
+-		} else if readErrno != 0 {
+-			w.readErr = readErrno
+-		} else {
+-			w.readErr = nil
+-		}
+-		if readN > 0 {
+-			pendingN := int(readN)
+-			for _, buffer := range w.buffers {
+-				w.readBuffers++
+-				if pendingN > buffer.FreeLen() {
+-					pendingN -= buffer.FreeLen()
+-					buffer.Truncate(buffer.FreeLen())
+-					w.options.PostReturn(buffer)
+-				} else {
+-					buffer.Truncate(pendingN)
+-					w.options.PostReturn(buffer)
+-					break
+-				}
+-			}
+-		}
+-		if readN == 0 && w.readErr == nil {
+-			w.readErr = io.EOF
+-		}
+-		return true
+-	}
+-	return false
++			b := s.buffers[i]
++			s.buffers[i] = nil
++			size := min(int(n), width)
++			b.Truncate(size)
++			w.options.PostReturn(b)
++			w.buffers[i] = b
++			n -= uintptr(size)
++		}
++	}
++	if w.options.BatchSize <= DefaultBatchSize {
++		readvPool.Put(s)
++	} else {
++		buf.ReleaseMulti(s.buffers)
++	}
++	return errno != unix.EAGAIN && errno != unix.EWOULDBLOCK
+ }
+ 
+ func (w *vectorisedSyscallReadWaiter) WaitReadBuffers() (buffers []*buf.Buffer, err error) {
+@@ -178,12 +198,7 @@
+ 		}
+ 		return nil, E.Cause(w.readErr, "raw read")
+ 	}
+-	buffers = make([]*buf.Buffer, w.readBuffers)
+-	for i := 0; i < w.readBuffers; i++ {
+-		buffers[i] = w.buffers[i]
+-		w.buffers[i] = nil
+-	}
+-	w.readBuffers = 0
++	buffers, w.buffers = w.buffers, nil
+ 	return
+ }
+ 
+@@ -208,26 +223,32 @@
  	return nil, false
  }
  

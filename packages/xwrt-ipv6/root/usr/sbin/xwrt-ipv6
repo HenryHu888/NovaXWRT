@@ -102,6 +102,27 @@ function revoke(addresses, remote) {
 	return ok;
 }
 
+// Close the gate first, then drain the source ledger. Neighbour discovery
+// may lag the first outbound packet from a privacy address. Keep entries on
+// cleanup failure so a later full sync can retry. No permission depends on it.
+function drain(next) {
+	let f = popen('nft -j list set inet xwrt dual6_seen');
+	if (!f) return false;
+	let rows = json(f).nftables;
+	if (f.close() != 0 || !rows) return false;
+	let stale = [], lines = [];
+	for (let row in rows) for (let el in row?.set?.elem) {
+		let value = el?.elem?.val ?? el;
+		let pair = value?.concat;
+		if (!valid_mac(pair?.[0]) || !global_ip(pair[1])) return false;
+		let m = pair[0], ip = pair[1];
+		if (next.devices?.[m]?.dual && onlink(next, ip)) continue;
+		push(stale, ip);
+		push(lines, 'destroy element inet xwrt dual6_seen { ' + m + ' . ' + ip + ' }');
+	}
+	return revoke(stale, 'out') && nft(lines);
+}
+
 function saved() {
 	try { return json(readfile(statefile) || '{}'); } catch (e) { return {}; }
 }
@@ -120,7 +141,7 @@ function expire() {
 	let devices = saved().devices, ok = true;
 	for (let i = 1; i + 1 < length(ARGV); i += 2) {
 		let m = ARGV[i], target = ARGV[i+1];
-		if (!valid_mac(m) || !global_ip(target) || !length(devices?.[m]?.addresses)) continue;
+		if (!valid_mac(m) || !global_ip(target) || !length(devices?.[m]?.addresses) || devices[m].dual) continue;
 		if (system(['nft', 'get', 'element', 'inet', 'xwrt', 'ipv6_allow_dyn',
 		            '{ ' + m + ' . ' + target + ' }']) == 0) continue;
 		if (system(['nft', 'get', 'element', 'inet', 'xwrt', 'ipv6_allow_static',
@@ -142,7 +163,7 @@ function devices(c) {
 			for (let proto in (p[1] == 'both' ? ['tcp', 'udp'] : [p[1]]))
 				push(ports, proto + ' . ' + int(p[2]));
 		}
-		rows[mac] = { ports: uniq(ports), addresses: [], linklocal: '' };
+		rows[mac] = { dual: s.outbound6 == 'dual', ports: uniq(ports), addresses: [], linklocal: '' };
 	});
 	return rows;
 }
@@ -324,7 +345,7 @@ function sync(full) {
 		}
 	} else {
 		next = { ...state, devices: {} };
-		for (let m, d in state.devices) next.devices[m] = { ports: d.ports, addresses: [], linklocal: '' };
+		for (let m, d in state.devices) next.devices[m] = { dual: d.dual, ports: d.ports, addresses: [], linklocal: '' };
 	}
 	let changed = state.prefix != next.prefix || state.lan != next.lan || state.source != next.source;
 	discover(next, changed);
@@ -359,6 +380,7 @@ function sync(full) {
 		replace_set(lines, 'wan', map(next.wan, d => sprintf('%J', d)));
 		replace_set(lines, 'lan64', next.prefix ? [next.prefix + ' timeout ' + min(next.ttl, 2592000) + 's'] : []);
 		replace_set(lines, 'public6', next.prefix ? keys(next.devices) : []);
+		replace_set(lines, 'dual6', next.prefix ? filter(keys(next.devices), m => next.devices[m].dual) : []);
 		replace_set(lines, 'ports6', uniq(wanted));
 		if (changed || !length(wanted)) push(lines, 'flush set inet xwrt candidates6');
 	}
@@ -377,6 +399,7 @@ function sync(full) {
 	if (changed && state.source && (state.source != next.source || state.lan != next.lan))
 		system(['ip', '-6', 'addr', 'del', state.source + '/64', 'dev', state.lan]);
 	let ok = revoke(dropped);
+	if (full && !drain(next)) ok = false;
 	state = next;
 	let serialized = sprintf('%J', state);
 	// Replacing this file wakes the DNS state watcher. Only publish a
@@ -387,6 +410,7 @@ function sync(full) {
 		published = serialized;
 	}
 	if (full && state.prefix) expiry.set(min(state.ttl, 86400) * 1000);
+	if (!ok) expiry.set(2000);
 	if (state.prefix && length(state.devices) && maintenance.remaining() <= 0)
 		maintenance.set(interval * 1000);
 	if (length(wanted) && learning.remaining() <= 0) learning.set(3000);
@@ -405,7 +429,7 @@ function update(full) {
 	catch (e) {
 		warn('IPv6 policy: ', e, '\n');
 		// Do not retain an old permission snapshot after a failed edit.
-		nft(['flush set inet xwrt public6', 'flush set inet xwrt inbound6', 'flush set inet xwrt lan64']);
+		nft(['flush set inet xwrt public6', 'flush set inet xwrt dual6', 'flush set inet xwrt inbound6', 'flush set inet xwrt lan64']);
 		let addresses = [], hosts = [];
 		for (let m, d in state.devices) {
 			if (d.linklocal) push(hosts, d.linklocal);
@@ -413,6 +437,7 @@ function update(full) {
 		}
 		advertise(state, hosts, 0);
 		revoke(addresses);
+		try { drain({}); } catch (err) { warn('IPv6 cleanup: ', err, '\n'); }
 		state = {};
 		published = inbound = null;
 		bindings = {};

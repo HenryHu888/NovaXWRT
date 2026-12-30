@@ -1,6 +1,6 @@
 --- a/package/base-files/files/etc/init.d/boot
 +++ b/package/base-files/files/etc/init.d/boot
-@@ -38,7 +38,9 @@
+@@ -38,17 +38,29 @@
  	mkdir -p /tmp/resolv.conf.d
  	touch /tmp/resolv.conf.d/resolv.conf.auto
  	ln -sf /tmp/resolv.conf.d/resolv.conf.auto /tmp/resolv.conf.auto
@@ -11,6 +11,27 @@
  	grep -q debugfs /proc/filesystems && /bin/mount -o nosuid,nodev,noexec,noatime -t debugfs debugfs /sys/kernel/debug
  	grep -q bpf /proc/filesystems && /bin/mount -o nosuid,nodev,noexec,noatime,mode=0700 -t bpf bpffs /sys/fs/bpf
  	grep -q pstore /proc/filesystems && /bin/mount -o nosuid,nodev,noexec,noatime -t pstore pstore /sys/fs/pstore
+ 	[ "$FAILSAFE" = "true" ] && touch /tmp/.failsafe
+ 
++	# Split the load list only on explicitly opted-in MT3600BE boots.
++	local deferred=
++	if [ -x /usr/libexec/xwrt-mtwifi ] && /usr/libexec/xwrt-mtwifi prepare; then
++		deferred=/var/run/xwrt-mtwifi/early/
++	fi
++
+ 	# update wifi config before additional ieee80211 hotplug events
+ 	# get executed because of '/sbin/kmodloader' kmod loading.
+ 	[ -f /etc/board.json ] && /sbin/wifi config
+ 
+-	/sbin/kmodloader
++	if [ -n "$deferred" ]; then
++		/sbin/kmodloader "$deferred" || /sbin/kmodloader
++	else
++		/sbin/kmodloader
++	fi
+ 
+ 	uci_apply_defaults
+ 	sync
 --- a/package/network/services/dnsmasq/Makefile
 +++ b/package/network/services/dnsmasq/Makefile
 @@ -10,7 +10,7 @@

@@ -22,7 +22,7 @@
  )
  
  // onceError is an object that will only store an error once.
-@@ -34,10 +36,21 @@
+@@ -34,11 +36,19 @@
  	return a.err
  }
  
@@ -33,28 +33,19 @@
 +	owner *buf.Buffer
 +}
 +
-+// A byte count acknowledges a copy. This distinct acknowledgement moves
-+// ownership to the reader. The writer must never touch that buffer again.
-+const transferred = -1
-+
  // A pipe is the shared pipe structure underlying PipeReader and PipeWriter.
  type pipe struct {
- 	wrMu sync.Mutex // Serializes Write operations
+-	wrMu sync.Mutex // Serializes Write operations
 -	wrCh chan []byte
-+	wrCh chan segment
- 	rdCh chan int
+-	rdCh chan int
++	wrMu   sync.Mutex // Serializes Write operations
++	wrCh   chan []byte
++	frames chan segment
++	rdCh   chan int
  
  	once sync.Once // Protects closing done
-@@ -60,7 +73,7 @@
- 
- 	select {
- 	case bw := <-p.wrCh:
--		nr := copy(b, bw)
-+		nr := copy(b, bw.data)
- 		p.rdCh <- nr
- 		return nr, nil
- 	case <-p.done:
-@@ -79,7 +92,15 @@
+ 	done chan struct{}
+@@ -79,7 +89,15 @@
  	return nil
  }
  
@@ -71,21 +62,23 @@
  	select {
  	case <-p.done:
  		return 0, p.writeCloseError()
-@@ -92,8 +113,12 @@
+@@ -92,6 +110,15 @@
  
  	for once := true; once || len(b) > 0; once = false {
  		select {
--		case p.wrCh <- b:
-+		case p.wrCh <- segment{b, owner}:
- 			nw := <-p.rdCh
-+			if nw == transferred {
-+				owner = nil
-+				return n + len(b), nil
++		case p.frames <- segment{b, owner}:
++			// An unbuffered send transfers the frame exactly once. A reader
++			// may already have released it when we resume. Never inspect
++			// its storage here. A borrowed Write still waits for the copy.
++			if owner == nil {
++				<-p.rdCh
 +			}
++			owner = nil
++			return n + len(b), nil
+ 		case p.wrCh <- b:
+ 			nw := <-p.rdCh
  			b = b[nw:]
- 			n += nw
- 		case <-p.done:
-@@ -168,7 +193,41 @@
+@@ -168,7 +195,40 @@
  // If the read end is closed with an error, that err is
  // returned as err; otherwise err is [ErrClosedPipe].
  func (w *PipeWriter) Write(data []byte) (n int, err error) {
@@ -110,10 +103,9 @@
 +	default:
 +	}
 +	select {
-+	case part := <-r.wrCh:
++	case part := <-r.frames:
 +		if b := part.owner; b != nil {
 +			b.Advance(b.Len() - len(part.data))
-+			r.rdCh <- transferred
 +			return b, nil
 +		}
 +		b := buf.NewSize(len(part.data))
@@ -128,15 +120,24 @@
  }
  
  // Close closes the writer; subsequent reads from the
-@@ -206,7 +265,7 @@
- // Added SetReadDeadline and SetWriteDeadline methods based on `io.Pipe`.
+@@ -207,6 +267,7 @@
  func Pipe() (*PipeReader, *PipeWriter) {
  	pw := &PipeWriter{r: PipeReader{pipe: pipe{
--		wrCh:          make(chan []byte),
-+		wrCh:          make(chan segment),
+ 		wrCh:          make(chan []byte),
++		frames:        make(chan segment),
  		rdCh:          make(chan int),
  		done:          make(chan struct{}),
  		readDeadline:  MakePipeDeadline(),
+@@ -215,6 +276,9 @@
+ 	return &pw.r, pw
+ }
+ 
++// ReadTimeout also applies while parsing a partially consumed frame.
++func (p *PipeReader) ReadTimeout() <-chan struct{} { return p.readDeadline.Wait() }
++
+ func (p *PipeReader) SetReadDeadline(t time.Time) error {
+ 	if isClosedChan(p.done) {
+ 		return io.ErrClosedPipe
 --- a/sing-anytls-0.0.11/session/client.go
 +++ b/sing-anytls-0.0.11/session/client.go
 @@ -89,14 +89,8 @@
@@ -405,13 +406,15 @@
  		}
 --- /dev/null
 +++ b/sing-anytls-0.0.11/session/buffer.go
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,140 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package session
 +
 +import (
 +	"encoding/binary"
++	"net"
 +	"os"
++	"sync"
 +
 +	"github.com/sagernet/sing/common/buf"
 +	N "github.com/sagernet/sing/common/network"
@@ -478,3 +481,84 @@
 +	_, err := s.sess.writeConn(b.Bytes())
 +	return err
 +}
++
++// PacketStream is for the UDP-over-TCP parser only. The parser reads an
++// address, a length and the payload separately. Take ownership once per PSH
++// instead of waking the session goroutine for each field. Frames may end
++// anywhere, including in a header, or contain several complete datagrams.
++type PacketStream struct {
++	net.Conn
++	mu     sync.Mutex
++	stream *Stream
++	rest   *buf.Buffer
++	closed bool
++}
++
++func ForPackets(c net.Conn) net.Conn {
++	if s, ok := c.(*Stream); ok {
++		return &PacketStream{Conn: c, stream: s}
++	}
++	return c
++}
++
++func (c *PacketStream) Read(p []byte) (int, error) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.closed {
++		return 0, net.ErrClosed
++	}
++	if len(p) == 0 {
++		return 0, nil
++	}
++	select {
++	case <-c.stream.pipeR.ReadTimeout():
++		return 0, os.ErrDeadlineExceeded
++	default:
++	}
++	if c.rest == nil {
++		var err error
++		c.rest, err = c.stream.pipeR.ReadFrame()
++		if err != nil {
++			if closed := c.stream.dieErr.Load(); closed != nil {
++				return 0, *closed
++			}
++			return 0, err
++		}
++	}
++	n := copy(p, c.rest.Bytes())
++	c.rest.Advance(n)
++	if c.rest.Len() == 0 {
++		c.rest.Release()
++		c.rest = nil
++	}
++	return n, nil
++}
++
++func (c *PacketStream) Close() error {
++	// A blocked Read holds mu. Wake it before taking the lock. Remote FIN
++	// leaves previously delivered bytes available until the caller closes.
++	err := c.Conn.Close()
++	c.mu.Lock()
++	c.closed = true
++	if c.rest != nil {
++		c.rest.Release()
++		c.rest = nil
++	}
++	c.mu.Unlock()
++	return err
++}
+--- a/protocol/anytls/outbound.go
++++ b/protocol/anytls/outbound.go
+@@ -128,7 +128,11 @@
+ type anytlsDialer func(ctx context.Context, destination M.Socksaddr) (net.Conn, error)
+ 
+ func (d anytlsDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+-	return d(ctx, destination)
++	conn, err := d(ctx, destination)
++	if err != nil {
++		return nil, err
++	}
++	return session.ForPackets(conn), nil
+ }
+ 
+ func (d anytlsDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {

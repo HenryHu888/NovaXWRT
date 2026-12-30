@@ -1,0 +1,112 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: GPL-2.0-only
+'use strict';
+
+import * as fs from 'fs';
+import * as uci from 'uci';
+
+// An opt-in for cold boots with both factory radios explicitly disabled.
+// The modules-boot.d stack (including HNAT, WARP and OSAL) stays intact.
+const dir = '/var/run/xwrt-mtwifi';
+const pending = dir + '/deferred';
+const wifi = {
+	'61-mt_wifi7': 'mt_wifi',
+	'62-mt_hwifi': 'mtk_hwifi',
+	'63-connac_if': 'connac_if',
+	'63-mtk_pci': 'mtk_pci',
+	'64-mtk_wed': 'mtk_wed',
+	'66-mt7993': 'mt7993'
+};
+
+function eligible() {
+	let c = uci.cursor();
+	if (!c.load('system') || c.get('system', '@system[0]', 'xwrt_defer_wifi') !== '1' ||
+	    !c.load('wireless'))
+		return false;
+
+	let seen = 0, valid = true;
+	c.foreach('wireless', 'wifi-device', function(s) {
+		let band = { MT7993_1_1: '2g', MT7993_1_2: '5g' }[s['.name']];
+		if (!band || s.type !== 'mtwifi' || s.band !== band || s.disabled !== '1')
+			valid = false;
+		seen++;
+	});
+	c.foreach('wireless', 'wifi-iface', function(s) {
+		if (!(s.device in ['MT7993_1_1', 'MT7993_1_2']))
+			valid = false;
+	});
+	return valid && seen == 2;
+}
+
+function base_ready() {
+	for (let name in ['mtkhnat', 'mtk_warp', 'mt_wifi_osal', 'cfg80211'])
+		if (!fs.access('/sys/module/' + name))
+			return false;
+	return true;
+}
+
+function prepare() {
+	if (trim(fs.readfile('/tmp/sysinfo/board_name') || '') !== 'glinet,gl-mt3600be' ||
+	    fs.access('/tmp/.failsafe') || !fs.access('/etc/board.json') ||
+	    !eligible() || !base_ready())
+		return false;
+
+	// Preserve the firmware's module order and all parameters. Unknown
+	// layouts and partially loaded stacks use the stock loader.
+	for (let file, name in wifi) {
+		let line = trim(fs.readfile('/etc/modules.d/' + file) || '');
+		if (fs.access('/sys/module/' + name) || index(line, "\n") >= 0 ||
+		    split(line, ' ')[0] !== name)
+			return false;
+	}
+	if (!fs.mkdir(dir, 0700) || !fs.mkdir(dir + '/early', 0700) || !fs.mkdir(dir + '/radio', 0700))
+		return false;
+	let files = fs.lsdir('/etc/modules.d');
+	if (!length(files))
+		return false;
+	for (let file in files) {
+		let dest = dir + (wifi[file] ? '/radio/' : '/early/') + file;
+		if (!fs.symlink('/etc/modules.d/' + file, dest))
+			return false;
+	}
+	return fs.writefile(pending, "1\n") == 2;
+}
+
+function ready() {
+	for (let file, name in wifi)
+		if (!fs.access('/sys/module/' + name))
+			return false;
+	for (let dev in ['ra0', 'rai0'])
+		if (!fs.readlink('/sys/class/net/' + dev + '/phy80211'))
+			return false;
+	return true;
+}
+
+function activate() {
+	// wifi config and netifd may race. Don't reacquire netifd's own lock.
+	let lock = fs.open('/var/lock/xwrt-mtwifi.lock', 'w+');
+	if (!lock || !lock.lock('x'))
+		return false;
+	if (ready())
+		return true;
+	if (!base_ready() || system(['/sbin/kmodloader', dir + '/radio/']) != 0)
+		return false;
+	// kmodloader may exit successfully after an individual probe failed.
+	for (let i = 0; i < 50; i++) {
+		if (ready())
+			return true;
+		sleep(100);
+	}
+	return false;
+}
+
+if (ARGV[0] == 'prepare')
+	exit(prepare() ? 0 : 1);
+if (!fs.access(pending))
+	exit(1);
+if (ARGV[0] == 'detect' && eligible())
+	exit(0);
+if (!(ARGV[0] in ['detect', 'load']) || !activate()) {
+	warn('MT7993 modules or PHYs unavailable, retry wireless setup or boot with deferral disabled' + "\n");
+	exit(1);
+}

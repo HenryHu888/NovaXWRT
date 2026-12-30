@@ -249,7 +249,7 @@ config whitelist_domain
 
         policy = plugin("policy")
         assert "qtype 28" in policy and "black_hole 2001:db8:ee::1" in policy
-        assert "qname $ipv6_allowed_domains" in policy and "qtype 1 64 65" in policy
+        assert "mark 6006" in policy and "qname $ipv6_allowed_domains" in policy and "qtype 1 64 65" in policy
         guard = plugin("ipv6_policy")
         assert "type: xwrt_ipv6" in guard and "allowed: ipv6_allowed_domains" in guard and "forced: force_ipv6_domains" in guard
         assert json.loads(guard.split("hosts:", 1)[1].splitlines()[0]) == ["dual.example.org"]

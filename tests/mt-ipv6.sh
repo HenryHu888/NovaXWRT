@@ -67,9 +67,9 @@ sysctl -eqw net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6ta
 ip addr add 10.0.0.1/24 dev br-lan
 ip -6 addr add fd00:3600:be::1/64 dev br-lan nodad
 ip -6 addr add 2001:db8:1::1/64 dev br-lan nodad
-unshare -n sleep 120 & a=$!
-unshare -n sleep 120 & b=$!
-unshare -n sleep 120 & w=$!
+unshare -n sleep 180 & a=$!
+unshare -n sleep 180 & b=$!
+unshare -n sleep 180 & w=$!
 native() { nsenter -t "$a" -n "$@"; }
 normal() { nsenter -t "$b" -n "$@"; }
 isp() { nsenter -t "$w" -n "$@"; }
@@ -83,6 +83,8 @@ ip addr add 192.0.2.1/24 dev wan
 isp ip addr add 192.0.2.2/24 dev isp
 ip route add default via 192.0.2.2
 isp ip -6 addr add 3fff:0:100::2/64 dev isp nodad
+isp ip route add 10.0.0.0/24 via 192.0.2.1
+isp ip addr add 11.0.9.9/32 dev isp
 isp ip -6 route add default via 3fff:0:100::1
 ip -6 route add default via 3fff:0:100::2
 chroot . /usr/bin/ucode /tmp/net.uc >tmp/net.log 2>&1 &
@@ -120,7 +122,7 @@ native ip -6 -br addr | grep -q 'fd00:3600:be:'
 normal ip -6 -br addr | grep -q 'fd00:3600:be:'
 if normal ip -6 -br addr | grep -q '2001:db8:'; then exit 1; fi
 portset() { router /usr/sbin/nft list set inet xwrt inbound6; }
-addr=$(native ip -6 -o addr show dev lan | awk '/2001:db8:1:/{sub(/\/.*/, "", $4); print $4; exit}')
+addr=$(native ip -6 -o addr show dev lan | awk '/2001:db8:1:/ && !found {sub(/\/.*/, "", $4); print $4; found=1}')
 inbound_ready() {
 	ip -6 neigh show to "$addr" dev br-lan | grep -q '02:00:00:00:00:01 REACHABLE' &&
 		router /usr/sbin/nft get element inet xwrt inbound6 "{ $addr . tcp . 51413 }" >/dev/null 2>&1 &&
@@ -149,7 +151,8 @@ import socket as s, sys
 host, port = sys.argv[1], 51413
 if host == 'listen':
     with s.socket(s.AF_INET6, s.SOCK_STREAM) as server, s.socket(s.AF_INET6, s.SOCK_DGRAM) as udp:
-        udp.bind(('::', port))
+        udp.bind((sys.argv[2] if len(sys.argv) > 2 else '::', port))
+        server.setsockopt(s.SOL_SOCKET, s.SO_REUSEADDR, 1)
         server.bind(('::', port))
         server.listen()
         conn, addr = server.accept()
@@ -182,6 +185,19 @@ config override
  option domain 'mt6.example.org'
  option record_type 'AAAA'
  option target_ip '3fff:0:100::2'
+config override
+ option domain 'dual.example.org'
+ option record_type 'AAAA'
+ option target_ip '3fff:0:100::3'
+config override
+ option domain 'dual.example.org'
+ option record_type 'A'
+ option target_ip '11.0.9.9'
+config override
+ option domain 'only.example.org'
+ option record_type 'AAAA'
+ option block_other_family '1'
+ option target_ip '3fff:0:100::3'
 CONFIG
 router /usr/share/v6dns-policy/gen-config.uc /var/etc/v6dns-policy 0 1070
 # Model the PassWall sets used by the packaged classifier in this netns.
@@ -273,6 +289,48 @@ normal ip -6 addr add 2001:db8:1::100/64 dev lan nodad
 normal ip -6 route add default via 2001:db8:1::1
 if normal ping -6 -qc1 -W1 3fff:0:100::2 >/dev/null; then exit 1; fi
 echo 'PASS client identity, forced AAAA, FakeIP TCP/UDP and manual-address denial'
+isp ip -6 addr add 3fff:0:100::3/64 dev isp nodad
+# The client already has PD, a default route and inbound access. The
+# destination is reachable, yet neither a resolver nor a literal can use
+# it until the individual device explicitly opts in.
+scope_query() { "$1" chroot . /usr/bin/dig +short +time=2 +tries=1 @10.0.0.1 "$2.example.org" "$3" "$4"; }
+test -z "$(scope_query native dual AAAA +tcp)"
+test "$(scope_query native dual A +notcp)" = 11.0.9.9
+native ping -4 -qc1 -W1 11.0.9.9
+if native ping -6 -qc1 -W1 3fff:0:100::3; then exit 1; fi
+echo 'PASS default scope denies unlisted AAAA and literal, IPv4 fallback reachable'
+set_scope() {
+	router /sbin/uci set "novax_devices.nxdev_020000000001.outbound6=$1"
+	router /sbin/uci commit novax_devices
+	sync_policy
+	for attempt in {1..30}; do
+		test "$(scope_query native dual AAAA +notcp)" != "$2" || return 0
+		sleep .1
+	done
+	return 1
+}
+set_scope dual 3fff:0:100::3
+test "$(scope_query native dual AAAA +tcp)" = 3fff:0:100::3
+test "$(scope_query native dual A +tcp)" = 11.0.9.9
+test -z "$(scope_query native only A +tcp)"
+test -z "$(query native A)"
+test "$(query native AAAA)" = 3fff:0:100::2
+test -z "$(scope_query normal dual AAAA +notcp)"
+if normal ping -6 -qc1 -W1 3fff:0:100::3; then exit 1; fi
+if pw 'get element inet xwrt ipv6_allow_dyn { 02:00:00:00:00:01 . 3fff:0:100::3 }' >/dev/null 2>&1; then exit 1; fi
+native ip -6 addr add 2001:db8:1::bb/64 dev lan nodad
+native ping -6 -I 2001:db8:1::bb -qc2 -W1 3fff:0:100::3
+pw 'get element inet xwrt dual6_seen { 02:00:00:00:00:01 . 2001:db8:1::bb }'
+isp python3 tmp/peer.py listen 3fff:0:100::3 & peer=$!
+sleep .2
+native python3 tmp/peer.py 3fff:0:100::3
+wait "$peer"
+set_scope listed ''
+if native ping -6 -I 2001:db8:1::bb -qc1 -W1 3fff:0:100::3; then exit 1; fi
+if pw 'get element inet xwrt dual6_seen { 02:00:00:00:00:01 . 2001:db8:1::bb }' >/dev/null 2>&1; then exit 1; fi
+native ping -6 -qc1 -W1 3fff:0:100::2
+test "$(scope_query native dual A +notcp)" = 11.0.9.9
+echo 'PASS explicit dual stack, separate device, temporary source, TCP/UDP, forced family and narrowing'
 # Prefix handover must discard old per-client grants. The configured
 # hostname is immediately resolved again by the target worker, so test
 # a distinct old address as well as successful re-enrolment of its answer.

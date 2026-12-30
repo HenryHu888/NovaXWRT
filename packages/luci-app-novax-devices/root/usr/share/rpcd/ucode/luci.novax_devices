@@ -22,7 +22,8 @@ function progress() {
 function grant(s) {
 	let enabled = s?.public6 === '1';
 	let ports = enabled && type(s.inbound6) == 'array' ? s.inbound6 : [];
-	return { enabled, ports, before: (enabled ? '1/' : '0/') + join(',', ports) };
+	let dual = enabled && s.outbound6 === 'dual';
+	return { enabled, dual, ports, before: (dual ? 'dual/' : enabled ? '1/' : '0/') + join(',', ports) };
 }
 
 function device(c, key, m) {
@@ -107,9 +108,11 @@ function ipv6(req) {
 	if (!m || m !== a.mac || !row?.ipv6) return fail('identity');
 	if (row.ipv6.before !== a.before) return fail('changed');
 	if (type(a.enabled) != 'bool' || type(a.ports) != 'array' || (!a.enabled && length(a.ports))) return fail('port');
+	let dual = a.dual ?? false;
+	if (type(dual) != 'bool' || (dual && !a.enabled)) return fail('identity');
 	// A saved MAC can relinquish access even after its leases are gone.
 	// Reducing a TCP+UDP grant to a single protocol also counts as revocation.
-	let seen = {}, previous = row.ipv6.ports, extend = a.enabled && !row.ipv6.enabled;
+	let seen = {}, previous = row.ipv6.ports, extend = (a.enabled && !row.ipv6.enabled) || (dual && !row.ipv6.dual);
 	for (let entry in a.ports) {
 		let parts = type(entry) == 'string' && match(entry, /^(tcp|udp|both):([1-9][0-9]{0,4})$/);
 		if (!parts || parts[0] !== entry || int(parts[2]) > 65535) return fail('port');
@@ -135,6 +138,9 @@ function ipv6(req) {
 			if (!c.set(config, key, 'public6', '1')) return fail('storage');
 			if (length(a.ports) && !c.set(config, key, 'inbound6', a.ports)) return fail('storage');
 		} else if (s?.public6 && !c.delete(config, key, 'public6')) return fail('storage');
+		if (dual) {
+			if (!c.set(config, key, 'outbound6', 'dual')) return fail('storage');
+		} else if (s?.outbound6 && !c.delete(config, key, 'outbound6')) return fail('storage');
 		if (!length(a.ports) && s?.inbound6 && !c.delete(config, key, 'inbound6')) return fail('storage');
 		if (!a.enabled && !s?.alias && !c.delete(config, key)) return fail('storage');
 		if (!c.commit(config)) return fail('storage');
@@ -174,7 +180,7 @@ return {
 		list: { call: snapshot },
 		progress: { call: progress },
 		rename: { args: { id: '', mac: '', before: '', value: '' }, call: rename },
-		ipv6: { args: { id: '', mac: '', before: '', enabled: false, ports: [] }, call: ipv6 },
+		ipv6: { args: { id: '', mac: '', before: '', enabled: false, ports: [], dual: false }, call: ipv6 },
 		policy: { args: { id: '', mac: '', before: '', choice: '' }, call: policy }
 	}
 };

@@ -77,7 +77,7 @@ case "${1:-help}" in
 		for pkg in pipe session; do
 			cp "$here/perf/${pkg}_test.go" "$module/$pkg/xwrt_test.go"
 		done
-		cp "$here"/perf/udp{,_heap}_test.go sing-udp/common/bufio/
+		cp "$here"/perf/{tcp_readv,udp,udp_heap}_test.go sing-udp/common/bufio/
 		GOWORK=off CGO_ENABLED=1 go test -mod=readonly -race -count=15 \
 			github.com/anytls/sing-anytls/{pipe,session}
 		GOWORK=off CGO_ENABLED=1 go test -mod=readonly -race -count=8 \
@@ -136,7 +136,7 @@ case "${1:-help}" in
 			img=("$out"/*-sysupgrade.bin)
 			[[ ${#img[@]} == 1 && -f "${img[0]}" ]]
 			GOARCH=arm64 go build -trimpath -o "$work/tail" "$here"/{isolated-isp,dns-tail,dns-burst}.go
-			for scope in hardware services fan allowlist web; do
+			for scope in hardware services deferred fan allowlist web; do
 				"$here/mt-tail.sh" "${img[0]}" "$rev" "$work/tail" box nodelay "$scope"
 			done
 			"$here/mt-tail.sh" "${img[0]}" "$rev" "$work/tail" direct nodelay pending >"$work/pending.log" 2>&1 || {

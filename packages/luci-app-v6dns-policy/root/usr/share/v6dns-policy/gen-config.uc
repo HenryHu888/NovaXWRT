@@ -412,6 +412,15 @@ for (let ov in overrides) {
 	push(y, '          - has_resp');
 	push(y, '        exec: accept');
 	if (ov.block_other) {
+		// The resolver only stamps 6006 for unlisted dual-stack requests.
+		// Keep the whitelisted and restricted paths compatible with R6.
+		if (ov.record_type === 'AAAA') {
+			push(y, '      - matches:');
+			push(y, `          - qname ${ov.expr}`);
+			push(y, '          - mark 6006');
+			push(y, '          - qtype 1 64 65');
+			push(y, '        exec: reject 0');
+		}
 		push(y, '      - matches:');
 		push(y, `          - qname ${ov.expr}`);
 		push(y, ov.record_type === 'AAAA'

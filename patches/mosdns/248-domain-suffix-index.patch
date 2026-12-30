@@ -12,7 +12,7 @@
  		if err := LoadExpsAndFiles(args.Exps, args.Files, m); err != nil {
 --- /dev/null
 +++ b/plugin/data_provider/domain_set/suffix.go
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,134 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package domain_set
 +
@@ -21,6 +21,7 @@
 +	"fmt"
 +	"hash/maphash"
 +	"os"
++	"runtime"
 +	"strings"
 +
 +	"github.com/IrineSistiana/mosdns/v5/pkg/matcher/domain"
@@ -39,12 +40,24 @@
 +// expressions, mixed sets, unusual names, comments, CRLF and oversized data.
 +// Both paths use the same read, including when a file is replaced mid-load.
 +func loadOne(path string) (*MatcherGroup, error) {
-+	data, err := os.ReadFile(path)
-+	if err != nil {
-+		return nil, fmt.Errorf("failed to load file #0 %s, %w", path, err)
++	data, release := mapList(path)
++	if data == nil {
++		var err error
++		data, err = os.ReadFile(path)
++		if err != nil {
++			return nil, fmt.Errorf("failed to load file #0 %s, %w", path, err)
++		}
 +	}
 +	if index := plainSuffixes(data); index != nil {
++		if release != nil {
++			// The watcher can replace this group while queries still use it.
++			// Unmap only when the last reader has finished with the index.
++			runtime.AddCleanup(index, release, data)
++		}
 +		return &MatcherGroup{index}, nil
++	}
++	if release != nil {
++		defer release(data)
 +	}
 +	m := domain.NewDomainMixMatcher()
 +	if err := domain.LoadFromTextReader[struct{}](m, bytes.NewReader(data), nil); err != nil {
@@ -115,6 +128,7 @@
 +}
 +
 +func (s *suffixIndex) Match(name string) (struct{}, bool) {
++	defer runtime.KeepAlive(s)
 +	// Match the same normalization as SubDomainMatcher and its scanner.
 +	name = domain.TrimDot(domain.NormalizeDomain(name))
 +	for len(name) != 0 {
@@ -133,3 +147,53 @@
 +	}
 +	return struct{}{}, false
 +}
+--- /dev/null
++++ b/plugin/data_provider/domain_set/map_linux.go
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package domain_set
++
++import (
++	"path/filepath"
++
++	"golang.org/x/sys/unix"
++)
++
++// The policy can link verified factory lists to /rom, or install a writable
++// snapshot. Never map the latter: truncation can fault a concurrent reader.
++// Check the opened descriptor, not the path or a mount's current ro flag.
++func mapList(path string) ([]byte, func([]byte)) {
++	switch filepath.Base(path) {
++	case "chnlist", "gfwlist":
++	default:
++		return nil, nil
++	}
++	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
++	if err != nil {
++		return nil, nil
++	}
++	defer unix.Close(fd)
++	var fs unix.Statfs_t
++	var st unix.Stat_t
++	if unix.Fstatfs(fd, &fs) != nil || fs.Type != unix.SQUASHFS_MAGIC ||
++		unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG ||
++		st.Size <= 0 || st.Size > 1<<24 {
++		return nil, nil
++	}
++	data, err := unix.Mmap(fd, 0, int(st.Size), unix.PROT_READ, unix.MAP_PRIVATE)
++	if err != nil {
++		return nil, nil
++	}
++	return data, unmapList
++}
++
++func unmapList(data []byte) { _ = unix.Munmap(data) }
+--- /dev/null
++++ b/plugin/data_provider/domain_set/map_other.go
+@@ -0,0 +1,6 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//go:build !linux
++
++package domain_set
++
++func mapList(string) ([]byte, func([]byte)) { return nil, nil }

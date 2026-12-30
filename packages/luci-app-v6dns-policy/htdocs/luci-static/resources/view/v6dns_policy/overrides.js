@@ -7,8 +7,8 @@
 return view.extend({
 	render: function() {
 		const m = new form.Map('v6dns_policy', _('Forced DNS Records'),
-			nx.t('强制解析只指定地址。AAAA 记录仍需在 IPv6 白名单中授权域名。',
-				'Overrides set the address only. AAAA records still require an IPv6 domain whitelist entry.'));
+			nx.t('强制解析只指定地址。AAAA 记录遵循设备的 IPv6 出站范围。',
+				'Overrides set the address only. AAAA records follow the device’s IPv6 outbound policy.'));
 
 		const s = m.section(form.GridSection, 'override', _('Forced A / AAAA Override Rules'));
 		s.addremove = true;

@@ -11,15 +11,18 @@ workflow = (root / ".github/workflows/firmware.yml").read_text()
 step = workflow.split("unset XWRT_OTA_KEY\n", 1)[1].split("\n\n", 1)[0]
 # Record the actual argv passed to release-ota.py instead of invoking the signer.
 capture = 'python3() { printf "%s\\n" "$@"; }\nkey=unused\nRUNNER_TEMP=unused\n'
-installed = ["v2026.12.29-r1", "v2026.12.29-r2", "v2026.12.29-r3", "v2026.12.30-r4", "v2026.12.30-r5"]
+installed = ["v2026.12.29-r1", "v2026.12.29-r2", "v2026.12.29-r3", "v2026.12.30-r4", "v2026.12.30-r5", "v2026.12.30-r6"]
 for target, expected in [
     ("v2026.12.29-r4", installed[1:3]),
     ("v2026.12.30-r4", installed[1:3]),
     ("v2026.12.30-r5", installed[1:4]),
     ("v2026.12.31-r5", installed[1:]),
-    ("v2026.12.30-r6", installed[1:]),
+    ("v2026.12.30-r6", installed[1:5]),
     ("v2026.12.31-r6", installed[1:]),
-    ("v2026.12.30-r7", []),
+    ("v2026.12.30-r7", installed[1:]),
+    ("v2026.12.31-r7", installed[1:]),
+    ("v2026.12.30-r8", []),
+    ("v2026.12.30-r17", []),
     ("v2026.12.30-r16", []),
     ("v2026.12.30-r15", []),
     ("v2026.12.30-r14", []),
