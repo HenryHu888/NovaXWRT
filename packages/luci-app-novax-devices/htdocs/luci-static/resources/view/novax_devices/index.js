@@ -9,8 +9,9 @@ const styles = nx.loadStyle('view/novax_devices/index.css');
 const method = (method, params = []) => rpc.declare({ object: 'luci.novax_devices', method, params, expect: {} });
 const list = method('list'), progress = method('progress');
 const rename = method('rename', ['id', 'mac', 'before', 'value']);
-const change = method('policy', ['id', 'mac', 'before', 'choice']);
-const ipv6 = method('ipv6', ['id', 'mac', 'before', 'enabled', 'ports', 'dual']);
+const change = method('policy', ['id', 'mac', 'before', 'choice', 'before_route', 'route']);
+const ipv6 = method('ipv6', ['id', 'mac', 'before', 'enabled', 'ports', 'dual', 'native']);
+const routeNames = { follow: '跟随全局', all: '全量代理', split: '按规则分流' };
 const states = { online: '在线', stale: '陈旧', unknown: '待确认' };
 const reasons = {
 	absent: '未安装 PassWall。', disabled: 'PassWall 已关闭，当前不下发代理策略。',
@@ -21,6 +22,7 @@ const reasons = {
 	identity: '需要在主 LAN 确认当前源 MAC。仅有租约、绑定、其他 VLAN 或链路地址时不可下发。',
 	port: '请输入 1 至 65535 的端口号，多个端口用逗号分隔。同一协议的端口不可重复。',
 	sync6: 'IPv6 已保存，运行状态未确认。请重新应用并检查「IPv6 与 DNS」。',
+	endpoint: '全量代理需要有效的代理节点或 URLTest 组。分流节点须有明确的默认代理出口。',
 	missing: '所选节点已失效，请重新选择或恢复继承。', name: '请使用不超过 72 字节的名称，不能包含控制符或尖括号。',
 	changed: '设备或配置已变化，请刷新后重试。', busy: '正在处理其他更改，请稍后重试。',
 	storage: '未能安全保存配置，请检查可用空间。', read: '暂时无法读取设备数据。',
@@ -59,9 +61,10 @@ function policyName(r, proxy) {
 	const p = r.policy;
 	if (p.missing) return '节点失效';
 	if (p.choice === 'direct') return '直连';
-	if (p.choice !== 'inherit') return proxy.nodes.find(n => n.id === p.choice)?.label || '节点失效';
+	const mode = p.route && p.route !== 'follow' ? ' · ' + routeNames[p.route] : '';
+	if (p.choice !== 'inherit') return (proxy.nodes.find(n => n.id === p.choice)?.label || '节点失效') + mode;
 	if (p.external) return '外部 ACL';
-	return proxy.active ? '继承全局' : '未单独设置';
+	return (proxy.active || mode ? '继承全局' : '未单独设置') + mode;
 }
 function addresses(r, now) {
 	const out = [], group = new Map();
@@ -137,7 +140,8 @@ return view.extend({
 			const v = r.ipv6, panel = E('section', { 'class': 'nd-ipv6' });
 			const detail = E('div', {}, [E('h4', {}, ['公网 IPv6']), E('strong', {}, [publicStatus(r, data)])]);
 			for (const ip of v.addresses) detail.append(field('bdi', 'nd-value', ip));
-			detail.append(small(v.dual ? '出站范围为所有公网 IPv6 目标，仍按设备分流。' : '默认只允许访问 IPv6 白名单目标。'));
+			detail.append(small(v.dual ? '允许访问白名单外的公网 IPv6。' : '默认只允许访问 IPv6 白名单目标。'));
+			if (v.native) detail.append(small('IPv6 原生直连已开启，对端可见设备公网 IPv6。'));
 			panel.append(detail);
 			if (ro || (!r.can_target && !v.enabled)) {
 				detail.append(small(ro ? '允许入站 · ' + (v.ports.join('、') || '无') : reasons.identity));
@@ -150,6 +154,9 @@ return view.extend({
 				nx.line('允许访问白名单外的公网 IPv6', dual),
 				small('开启后，普通域名可返回 A 和 AAAA，也可访问直接获得的公网 IPv6 地址。强制 IPv6 和原有分流仍生效。直连时对端可见设备公网地址。')
 			]);
+			const native = nx.input(id + '-native6', !!v.native, 'checkbox');
+			outbound.append(nx.line('IPv6 原生直连', native),
+				small('只对已获准的原生 IPv6 生效，优先于代理模式。对端可见设备真实公网 IPv6。IPv4 和局部 FakeIP 保留原策略，入站端口不变。'));
 			detail.append(outbound);
 			if (!r.can_target) detail.append(small('当前只能撤销授权或移除端口。'));
 			const fields = E('div', { 'class': 'nd-ports' }, [E('h4', {}, ['允许公网入站的端口'])]);
@@ -165,6 +172,7 @@ return view.extend({
 			function display() {
 				fields.hidden = outbound.hidden = !toggle.checked;
 				dual.disabled = !r.can_target && !v.dual;
+				native.disabled = (!r.can_target || r.policy.external) && !v.native;
 				off.hidden = toggle.checked || !v.enabled;
 			}
 			toggle.onchange = display;
@@ -187,7 +195,7 @@ return view.extend({
 				}
 				writing = save.disabled = true;
 				try {
-					const res = await ipv6(r.id, r.mac, v.before, toggle.checked, ports, toggle.checked && dual.checked);
+					const res = await ipv6(r.id, r.mac, v.before, toggle.checked, ports, toggle.checked && dual.checked, toggle.checked && native.checked);
 					if (!res.ok && res.error !== 'sync6') return nx.report(feedback, reasons[res.error] || reasons.storage, true);
 					writing = false;
 					await update(true);
@@ -235,7 +243,7 @@ return view.extend({
 			}
 			const box = E('section', { 'class': 'nd-policy' }, [E('h4', {}, ['此设备分流'])]);
 			if (p.issue || p.missing) box.append(small(reasons[p.missing ? 'missing' : p.issue] || '当前不可用'));
-			if ((ro || !proxy.installed || (p.issue && p.choice === 'inherit'))) {
+			if ((ro || !proxy.installed || (p.issue && p.choice === 'inherit' && p.route === 'follow'))) {
 				box.append(E('strong', {}, [policyName(r, proxy)]));
 			} else {
 				const choices = E('select', { 'aria-label': '此设备分流' }, [E('option', { value: 'inherit' }, ['继承全局'])]);
@@ -244,40 +252,54 @@ return view.extend({
 					if (p.issue && n.id !== p.choice) continue;
 					choices.append(E('option', { value: n.id }, [(n.shunt ? '分流 · ' : '节点 · ') + n.label]));
 				}
-				if (p.missing) choices.append(E('option', { value: p.choice, disabled: '' }, ['节点已失效']));
+				if (p.missing && !Array.from(choices.options).some(o => o.value === p.choice)) choices.append(E('option', { value: p.choice, disabled: '' }, ['节点已失效']));
 				choices.value = p.choice;
+				const mode = E('select', { 'aria-label': '此设备代理模式' });
+				for (const [value, text] of Object.entries(routeNames)) {
+					if (!p.issue || value === p.route || value === 'follow')
+						mode.append(E('option', { value }, [text]));
+				}
+				mode.value = p.route;
+				const help = small('');
 				const action = btn('应用策略', async () => {
-					if (writing || choices.value === p.choice) return;
-					writing = choices.disabled = action.disabled = true;
+					if (writing || (choices.value === p.choice && mode.value === p.route)) return;
+					writing = choices.disabled = mode.disabled = action.disabled = true;
 					try {
-						const res = await change(r.id, r.mac, p.choice, choices.value);
-						if (!res.ok) { writing = choices.disabled = action.disabled = false; return report(res.error || 'changed'); }
+						const res = await change(r.id, r.mac, p.choice, choices.value, p.route, mode.value);
+						if (!res.ok) { writing = choices.disabled = false; sync(); return report(res.error || 'changed'); }
 						result = null;
 						pending = r.id;
 						report('running', true);
 						await track();
 					} catch (_) {
-						writing = choices.disabled = false;
+						writing = choices.disabled = false; sync();
 						report('无法确认结果，请刷新。');
 					}
 				}, 'cbi-button-apply nx-primary');
-				const restore = btn('恢复继承', () => { choices.value = 'inherit'; sync(); }, 'cbi-button-reset');
+				const restore = btn('恢复继承', () => { choices.value = 'inherit'; mode.value = 'follow'; sync(); }, 'cbi-button-reset');
 				const hint = small('应用将重载 PassWall，现有连接可能短暂中断。');
 				function sync() {
-					action.disabled = choices.value === p.choice;
-					restore.hidden = choices.value === 'inherit';
+					const direct = choices.value === 'direct';
+					if (direct) mode.value = 'follow';
+					mode.disabled = direct;
+					action.disabled = choices.value === p.choice && mode.value === p.route;
+					restore.hidden = choices.value === 'inherit' && mode.value === 'follow';
+					help.textContent = direct ? '所选出口为直连。' : mode.value === 'all'
+						? '公网 TCP、UDP 全量代理。保留本地网络、系统 DNS 和屏蔽规则。分流节点只用其默认代理出口。代理停用或失效时阻止受管流量直连。'
+						: mode.value === 'split' ? '按直连、代理和地域规则分流。选用分流节点时由该节点处理其余目标。'
+						: '沿用全局分流设置和原有节点行为。';
 					hint.hidden = action.disabled;
 				}
-				choices.onchange = sync;
+				choices.onchange = mode.onchange = sync;
 				sync();
-				box.append(E('div', { 'class': 'nx-field' }, [choices]), E('div', { 'class': 'nd-editor nx-actions' }, [action, restore]), hint);
+				box.append(E('div', { 'class': 'nx-field' }, [nx.line('出口', choices), nx.line('代理模式', mode), help]), E('div', { 'class': 'nd-editor nx-actions' }, [action, restore]), hint);
 			}
 			if (p.inactive && !p.missing) box.append(small('已保存，尚未确认启用。'));
 			box.append(feedback);
 			if (proxy.installed) {
-				const scope = small('按主 LAN 的源 MAC 分流 IPv4 新连接、原生 IPv6 和 FakeIP 流量。系统 DNS 遵循设备的 IPv6 出站范围。');
+				const scope = small('按主 LAN 的 MAC 处理 IPv4、局部 FakeIP 和原生 IPv6。开启 IPv6 原生直连后，代理模式仅处理 IPv4 和局部 FakeIP。');
 				scope.id = id + '-scope';
-				box.querySelector('select')?.setAttribute('aria-describedby', scope.id);
+				for (const select of box.querySelectorAll('select')) select.setAttribute('aria-describedby', scope.id);
 				box.append(scope);
 			}
 			const details = E('div', { 'class': 'nd-details' }, [addresses(r, data.now), connections(r), box]);
@@ -289,7 +311,7 @@ return view.extend({
 			const devices = data.devices || [], q = search.value.trim().toLowerCase();
 			const rows = devices.filter(r => {
 				const match = { all: true, online: r.state === 'online', wireless: !!r.links.length,
-					wired: !r.links.length && !!r.ports.length, unknown: r.state !== 'online', custom: r.policy.choice !== 'inherit', public6: r.ipv6?.enabled };
+					wired: !r.links.length && !!r.ports.length, unknown: r.state !== 'online', custom: r.policy.choice !== 'inherit' || r.policy.route !== 'follow' || r.ipv6?.native, public6: r.ipv6?.enabled };
 				const text = [r.name, r.alias, r.mac, r.network, ...r.ports, ...r.addresses.map(a => a.ip),
 					...(r.ipv6?.addresses || []), ...(r.ipv6?.ports || []),
 					...r.links.map(l => l.mac), policyName(r, data.proxy)].join(' ').toLowerCase();

@@ -5,6 +5,7 @@ table inet xwrt {
 	set wan { type ifname; }
 	set public6 { type ether_addr; }
 	set dual6 { type ether_addr; }
+	set native6 { type ether_addr; }
 	# A ledger for cleanup, never a source of permission. Record temporary
 	# addresses even before NUD confirms them. Allocation failure falls
 	# through to the ordinary destination checks.
@@ -22,7 +23,29 @@ table inet xwrt {
 	set hijack_dns { type inet_service; elements = { 53 }; }
 	set block_dot { type inet_service; elements = { 853 }; }
 
+	# Only a permitted, original public flow can receive the temporary
+	# native-route bit. It cannot be restored from a conntrack mark.
+	chain native_mark {
+		meta mark set meta mark | 0x00800000 counter return
+	}
+
+	# The dual-stack branch has already recorded this source. Avoid a
+	# second dynamic insertion on every native packet.
+	chain dual_route {
+		meta l4proto { tcp, udp } ether saddr @native6 goto native_mark
+	}
+
+	chain native_route {
+		add @dual6_seen { ether saddr . ip6 saddr } goto native_mark
+		counter drop
+	}
+
+	chain permitted6 {
+		ct direction original meta l4proto { tcp, udp } ip6 daddr 2000::/3 ether saddr @native6 goto native_route
+	}
+
 	chain lan6 {
+		meta mark & 0x00800000 != 0 meta mark set meta mark & 0xff7fffff
 		ether saddr @public6 ip6 saddr @lan64 ip6 saddr != @candidates6 add @candidates6 { ip6 saddr }
 		ether saddr @public6 ip6 saddr :: icmpv6 type nd-neighbor-solicit icmpv6 taddr @lan64 add @candidates6 { icmpv6 taddr }
 		ip6 daddr { fc00::/7, fe80::/10, ff00::/8 } return
@@ -37,9 +60,9 @@ table inet xwrt {
 		ct direction reply counter drop
 		# Still subject to the PassWall prerouting hooks and fw4. Never
 		# admit replies, untracked traffic or a source outside the live PD.
-		ct direction original ether saddr @dual6 ip6 daddr 2000::/3 add @dual6_seen { ether saddr . ip6 saddr } counter return
-		ip6 daddr @ipv6_allow_static return
-		ether saddr . ip6 daddr @ipv6_allow_dyn return
+		ct direction original ether saddr @dual6 ip6 daddr 2000::/3 add @dual6_seen { ether saddr . ip6 saddr } counter goto dual_route
+		ip6 daddr @ipv6_allow_static goto permitted6
+		ether saddr . ip6 daddr @ipv6_allow_dyn goto permitted6
 		counter drop
 	}
 
@@ -80,6 +103,8 @@ table inet xwrt {
 
 	chain local_fake {
 		type filter hook prerouting priority -149; policy accept;
+		# The guard may be absent when the service is explicitly off.
+		meta nfproto ipv6 iifname @lan meta mark & 0x00800000 != 0 meta mark set meta mark & 0xff7fffff
 		ip daddr 198.18.0.0/16 meta l4proto { tcp, udp } th dport @hijack_dns return
 		ip daddr 198.18.0.0/16 iifname @lan meta mark != 0x50005731 meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:15064 meta mark set 0x04000000 accept
 	}

@@ -4,12 +4,17 @@
 START=17
 
 start() {
-	local enabled lan direct=""
+	local enabled lan direct="" full disabled="" force_rules="" action acl
 	enabled="$(uci -q get passwall.@global[0].enabled)" || return 1
 	# During a cold start or rebuild, an explicitly direct device is safe
 	# to release unless an external ACL could override it. Device rules
 	# alone are dormant when the default PassWall profile is disabled.
-	if [ "$(uci -q get passwall.@global[0].acl_enable)" = 1 ]; then
+	acl="$(uci -q get passwall.@global[0].acl_enable)"
+	action='counter drop'
+	if [ "$enabled" = 1 ] && [ "$acl" = 1 ] && [ "$(uci -q get passwall.@global[0].client_proxy)" = 1 ]; then
+		action='meta mark set meta mark | 0x00400000'
+	fi
+	if [ "$acl" = 1 ]; then
 		direct="$(uci -q show passwall | awk -F '[.=]' '
 			$3 == "acl_rule" { acl[$2] = 1 }
 			$3 ~ /^(enabled|novax_owner|mode|sources|interface)$/ {
@@ -29,22 +34,64 @@ start() {
 			}')" || return 1
 		if [ "$direct" = external ]; then enabled=1; direct=""; fi
 	fi
-	if [ "$enabled" = 0 ]; then
+	# A saved full-proxy requirement remains in force if PassWall stops
+	# or is explicitly disabled. Its owner can still restore inheritance.
+	full="$(uci -q show passwall | awk -F '[.=]' '
+		$3 == "acl_rule" { acl[$2] = 1 }
+		$3 ~ /^(enabled|novax_owner|novax_route|mode|sources|interface)$/ {
+			gsub(/\047/, "", $4)
+			v[$2,$3] = $4
+		}
+		END {
+			for (id in acl) {
+				if (v[id,"novax_owner"] != "devices_v1" || v[id,"novax_route"] != "all" ||
+				    v[id,"enabled"] != 1 || v[id,"mode"] != 1 || v[id,"interface"] != "lan") continue
+				mac = raw = v[id,"sources"]
+				if (gsub(/:/, "", raw) != 5 || raw ~ /[^0-9a-f]/ || length(raw) != 12 || "nxdev_" raw != id) continue
+				list = list (list ? ", " : "") mac
+			}
+			print list
+		}')" || return 1
+	[ "$enabled" = 1 ] || disabled=return
+	if [ "$enabled" = 0 ] && [ -z "$full" ]; then
 		nft 'destroy table inet xwrt_psw'
 		return $?
 	fi
 
 	lan="$(uci -q get network.lan.device)" || lan=br-lan
 	case "$lan" in ''|*[!a-zA-Z0-9_.-]*) return 1 ;; esac
+	if [ -n "$full" ]; then
+		# Stamp only public TCP/UDP on this LAN. PSW_RULE replaces the
+		# temporary bit with its exact TProxy mark. A return, missing
+		# listener path or absent classifier must not become direct.
+		force_rules="chain required {
+			type filter hook prerouting priority -155; policy accept;
+			iifname != \"$lan\" return
+			ether saddr != { $full } return
+			meta l4proto != { tcp, udp } return
+			ct direction reply return
+			meta nfproto ipv6 meta mark & 0x00800000 != 0 return
+			fib daddr type { local, broadcast, multicast } return
+			fib daddr oifname \"$lan\" return
+			th dport 53 return
+			ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return
+			ip6 daddr { fc00::/7, fe80::/10, ff00::/8 } return
+			$action
+		}"
+	fi
 	# PassWall publishes the temporary skb bit in the same nft transaction
 	# as its classifiers. Consume it before the local FakeIP TProxy (-149).
 	# A lost policy route must never let a marked socket reach the forward path.
 	nft -f - <<-NFT
 	destroy table inet xwrt_psw
 	table inet xwrt_psw {
+		$force_rules
 		chain classified {
 			type filter hook prerouting priority -150; policy accept;
 			iifname != "$lan" return
+			meta nfproto ipv6 ct direction original meta mark & 0x00800000 != 0 counter return
+			meta mark & 0x00400000 != 0 counter drop
+			$disabled
 			meta mark & 0x08000000 != 0 meta mark set meta mark & 0xf7ffffff return
 			meta mark 0x50005731 return
 			meta l4proto != { tcp, udp } return

@@ -32,12 +32,13 @@ ip netns exec isp dnsmasq -k -C /dev/null --port=1053 --no-resolv --address=/#/1
 # separate isolated target for forwarding so their set entries cannot leak
 # into the measurement. Count both the SOCKS entrance and final HTTPS hop.
 ip -n isp addr add 11.0.9.9/32 dev lo
+# Count new connections, excluding delayed FINs and ACKs from a previous test.
 ip netns exec isp nft add table inet lab
 ip netns exec isp nft 'add chain inet lab input { type filter hook input priority filter; policy accept; }'
-ip netns exec isp nft 'add rule inet lab input iifname eth3 ip daddr 198.51.100.1 tcp dport 1081 counter comment "selected"'
-ip netns exec isp nft 'add rule inet lab input iifname eth3 ip daddr 11.0.9.9 tcp dport 443 counter comment "direct"'
-ip netns exec isp nft 'add rule inet lab input iifname lo ip daddr 11.0.9.9 tcp dport 443 counter comment "tunnel"'
-ip netns exec isp nft 'add rule inet lab input iifname eth3 ip daddr 198.51.100.1 tcp dport 1080 counter comment "default"'
+ip netns exec isp nft 'add rule inet lab input iifname eth3 ip daddr 198.51.100.1 tcp dport 1081 tcp flags & (syn | ack) == syn counter comment "selected"'
+ip netns exec isp nft 'add rule inet lab input iifname eth3 ip daddr 11.0.9.9 tcp dport 443 tcp flags & (syn | ack) == syn counter comment "direct"'
+ip netns exec isp nft 'add rule inet lab input iifname lo ip daddr 11.0.9.9 tcp dport 443 tcp flags & (syn | ack) == syn counter comment "tunnel"'
+ip netns exec isp nft 'add rule inet lab input iifname eth3 ip daddr 198.51.100.1 tcp dport 1080 tcp flags & (syn | ack) == syn counter comment "default"'
 ip netns exec isp nft 'add rule inet lab input iifname eth3 ip daddr 11.0.9.9 udp dport 1053 counter comment "udp-direct"'
 ip netns exec isp nft 'add rule inet lab input iifname lo ip daddr 11.0.9.9 udp dport 1053 counter comment "udp-node"'
 count_flow() {
@@ -74,7 +75,7 @@ see_both() {
 set_client() {
 	local m="02:00:00:00:20:$1" status
 	see_both
-	ubus call luci.novax_devices policy "{\"id\":\"br-lan/$m\",\"mac\":\"$m\",\"before\":\"$2\",\"choice\":\"$3\"}" |
+	ubus call luci.novax_devices policy "{\"id\":\"br-lan/$m\",\"mac\":\"$m\",\"before\":\"$2\",\"choice\":\"$3\",\"before_route\":\"${5:-follow}\",\"route\":\"${6:-follow}\"}" |
 		jsonfilter -e '@.ok' |grep -qx true
 	for _ in $(seq 1 160); do
 		status=$(ubus call luci.novax_devices progress | jsonfilter -e '@.phase')
@@ -234,10 +235,106 @@ if [ "$1" = first ]; then
 	set_client 04 labshunt labnode applied
 	test_flow peer5 default
 	passed devices-shunt
+
+	# Use independent ISP-side counters, including UDP. A SOCKS direct
+	# outbound would loop back on the ISP, unlike a real wire packet.
+	route6() {
+		see_both
+		ubus -t 15 call luci.novax_devices ipv6 \
+			"{\"id\":\"br-lan/$client_mac\",\"mac\":\"$client_mac\",\"before\":\"$1\",\"enabled\":true,\"ports\":[],\"dual\":$2,\"native\":$3}" |
+			jsonfilter -e '@.ok' |grep -qx true
+	}
+	step devices-route
+	# 3fff::/20 and 2001:db8::/32 are in PassWall’s reserved LAN list.
+	# This global-scope test address exists only on the isolated ISP.
+	target6=2001:db9:be::9
+	ip -n isp -6 addr add "$target6/128" dev lo
+	for tuple in wire:eth3 relay:lo; do
+		for proto in tcp:443 udp:1053; do
+			flags=''
+			[ "$proto" != tcp:443 ] || flags='tcp flags & (syn | ack) == syn'
+			ip netns exec isp nft "add rule inet lab input iifname ${tuple#*:} ip6 daddr $target6 ${proto%:*} dport ${proto#*:} $flags counter comment \"v6-${tuple%:*}-${proto%:*}\""
+		done
+	done
+	test6() {
+		local p="$1" other=wire tcp udp x y
+		[ "$p" != wire ] || other=relay
+		tcp=$(count_flow "v6-$p-tcp")
+		udp=$(count_flow "v6-$p-udp")
+		x=$(count_flow "v6-$other-tcp")
+		y=$(count_flow "v6-$other-udp")
+		step "devices-$p-tcp"
+		ip netns exec client curl --noproxy '*' -6 -fsS -m8 -o /dev/null --resolve "connect.rom.miui.com:443:[$target6]" https://connect.rom.miui.com/generate_204
+		test "$(count_flow "v6-$p-tcp")" -gt "$tcp"
+		test "$(count_flow "v6-$other-tcp")" -eq "$x"
+		step "devices-$p-udp"
+		ip netns exec client dig -6 +short +tries=1 +time=8 -p 1053 @"$target6" fixture.example.org A |grep -qx '11.0.0.1'
+		test "$(count_flow "v6-$p-udp")" -gt "$udp"
+		test "$(count_flow "v6-$other-udp")" -eq "$y"
+	}
+	route6 1/ true false
+	set_client 02 direct labnode applied follow all
+	nft add element inet passwall psw_white '{ 11.0.9.9 }'
+	nft add element inet passwall psw_white6 "{ $target6 }"
+	test_flow client selected
+	test_udp client udp-node
+	test_flow peer5 direct
+	test6 relay
+	# Stop only the proxy in the disposable seven-NIC QEMU guest.
+	step devices-full-off
+	direct_before=$(count_flow direct)
+	tunnel_before=$(count_flow tunnel)
+	/etc/init.d/passwall stop
+	nft list chain inet xwrt_psw required | grep -F "$client_mac"
+	if ip netns exec client curl --noproxy '*' -4 -fsS -m2 -o /dev/null \
+		--resolve connect.rom.miui.com:443:11.0.9.9 https://connect.rom.miui.com/generate_204; then exit 1; fi
+	test "$(count_flow direct)" -eq "$direct_before"
+	test "$(count_flow tunnel)" -eq "$tunnel_before"
+	/etc/init.d/passwall start
+	step devices-full-restored
+	nft add element inet passwall psw_white '{ 11.0.9.9 }'
+	nft add element inet passwall psw_white6 "{ $target6 }"
+	test_flow client selected
+	test6 relay
+	passed devices-full
+	step devices-native
+	route6 dual/ true true
+	nft get element inet xwrt native6 "{ $client_mac }"
+	test6 wire
+	/usr/sbin/xwrt-ipv6 sync
+	/etc/init.d/firewall reload
+	test6 wire
+	test_flow client selected
+	test_udp client udp-node
+	test_flow peer6 direct
+	test -z "$(ip -n manual -6 route show default)"
+	route6 native/dual/ true false
+	test6 relay
+	passed devices-native
+	step devices-split
+	nft delete element inet passwall psw_white '{ 11.0.9.9 }'
+	nft delete element inet passwall psw_white6 "{ $target6 }"
+	set_client 02 labnode inherit applied all split
+	nft add element inet passwall psw_white '{ 11.0.9.9 }'
+	nft add element inet passwall psw_white6 "{ $target6 }"
+	test_flow client direct
+	test_udp client udp-direct
+	test6 wire
+	nft delete element inet passwall psw_white6 "{ $target6 }"
+	nft add element inet passwall psw_black6 "{ $target6 }"
+	route6 dual/ true true
+	test6 wire
+	test_flow client direct
+	nft delete element inet passwall psw_white '{ 11.0.9.9 }'
+	nft delete element inet passwall psw_black6 "{ $target6 }"
+	route6 native/dual/ false false
+	set_client 02 inherit direct applied split follow
+	test "$(uci get passwall.@global[0].node)" = novax_auto
+	passed devices-split
 	step devices-rollback
 	# Inject one failed postcondition in this disposable VM only.
 	cp /usr/share/novax-devices/apply.uc /tmp/verify-original
-	sed -i '/^function verify(m, choice, lan, expect_dns, prior) {/a\	if (choice == "direct" && m == "02:00:00:00:20:04") return false;' /usr/share/novax-devices/apply.uc
+	sed -i '/^function verify(m, choice, lan, expect_dns, prior, route) {/a\	if (choice == "direct" && m == "02:00:00:00:20:04") return false;' /usr/share/novax-devices/apply.uc
 	set_client 04 labnode direct restored
 	cp /tmp/verify-original /usr/share/novax-devices/apply.uc
 	test "$(uci get passwall.nxdev_020000002004.node)" = labnode

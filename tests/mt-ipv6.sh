@@ -320,6 +320,11 @@ if normal ping -6 -qc1 -W1 3fff:0:100::3; then exit 1; fi
 if pw 'get element inet xwrt ipv6_allow_dyn { 02:00:00:00:00:01 . 3fff:0:100::3 }' >/dev/null 2>&1; then exit 1; fi
 native ip -6 addr add 2001:db8:1::bb/64 dev lan nodad
 native ping -6 -I 2001:db8:1::bb -qc2 -W1 3fff:0:100::3
+# Renewal with a live privacy address must keep the current /64 usable.
+sync_policy
+sync_policy
+native ping -6 -I 2001:db8:1::bb -qc1 -W1 3fff:0:100::3
+echo 'PASS repeat sync while dual-stack permission is in use'
 pw 'get element inet xwrt dual6_seen { 02:00:00:00:00:01 . 2001:db8:1::bb }'
 isp python3 tmp/peer.py listen 3fff:0:100::3 & peer=$!
 sleep .2
@@ -331,6 +336,41 @@ if pw 'get element inet xwrt dual6_seen { 02:00:00:00:00:01 . 2001:db8:1::bb }' 
 native ping -6 -qc1 -W1 3fff:0:100::2
 test "$(scope_query native dual A +notcp)" = 11.0.9.9
 echo 'PASS explicit dual stack, separate device, temporary source, TCP/UDP, forced family and narrowing'
+# Observe the temporary routing bit exactly where PassWall receives it.
+# Check that neither a source address alone nor the native option can
+# expand the destination policy. The bit must be gone before forwarding.
+has_native() { pw 'get element inet xwrt native6 { 02:00:00:00:00:01 }' >/dev/null 2>&1; }
+if has_native; then exit 1; fi
+router /sbin/uci set novax_devices.nxdev_020000000001.native6=1
+router /sbin/uci commit novax_devices
+sync_policy
+has_native
+test -z "$(scope_query native dual AAAA +notcp)"
+pw 'add chain inet passwall observe { type filter hook prerouting priority -151; policy accept; }'
+pw 'add rule inet passwall observe iifname br-lan meta mark & 0x00800000 != 0 ip6 daddr 3fff:0:100::2 meta l4proto tcp counter comment "native-tcp"'
+pw 'add rule inet passwall observe iifname br-lan meta mark & 0x00800000 != 0 ip6 daddr 3fff:0:100::2 meta l4proto udp counter comment "native-udp"'
+pw 'add rule inet passwall observe iifname br-lan meta mark & 0x00800000 != 0 ip6 daddr 3fff:0:100::3 counter comment "unlisted"'
+pw 'add chain inet passwall after_route { type filter hook forward priority -10; policy accept; }'
+pw 'add rule inet passwall after_route iifname br-lan meta mark & 0x00800000 != 0 counter drop'
+isp python3 tmp/peer.py listen 3fff:0:100::2 & peer=$!
+sleep .2
+native python3 tmp/peer.py 3fff:0:100::2
+wait "$peer"
+native python3 - <<'PY'
+import socket
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+    s.bind(('2001:db8:1::bb', 0))
+    for dst in ['3fff:0:100::3', '3fff:0:100::2']:
+        s.sendto(b'check', (dst, 51413))
+PY
+if normal ping -6 -qc1 -W1 3fff:0:100::2; then exit 1; fi
+pw 'list chain inet passwall observe' | grep -Eq 'packets [1-9].*"native-tcp"'
+pw 'list chain inet passwall observe' | grep -Eq 'packets [1-9].*"native-udp"'
+pw 'list chain inet passwall observe' | grep -Eq 'packets 0 bytes 0.*"unlisted"'
+pw 'list chain inet passwall after_route' | grep -q 'packets 0 bytes 0'
+pw 'get element inet xwrt dual6_seen { 02:00:00:00:00:01 . 2001:db8:1::bb }'
+router /usr/sbin/xwrt-ipv6 reroute 02:00:00:00:00:01
+echo 'PASS native limited to authorized destinations, TCP/UDP, temporary source and no mark leak'
 # Prefix handover must discard old per-client grants. The configured
 # hostname is immediately resolved again by the target worker, so test
 # a distinct old address as well as successful re-enrolment of its answer.
@@ -362,6 +402,8 @@ for attempt in {1..120}; do
 done
 native ip -6 -br addr | grep -q '2001:db8:2:'
 if portset | grep -q '2001:db8:1:'; then exit 1; fi
+has_native
+if pw 'get element inet xwrt dual6_seen { 02:00:00:00:00:01 . 2001:db8:1::bb }' >/dev/null 2>&1; then exit 1; fi
 if dynamic "$old"; then exit 1; fi
 if pw "get element inet xwrt fake_allow { $old_pair }" >/dev/null 2>&1; then exit 1; fi
 pw "get element inet xwrt fake_allow { $grant }" >/dev/null
@@ -369,6 +411,7 @@ for attempt in {1..100}; do dynamic 3fff:0:100::2 && break; sleep .1; done
 dynamic 3fff:0:100::2
 : >tmp/pd
 sync_policy
+if has_native; then exit 1; fi
 if dynamic 3fff:0:100::2; then exit 1; fi
 test -z "$(native ip -6 route show default)"
 native ping -6 -qc1 -W1 fd00:3600:be::1 >/dev/null
@@ -380,8 +423,10 @@ for attempt in {1..120}; do
 	sleep .1
 done
 native ip -6 route show default | grep 'via fe80:'
+has_native
 sed -i 's/public6 .1./public6 0/' etc/config/novax_devices
 sync_policy
+if has_native; then exit 1; fi
 test -z "$(native ip -6 route show default)"
 if portset | grep -q '51413'; then exit 1; fi
 if dynamic 3fff:0:100::2; then exit 1; fi

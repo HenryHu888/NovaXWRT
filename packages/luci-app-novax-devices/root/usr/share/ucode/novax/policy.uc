@@ -24,7 +24,7 @@ function node_name(n) {
 
 // The exact shape is our ownership boundary. If the administrator edited it
 // in PassWall, treat it as external instead of destroying their changes.
-export function rule(m, choice) {
+export function rule(m, choice, route) {
 	let direct = choice == 'direct';
 	let fields = {
 		novax_owner: 'devices_v1', remarks: section(m), enabled: '1', interface: 'lan', proxy_mode_preset: 'custom',
@@ -32,19 +32,24 @@ export function rule(m, choice) {
 		tcp_no_redir_ports: direct ? '1:65535' : '53,853',
 		udp_no_redir_ports: direct ? '1:65535' : '53,853'
 	};
-	if (!direct) fields.node = choice;
+	if (!direct) fields.node = choice == 'inherit' ? 'default' : choice;
+	if (route in [ 'all', 'split' ]) fields.novax_route = route;
 	return fields;
 }
 
 function owned(r) {
 	let m = mac(r.sources);
-	if (!m || r['.name'] != section(m) || (r.mode != '0' && !valid_id(r.node))) return;
-	let choice = r.mode == '0' ? 'direct' : r.node, expected = rule(m, choice);
+	let route = r.novax_route ?? 'follow';
+	if (!(route in [ 'all', 'split', 'follow' ]) || !m || r['.name'] != section(m)) return;
+	if (r.mode == '0' && route != 'follow') return;
+	let inherit = r.node == 'default' && route != 'follow';
+	if (r.mode != '0' && !inherit && !valid_id(r.node)) return;
+	let choice = r.mode == '0' ? 'direct' : inherit ? 'inherit' : r.node, expected = rule(m, choice, route);
 	// PassWall's package defaults fill this on the next package install.
 	if (r.proxy_mode_preset == null) delete expected.proxy_mode_preset;
 	for (let k, v in expected) if (r[k] !== v) return;
 	for (let k in r) if (substr(k, 0, 1) != '.' && expected[k] == null) return;
-	return { mac: m, choice };
+	return { mac: m, choice, route };
 }
 
 // Non-MAC sources can overlap a device after renumbering. A shared
@@ -54,13 +59,14 @@ export function inspect(c, installed, runtime) {
 	let f = c.get_all('passwall', '@global_forwarding[0]') || {};
 	let p = {
 		installed, active: g.enabled == '1', global: g.node, acl: g.acl_enable == '1',
-		ours: {}, external: {}, nodes: {}, config: g, running: runtime,
+		ours: {}, routes: {}, external: {}, nodes: {}, config: g, running: runtime,
 		issue: '', broad: false, dormant: false, foreign: 0
 	};
 	c.foreach('passwall', 'acl_rule', r => {
 		let self = owned(r);
 		if (self) {
 			p.ours[self.mac] = self.choice;
+			p.routes[self.mac] = self.route;
 			return;
 		}
 		if (r.enabled != '1') return;
@@ -83,6 +89,7 @@ export function inspect(c, installed, runtime) {
 		if (!valid_id(id) || n.type != 'sing-box' || !n.protocol || n.fakedns == '1') return;
 		let shunt = n.protocol == '_shunt';
 		let info = { id, label: node_name(n) || id, shunt };
+		if (shunt && valid_id(n.default_node)) info.fallback = n.default_node;
 		if (shunt || n.protocol == '_urltest') {
 			push(groups, info);
 		} else if (substr(n.protocol, 0, 1) != '_' && n.address &&
@@ -123,16 +130,32 @@ export function read_policy(c) {
 	return p;
 }
 
+// Separate destination policy from the egress selection. A full-proxy
+// ACL must never let a shunt select one of its direct branches.
+export function destination(p, choice, route) {
+	if (choice == 'direct' || (choice == 'inherit' && (!route || route == 'follow'))) return choice;
+	let selected = choice == 'inherit' ? p.global : choice;
+	let node = p.nodes[selected];
+	if (!node) return null;
+	if (route == 'all' && node.shunt) {
+		if (!node.fallback || !p.nodes[node.fallback] || p.nodes[node.fallback].shunt) return null;
+		return node.fallback;
+	}
+	return selected;
+}
+
 export function describe(r, p, lan) {
 	let m = r.mac, mine = lan && lan == r.dev ? p.ours[m] : null;
 	let overlap = !!(p.broad || p.external[m]);
 	for (let l in r.links) if (p.external[l.mac] || (p.ours[l.mac] && l.mac != m)) overlap = true;
 	let issue = p.issue || (overlap ? 'conflict' : p.dormant ? 'dormant' : !r.can_target ? 'identity' : '');
-	let missing = mine && mine != 'direct' && !p.nodes[mine];
+	let route = (mine && p.routes[m]) || 'follow';
+	let target = mine ? destination(p, mine, route) : null;
+	let missing = mine && !target;
 	return {
-		choice: mine || 'inherit', issue, external: overlap, missing: !!missing,
+		choice: mine || 'inherit', route, issue, external: overlap, missing: !!missing,
 		inactive: !!(mine && (p.issue || !p.acl || missing ||
-			(mine != 'direct' && p.running['ACL_' + section(m) + '_node'] != mine)))
+			(mine != 'direct' && p.running['ACL_' + section(m) + '_node'] != target)))
 	};
 }
 
@@ -140,26 +163,30 @@ export function plan(c, p, row, lan, args) {
 	let m = mac(args.mac), choice = args.choice;
 	if (!m || m != args.mac || !row || row.mac != m || row.dev != lan || args.id != row.id) return 'identity';
 	let current = describe(row, p, lan);
-	if (current.choice !== args.before || current.choice == choice) return 'changed';
+	let route = args.route || 'follow';
+	if (!(route in [ 'follow', 'split', 'all' ]) || (choice == 'direct' && route != 'follow')) return 'profile';
+	if (current.choice !== args.before || current.route !== (args.before_route || 'follow') ||
+	    (current.choice == choice && current.route == route)) return 'changed';
 	let key = section(m);
 	if (c.get('passwall', key) && !p.ours[m]) return 'conflict';
-	if (choice == 'inherit') return p.ours[m] && p.installed ? '' : 'changed';
+	if (choice == 'inherit' && route == 'follow') return p.ours[m] && p.installed ? '' : 'changed';
 	if (current.issue) return current.issue;
-	if (choice != 'direct' && (!valid_id(choice) || !p.nodes[choice])) return 'missing';
+	if (choice != 'inherit' && choice != 'direct' && (!valid_id(choice) || !p.nodes[choice])) return 'missing';
+	if (!destination(p, choice, route)) return 'endpoint';
 	return '';
 }
 
-export function stage(c, p, m, choice) {
+export function stage(c, p, m, choice, route) {
 	let key = section(m), g = p.config['.name'];
 	function set(id, k, v) { assert(c.set('passwall', id, k, v), 'write'); }
 	if (p.ours[m]) assert(c.delete('passwall', key), 'delete');
-	if (choice != 'inherit') {
+	if (choice != 'inherit' || route in [ 'split', 'all' ]) {
 		if (!p.acl) {
 			set(g, 'novax_acl_before', p.config.acl_enable == null ? 'unset' : 'off');
 			set(g, 'acl_enable', '1');
 		}
 		assert(c.set('passwall', key, 'acl_rule'), 'create');
-		for (let k, v in rule(m, choice)) set(key, k, v);
+		for (let k, v in rule(m, choice, route)) set(key, k, v);
 	} else if (length(p.ours) == 1 && p.config.novax_acl_before in [ 'unset', 'off' ]) {
 		// Never turn off independently enabled ACLs added since our first write.
 		if (!p.foreign && p.acl) {

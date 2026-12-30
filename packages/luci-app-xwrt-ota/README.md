@@ -43,7 +43,7 @@ python3 scripts/release-ota.py --key "$HOME/.config/xwrt/ota.sec" \
 
 可选参数包括 `--usign /path/to/usign`、`--notes 更新说明.txt`（UTF-8，最多 4096 字节）和 `--keep-from vYYYY.MM.DD-rN`。默认要求清空配置并单独确认。仅当两个平台自指定版本起都支持配置迁移时才传 `--keep-from`。
 
-工作流对目标版本 r4 至 r7 传入 `--keep-from v2026.12.29-r2`。r2 至 r6 可直接升级到 r7，保留配置还需通过设备端预检。[启动脚本](../../files-common/etc/uci-defaults/90-system-base) 在系统首次初始化前识别已恢复的 `imm_init` 标记，跳过会重写 LAN、WireGuard、防火墙等配置的出厂设置。后续版本需重新核对兼容范围，并同步更新[兼容性测试](../../tests/check-ota-compat.py)。
+工作流对目标版本 r4 至 r8 传入 `--keep-from v2026.12.29-r2`。r2 至 r7 可直接升级到 r8，保留配置还需通过设备端预检。[启动脚本](../../files-common/etc/uci-defaults/90-system-base) 在系统首次初始化前识别已恢复的 `imm_init` 标记，跳过会重写 LAN、WireGuard、防火墙等配置的出厂设置。后续版本需重新核对兼容范围，并同步更新[兼容性测试](../../tests/check-ota-compat.py)。
 
 3. 用相同标签创建 GitHub Release 草稿，上传下面四个附件和常规发行资料，再发布为正式 Latest。请保留固件原名，预发布版不设为 Latest。
 

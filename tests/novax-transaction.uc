@@ -24,14 +24,24 @@ function fakeRead(path) {
 	return mem[path];
 }
 function fakeWrite(path, value, limit) {
+	if (path == '/sys/kernel/debug/hnat/hnat_entry') {
+		assert(value == '8 ' + target || value == '9 10.0.0.11', 'PPE cleanup scope');
+		if (scenario == 'ppe-fail' && reloads == 1) return 0;
+	}
 	mem[path] = limit ? substr(value, 0, limit) : value;
 	return length(mem[path]);
 }
-function fakeAccess(path) { return path == '/usr/sbin/v6dns-policy-apply'; }
+function fakeAccess(path) { return path == '/usr/sbin/v6dns-policy-apply' || path == '/sys/kernel/debug/hnat/hnat_entry'; }
 function fakeRename(path, dest) { mem[dest] = mem[path]; delete mem[path]; return true; }
 function fakeUnlink(path) { delete mem[path]; }
 function fakeMkdir(path, mode) { return true; }
 function fakeSystem(cmd) {
+	if (type(cmd) == 'array') {
+		assert(join(' ', cmd) == '/usr/sbin/xwrt-ipv6 reroute ' + target ||
+			join(' ', cmd) == '/usr/sbin/xwrt6ctl revoke out4 10.0.0.11', 'only the target');
+		if (scenario == 'ct-fail' && reloads == 1) return 1;
+		return 0;
+	}
 	if (index(cmd, 'app.sh stop') >= 0 && ++stops == 1 && scenario == 'stop-fail') return 1;
 	if (index(cmd, 'app.sh start') >= 0) {
 		reloads++;
@@ -53,10 +63,10 @@ function fakeReadPolicy() {
 	ours[peer] = 'direct';
 	let external = {};
 	external[manual] = true;
-	return { global: 'main', acl: true, ours, external, nodes: {}, config: { node_socks_port: '1070' },
+	return { global: 'main', acl: true, ours, external, nodes: { route: {} }, routes: {}, config: { node_socks_port: '1070' },
 		running: { ACL_GLOBAL_node: 'main', ACL_GLOBAL_redir_port: '1041', USE_TABLES: 'nftables' } };
 }
-function fakeCollect() { return { lan: 'br-lan', devices: [ { id: 'target' } ] }; }
+function fakeCollect() { return { lan: 'br-lan', devices: [ { id: 'target', mac: target, addresses: [ { src: 'ARP', ip: '10.0.0.11' }, { src: 'DHCP', ip: '10.0.0.99' } ] } ] }; }
 function fakeRunning() {
 	return { ACL_GLOBAL_node: 'main', USE_TABLES: 'nftables', ACL_GLOBAL_redir_port: '1041',
 		ACL_nxdev_020000000101_node: 'route', ACL_nxdev_020000000101_redir_port: '11201' };

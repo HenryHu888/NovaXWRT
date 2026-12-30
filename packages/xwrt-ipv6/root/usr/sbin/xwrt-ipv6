@@ -30,6 +30,9 @@ function net64(ip) {
 	let b = iptoarr(ip);
 	return arrtoip([ ...slice(b, 0, 8), 0,0,0,0,0,0,0,0 ]);
 }
+function onlink(s, ip) {
+	return s.prefix && global_ip(ip) && net64(ip) + '/64' == s.prefix;
+}
 function valid_dev(dev) {
 	return type(dev) == 'string' && !!match(dev, /^[a-zA-Z0-9_.-]{1,15}$/);
 }
@@ -105,6 +108,7 @@ function revoke(addresses, remote) {
 // Close the gate first, then drain the source ledger. Neighbour discovery
 // may lag the first outbound packet from a privacy address. Keep entries on
 // cleanup failure so a later full sync can retry. No permission depends on it.
+let reroute = {};
 function drain(next) {
 	let f = popen('nft -j list set inet xwrt dual6_seen');
 	if (!f) return false;
@@ -116,11 +120,14 @@ function drain(next) {
 		let pair = value?.concat;
 		if (!valid_mac(pair?.[0]) || !global_ip(pair[1])) return false;
 		let m = pair[0], ip = pair[1];
-		if (next.devices?.[m]?.dual && onlink(next, ip)) continue;
+		if (!reroute[m] && (next.devices?.[m]?.dual || next.devices?.[m]?.native) && onlink(next, ip)) continue;
 		push(stale, ip);
 		push(lines, 'destroy element inet xwrt dual6_seen { ' + m + ' . ' + ip + ' }');
 	}
-	return revoke(stale, 'out') && nft(lines);
+	for (let m, addresses in reroute) push(stale, ...addresses);
+	if (!revoke(stale, 'out') || !nft(lines)) return false;
+	reroute = {};
+	return true;
 }
 
 function saved() {
@@ -163,7 +170,7 @@ function devices(c) {
 			for (let proto in (p[1] == 'both' ? ['tcp', 'udp'] : [p[1]]))
 				push(ports, proto + ' . ' + int(p[2]));
 		}
-		rows[mac] = { dual: s.outbound6 == 'dual', ports: uniq(ports), addresses: [], linklocal: '' };
+		rows[mac] = { native: s.native6 == '1', dual: s.outbound6 == 'dual', ports: uniq(ports), addresses: [], linklocal: '' };
 	});
 	return rows;
 }
@@ -210,10 +217,6 @@ const lease = 90, remember = 300, interval = 20;
 const usable = C.NUD_REACHABLE | C.NUD_STALE | C.NUD_DELAY | C.NUD_PROBE;
 let state = saved(), bindings = {}, sampled = {}, started = false;
 let published, inbound;
-
-function onlink(s, ip) {
-	return s.prefix && global_ip(ip) && net64(ip) + '/64' == s.prefix;
-}
 
 function solicit(lan, ip) {
 	// Ask Linux to resolve a missing entry or run NUD on a stale one.
@@ -345,7 +348,7 @@ function sync(full) {
 		}
 	} else {
 		next = { ...state, devices: {} };
-		for (let m, d in state.devices) next.devices[m] = { dual: d.dual, ports: d.ports, addresses: [], linklocal: '' };
+		for (let m, d in state.devices) next.devices[m] = { native: d.native, dual: d.dual, ports: d.ports, addresses: [], linklocal: '' };
 	}
 	let changed = state.prefix != next.prefix || state.lan != next.lan || state.source != next.source;
 	discover(next, changed);
@@ -354,6 +357,8 @@ function sync(full) {
 	for (let m, d in state.devices) {
 		let n = next.devices[m];
 		if (!n || changed) removed[m] = true;
+		if (full && n && (!!d.native != !!n.native || (!!d.dual && !n.dual)))
+			reroute[m] = uniq([ ...(reroute[m] || []), ...d.addresses, ...n.addresses ]);
 		if ((!n || changed || n.linklocal != d.linklocal) && d.linklocal) push(withdrawn, d.linklocal);
 		for (let ip in d.addresses) {
 			if (!n || changed || !(ip in n.addresses) || length(filter(d.ports, p => !(p in n.ports))))
@@ -381,6 +386,7 @@ function sync(full) {
 		replace_set(lines, 'lan64', next.prefix ? [next.prefix + ' timeout ' + min(next.ttl, 2592000) + 's'] : []);
 		replace_set(lines, 'public6', next.prefix ? keys(next.devices) : []);
 		replace_set(lines, 'dual6', next.prefix ? filter(keys(next.devices), m => next.devices[m].dual) : []);
+		replace_set(lines, 'native6', next.prefix ? filter(keys(next.devices), m => next.devices[m].native) : []);
 		replace_set(lines, 'ports6', uniq(wanted));
 		if (changed || !length(wanted)) push(lines, 'flush set inet xwrt candidates6');
 	}
@@ -429,7 +435,7 @@ function update(full) {
 	catch (e) {
 		warn('IPv6 policy: ', e, '\n');
 		// Do not retain an old permission snapshot after a failed edit.
-		nft(['flush set inet xwrt public6', 'flush set inet xwrt dual6', 'flush set inet xwrt inbound6', 'flush set inet xwrt lan64']);
+		nft(['flush set inet xwrt public6', 'flush set inet xwrt dual6', 'flush set inet xwrt native6', 'flush set inet xwrt inbound6', 'flush set inet xwrt lan64']);
 		let addresses = [], hosts = [];
 		for (let m, d in state.devices) {
 			if (d.linklocal) push(hosts, d.linklocal);
@@ -489,6 +495,20 @@ function daemon() {
 }
 
 switch (ARGV[0]) {
+case 'reroute':
+	if (!valid_mac(ARGV[1])) exit(2);
+	let view = saved();
+	// Route changes also cover temporary addresses not in the NDP cache.
+	// Do not revoke inbound authorizations or disturb other clients.
+	let ips = view?.devices?.[ARGV[1]]?.addresses || [];
+	let data = popen('nft -j list set inet xwrt dual6_seen');
+	let rows = json(data).nftables;
+	if (data.close() != 0 || !rows) exit(1);
+	for (let row in rows) for (let el in row?.set?.elem) {
+		let pair = (el?.elem?.val ?? el)?.concat;
+		if (pair?.[0] == ARGV[1] && global_ip(pair[1])) push(ips, pair[1]);
+	}
+	exit(revoke(ips, 'out') ? 0 : 1);
 case 'ensure': exit(ensure() ? 0 : 1);
 case 'daemon': daemon(); break;
 case 'recheck': exit(recheck() ? 0 : 1);

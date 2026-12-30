@@ -67,8 +67,11 @@ for original, replacement in {
     'plan': 'fakePlan', 'read_policy': 'fakeReadPolicy', 'running': 'fakeRunning'
 }.items():
     source = re.sub(rf'\b{original}\(', replacement + '(', source)
-check('transaction', pure(tests / 'novax-transaction.uc') + source + r"""
-for (let item in [ ['ok','applied',1], ['global','restored',2], ['dns-fail','restored',2],
+endpoint = re.search(r'^function destination\(.*?^\}', pure(module / 'policy.uc'), re.MULTILINE | re.DOTALL)
+check('transaction', pure(tests / 'novax-transaction.uc') + endpoint.group() + '\n' + source + r"""
+for (let item in [ ['ok','applied',1], ['global','restored',2],
+                   ['ppe-fail','restored',2], ['ct-fail','restored',2],
+                   ['all-fail','restored',2], ['split-fail','restored',2], ['dns-fail','restored',2],
                    ['global-tcp','restored',2], ['global-udp','restored',2], ['udp-node','restored',2],
                    ['udp-global','restored',2], ['manual','restored',2], ['dns-stale','restored',2],
                    ['start-fail','restored',2], ['stop-fail','restored',1], ['restore-fail','verify',2],
@@ -77,7 +80,8 @@ for (let item in [ ['ok','applied',1], ['global','restored',2], ['dns-fail','res
     scenario = item[0];
     stops = syncs = reloads = 0;
     mem[systemFile] = originalConfig;
-    mem[work + '/request'] = sprintf('%J', { id: 'target', mac: target, before: 'inherit', choice: 'route' });
+    mem[work + '/request'] = sprintf('%J', { id: 'target', mac: target, before: 'inherit', choice: 'route',
+        route: scenario == 'all-fail' ? 'all' : scenario == 'split-fail' ? 'split' : 'follow' });
     let outcome = apply();
     assert(outcome == item[1] && reloads == item[2], scenario + ': ' + outcome);
     assert(mem[systemFile] == (scenario == 'ok' ? originalConfig + 'applied\n' :

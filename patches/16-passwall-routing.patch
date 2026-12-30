@@ -140,14 +140,14 @@
  	local nftset_name="${1}"; shift
  	[ -n "$nftset_name" ] || return 0
  
-@@ -202,9 +204,22 @@
+@@ -202,7 +204,20 @@
  			if (first) {
  				print "\n }\n"
  			}
 -		}' | nft -f -
 +		}'
- }
- 
++}
++
 +insert_nftset() {
 +	emit_nftset "$1" | nft -f -
 +}
@@ -159,11 +159,9 @@
 +		echo "flush set $NFTABLE_NAME $1"
 +		emit_nftset "$1"
 +	} | nft -f -
-+}
-+
+ }
+ 
  dns_nftsets_need_interval() {
- 	[ "$ENABLED_DEFAULT_ACL" = "1" ] && [ "$DNS_SHUNT" = "chinadns-ng" ] && return 0
- 	[ "$ENABLED_ACLS" = "1" ] && [ -n "$(first_type chinadns-ng)" ] || return 1
 @@ -258,8 +273,12 @@
  gen_nftset() {
  	local name="$1" ip_type="$2" timeout="$3"
@@ -185,7 +183,7 @@
 -		acl_app
 +		acl_app || return 1
  		for sid in $(ls -F ${TMP_ACL_PATH} | grep '/$' | awk -F '/' '{print $1}' | grep -v 'default'); do
-+			unset mode novax_owner
++			unset mode novax_owner novax_route
  			eval "$(uci -q show "${CONFIG}.${sid}" | cut -d'.' -sf 3-)"
  
  			mode=${mode:-0}
@@ -200,7 +198,7 @@
  			[ -n "$(get_cache_var "ACL_${sid}_dns_port")" ] && dns_redirect_port=$(get_cache_var "ACL_${sid}_dns_port")
  			[ -n "$(get_cache_var "ACL_${sid}_fakedns")" ] && use_fakedns=$(get_cache_var "ACL_${sid}_fakedns")
  
-@@ -375,6 +399,28 @@
+@@ -375,6 +399,55 @@
  				shunt6_set_name_static=${NFTSET_SHUNT6_STATIC}
  				use_fakedns=${USE_FAKEDNS}
  			}
@@ -226,10 +224,37 @@
 +					fi
 +					;;
 +			esac
++
++			# Per-device mode is independent of sharing the global listener.
++			# Apply after the global-node shortcut above and before emitting
++			# either address family. Preserve global blocks and port rejects.
++			case "$sid:$novax_owner:$novax_route" in
++				nxdev_*:devices_v1:all|nxdev_*:devices_v1:split)
++					use_global_config=1
++					tcp_proxy_mode=proxy
++					udp_proxy_mode=proxy
++					tcp_redir_ports=1:65535
++					udp_redir_ports=1:65535
++					use_block_list=$USE_BLOCK_LIST
++					use_direct_list=1
++					use_proxy_list=1
++					use_gfw_list=1
++					chn_list=direct
++					if [ "$novax_route" = all ]; then
++						use_direct_list=0
++						use_proxy_list=0
++						use_gfw_list=0
++						chn_list=0
++					elif [ "$use_shunt_node" = 1 ] || [ "$(config_n_get "$(get_cache_var "ACL_${sid}_node")" protocol)" = _shunt ]; then
++						chn_list=0
++					fi
++					use_shunt_node=0
++					;;
++			esac
  
  			# 共享全局配置的 ACL 已继承防火墙的中国列表策略。
  			local shunt_geoip_exclude='^geoip:private'
-@@ -425,6 +471,7 @@
+@@ -425,6 +498,7 @@
  					_ipt_source=$(factor ${_mac} "${_ipt_source}ether saddr")
  					msg="${msg}MAC【${_mac}】，"
  					unset _mac
@@ -237,7 +262,7 @@
  				elif [ -n "$(echo ${i} | grep '^any')" ]; then
  					msg="${msg}所有设备，"
  				else
-@@ -510,6 +557,7 @@
+@@ -510,6 +584,7 @@
  					[ -n "${DIRECT_DNSMASQ_PORT}" ] && dns_redirect=${DIRECT_DNSMASQ_PORT}
  				fi
  
@@ -245,7 +270,7 @@
  				if [ -n "$dns_redirect" ]; then
  					nft "add rule $NFTABLE_NAME PSW_MANGLE ip protocol udp ${_ipt_source} udp dport 53 counter return comment \"$remarks\""
  					nft "add rule $NFTABLE_NAME PSW_MANGLE ip protocol tcp ${_ipt_source} tcp dport 53 counter return comment \"$remarks\""
-@@ -853,6 +901,7 @@
+@@ -853,6 +928,7 @@
  			}
  		fi
  	}
@@ -253,7 +278,7 @@
  }
  
  filter_haproxy() {
-@@ -971,9 +1020,8 @@
+@@ -971,9 +1047,8 @@
  		flock -x 9 || exit 1
  
  		local WAN_IP=$(get_wan_ips ip4)
@@ -264,7 +289,7 @@
  			[ "$log" = "log" ] && {
  				local wan_ip
  				for wan_ip in $WAN_IP; do
-@@ -983,9 +1031,8 @@
+@@ -983,9 +1058,8 @@
  		}
  
  		local WAN6_IP=$(get_wan_ips ip6)
@@ -275,7 +300,7 @@
  			[ "$log" = "log" ] && {
  				local wan6_ip
  				for wan6_ip in $WAN6_IP; do
-@@ -993,21 +1040,20 @@
+@@ -993,21 +1067,20 @@
  				done
  			}
  		}
@@ -302,7 +327,7 @@
  	) 9>"${LOCK_PATH}/${CONFIG}_update_lan_sets.lock"
  }
  
-@@ -1034,12 +1080,12 @@
+@@ -1034,12 +1107,12 @@
  	add_script_mwan3
  	mwan3_start
  	set_tproxy_sysctl
@@ -316,7 +341,7 @@
  	gen_nftset $NFTSET_CHN ipv4_addr "2d"
  	if [ -f $RULES_PATH/chnroute.nft ] && [ -s $RULES_PATH/chnroute.nft ] && [ $(awk 'END{print NR}' $RULES_PATH/chnroute.nft) -ge 8 ]; then
  		nft -f $RULES_PATH/chnroute.nft
-@@ -1061,7 +1107,6 @@
+@@ -1061,7 +1134,6 @@
  	gen_nftset $NFTSET_GFW6 ipv6_addr "2d"
  	gen_nftset $NFTSET_LOCAL6 ipv6_addr 0
  	gen_nftset $NFTSET_LAN6 ipv6_addr 0
@@ -324,7 +349,7 @@
  	gen_nftset $NFTSET_CHN6 ipv6_addr "2d"
  	if [ -f $RULES_PATH/chnroute6.nft ] && [ -s $RULES_PATH/chnroute6.nft ] && [ $(awk 'END{print NR}' $RULES_PATH/chnroute6.nft) -ge 8 ]; then
  		#echolog "使用缓存加载chnroute6..."
-@@ -1173,8 +1218,8 @@
+@@ -1173,8 +1245,8 @@
  	get_local_ips ip4 | insert_nftset $NFTSET_LOCAL
  	get_local_ips ip6 | insert_nftset $NFTSET_LOCAL6
  
@@ -335,7 +360,7 @@
  
  	[ -n "$ISP_DNS" ] && {
  		#echolog "处理 ISP DNS 例外..."
-@@ -1216,7 +1261,7 @@
+@@ -1216,7 +1288,7 @@
  	nft "add chain $NFTABLE_NAME PSW_DIVERT"
  	nft "flush chain $NFTABLE_NAME PSW_DIVERT"
  	# Only TCP, UDP Invalid.
@@ -344,7 +369,7 @@
  
  	nft "add chain $NFTABLE_NAME PSW_DNS"
  	nft "flush chain $NFTABLE_NAME PSW_DNS"
-@@ -1232,16 +1277,16 @@
+@@ -1232,17 +1304,17 @@
  	# for ipv4 ipv6 tproxy mark
  	nft "add chain $NFTABLE_NAME PSW_RULE"
  	nft "flush chain $NFTABLE_NAME PSW_RULE"
@@ -362,21 +387,43 @@
  	nft "add chain $NFTABLE_NAME PSW_MANGLE"
  	nft "flush chain $NFTABLE_NAME PSW_MANGLE"
 -	nft "add rule $NFTABLE_NAME PSW_MANGLE ip daddr @$NFTSET_LAN counter return"
+-	nft "add rule $NFTABLE_NAME PSW_MANGLE ip daddr @$NFTSET_VPS counter return"
 +	nft "add rule $NFTABLE_NAME PSW_MANGLE ip daddr $FAKE_IP ip daddr != @psw_fake_ready counter drop"
 +	nft "add rule $NFTABLE_NAME PSW_MANGLE ip daddr @$NFTSET_LAN ip daddr != $FAKE_IP counter return"
- 	nft "add rule $NFTABLE_NAME PSW_MANGLE ip daddr @$NFTSET_VPS counter return"
++	nft "add rule $NFTABLE_NAME PSW_MANGLE ip daddr @$NFTSET_VPS meta mark & 0x00400000 == 0 counter return"
  	nft "add rule $NFTABLE_NAME PSW_MANGLE ct direction reply counter return"
  
-@@ -1255,6 +1300,8 @@
+ 	nft "add chain $NFTABLE_NAME PSW_OUTPUT_MANGLE"
+@@ -1255,6 +1327,19 @@
  	nft "add rule $NFTABLE_NAME PSW_OUTPUT_MANGLE meta mark and 0xff == 0xff counter return"
  
  	# jump chains
 +	# Match both directions of authorized WAN-initiated sessions before DIVERT.
 +	nft 'add rule inet passwall mangle_prerouting meta nfproto ipv6 ct mark & 0x20000000 != 0 return comment "PSW_INBOUND"'
++	local lan
++	lan="$(uci -q get network.lan.device)" || lan=br-lan
++	case "$lan" in ''|*[!a-zA-Z0-9_.-]*) return 1 ;; esac
++	# The earlier XWRT hook has already checked LAN, authorized MAC,
++	# current prefix, direction and destination. Keep administrative
++	# blocks, then leave before both DIVERT and transparent listeners.
++	nft "add chain $NFTABLE_NAME PSW_NATIVE6"
++	nft "flush chain $NFTABLE_NAME PSW_NATIVE6"
++	[ "$USE_BLOCK_LIST" = 1 ] && nft_rule_dual PSW_NATIVE6 "ip6 daddr" "$NFTSET_BLOCK6" "counter reject"
++	nft "add rule $NFTABLE_NAME PSW_NATIVE6 counter accept"
++	nft "add rule $NFTABLE_NAME mangle_prerouting iifname $lan meta nfproto ipv6 ct direction original meta mark & 0x00800000 != 0 jump PSW_NATIVE6"
  	nft "add rule $NFTABLE_NAME mangle_prerouting counter jump PSW_DIVERT"
  	nft "add rule $NFTABLE_NAME mangle_prerouting ip protocol udp counter jump PSW_MANGLE"
  	[ -n "${is_tproxy}" ] && nft "add rule $NFTABLE_NAME mangle_prerouting ip protocol tcp counter jump PSW_MANGLE"
-@@ -1341,8 +1388,8 @@
+@@ -1309,7 +1394,7 @@
+ 	nft "add chain $NFTABLE_NAME PSW_MANGLE_V6"
+ 	nft "flush chain $NFTABLE_NAME PSW_MANGLE_V6"
+ 	nft "add rule $NFTABLE_NAME PSW_MANGLE_V6 ip6 daddr @$NFTSET_LAN6 counter return"
+-	nft "add rule $NFTABLE_NAME PSW_MANGLE_V6 ip6 daddr @$NFTSET_VPS6 counter return"
++	nft "add rule $NFTABLE_NAME PSW_MANGLE_V6 ip6 daddr @$NFTSET_VPS6 meta mark & 0x00400000 == 0 counter return"
+ 	nft "add rule $NFTABLE_NAME PSW_MANGLE_V6 ct direction reply counter return"
+ 
+ 	nft "add chain $NFTABLE_NAME PSW_OUTPUT_MANGLE_V6"
+@@ -1341,8 +1426,8 @@
  
  	# jump chains
  	[ "$PROXY_IPV6" = "1" ] && {
@@ -387,7 +434,7 @@
  
  		nft "add rule $NFTABLE_NAME PSW_MANGLE_V6 ip6 daddr @$NFTSET_WAN6 counter return comment \"WAN6_IP_RETURN\""
  
-@@ -1561,7 +1608,7 @@
+@@ -1561,7 +1646,7 @@
  	}
  
  	#  加载ACLS
@@ -396,7 +443,7 @@
  
  	[ -d "${TMP_IFACE_PATH}" ] && {
  		for iface in $(ls ${TMP_IFACE_PATH}); do
-@@ -1570,14 +1617,23 @@
+@@ -1570,14 +1655,20 @@
  		done
  	}
  
@@ -404,9 +451,6 @@
 -		filter_direct_node_list > /dev/null 2>&1 &
 +	# The next prerouting hook consumes this bit. An interrupted rebuild
 +	# cannot license direct traffic with partially installed ACLs.
-+	local lan
-+	lan="$(uci -q get network.lan.device)" || lan=br-lan
-+	case "$lan" in ''|*[!a-zA-Z0-9_.-]*) return 1 ;; esac
 +	# LAN clients always use the identity-aware system DNS path, including
 +	# those covered by a separate PassWall ACL with its own DNS listener.
 +	nft "insert rule $NFTABLE_NAME PSW_DNS iifname $lan return"
@@ -423,7 +467,7 @@
  }
  
  delete_nftables_batch() {
-@@ -1591,7 +1647,7 @@
+@@ -1591,7 +1682,7 @@
  		return 1
  	fi
  
@@ -432,7 +476,7 @@
  	sets="$sets $NFTSET_WAN $NFTSET_WAN6"
  	sets="$sets $NFTSET_LAN $NFTSET_LAN6"
  	sets="$sets $NFTSET_VPS $NFTSET_VPS6 psw_isp_dns psw_isp_dns6"
-@@ -1602,9 +1658,9 @@
+@@ -1602,9 +1693,9 @@
  	sets="$sets $NFTSET_CHN_STATIC $NFTSET_CHN6_STATIC"
  	#sets="$sets $NFTSET_BLACK $NFTSET_BLACK6"
  	sets="$sets $NFTSET_BLACK_STATIC $NFTSET_BLACK6_STATIC"
@@ -444,7 +488,7 @@
  	sets="$sets $NFTSET_WHITE_STATIC $NFTSET_WHITE6_STATIC"
  
  	batch=$(printf '%s\n' "$rules" | awk -v table="$NFTABLE_NAME" -v sets="$sets" -v flush_sets="$flush_sets" '
-@@ -1691,20 +1747,46 @@
+@@ -1691,20 +1782,46 @@
  
  start() {
  	[ "$ENABLED_DEFAULT_ACL" = 0 ] && [ "$ENABLED_ACLS" = 0 ] && return

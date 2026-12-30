@@ -50,7 +50,10 @@ uci() {
         use_global_config=0 tcp_no_redir_ports=$ports udp_no_redir_ports=$ports; do
         echo "$2.$field"
     done
-    [ "$mode" != 1 ] || echo "$2.node=$choice"
+    if [ "$mode" = 1 ]; then
+        echo "$2.node=$choice"
+        echo "$2.novax_route=$policy"
+    fi
 }
 config_get_type() { [ "$1" != missing ] && echo nodes; }
 config_n_get() {
@@ -58,6 +61,8 @@ config_n_get() {
         enabled) echo 1 ;;
         mode) [ "$1" = "$sid_a" ] && echo 0 || echo 1 ;;
         node) echo "$choice" ;;
+        novax_route) echo "$policy" ;;
+        default_node) echo "$fallback" ;;
         dns_redirect) echo 0 ;;
         novax_owner) echo devices_v1 ;;
         type) echo sing-box ;;
@@ -80,21 +85,29 @@ gen_nftset() { :; }
 echolog() { :; }
 run_singbox() { echo "singbox $*" >>calls; }
 nft() { echo "$*" >>rules; }
-choice=$1
+choice=$1 policy=$2 fallback=$3
+if [ "$policy" = split ]; then
+    CHN_LIST=0 USE_PROXY_LIST=0 USE_GFW_LIST=0 USE_DIRECT_LIST=0
+fi
 [ "$choice" != disabled ] || ENABLED_DEFAULT_ACL=0
 mkdir acl
 load_acl
 exit 0
 """
 
-for choice in ('node', 'shunt', 'missing', 'disabled', 'main'):
+matrix = [(node, 'follow', '') for node in ('node', 'shunt', 'missing', 'disabled', 'main')]
+matrix += [(node, mode, '') for node in ('node', 'default', 'missing') for mode in ('split', 'all')]
+matrix += [('shunt', 'all', 'node'), ('shunt', 'all', '_direct'), ('shunt', 'split', '')]
+for choice, mode, fallback in matrix:
+    selected = 'main' if choice == 'default' else fallback if choice == 'shunt' and mode == 'all' else choice
+    missing = selected in ('missing', '_direct')
     with tempfile.TemporaryDirectory() as work:
         path = Path(work)
         for prog in ['sed', 'grep', 'cut', 'awk', 'tr', 'ls', 'mkdir', 'expr', 'cat', 'md5sum', 'head']:
             (path / prog).symlink_to(shutil.which(prog))
         (path / 'rules').touch()
         (path / 'calls').touch()
-        run = subprocess.run(['/bin/bash', '--noprofile', '--norc', '-c', script, 'test', choice],
+        run = subprocess.run(['/bin/bash', '--noprofile', '--norc', '-c', script, 'test', choice, mode, fallback],
                              env={'PATH': work, 'LC_ALL': 'C'}, cwd=work, text=True, capture_output=True, check=True)
         assert not run.stderr, run.stderr
         rules = (path / 'rules').read_text()
@@ -104,11 +117,11 @@ for choice in ('node', 'shunt', 'missing', 'disabled', 'main'):
         if choice == 'disabled':
             assert not calls and 'nxdev_' not in rules
             continue
-        port = '1041' if choice == 'main' else '11201'
-        if choice == 'missing':
+        port = '1041' if selected == 'main' else '11201'
+        if missing:
             assert not calls
-        elif choice != 'main':
-            assert 'node=' + choice in calls and 'redir_port=' + port in calls, calls
+        elif selected != 'main':
+            assert 'node=' + selected in calls and 'redir_port=' + port in calls, calls
         for family, chain, protocol, suffix in [
             ('ip', 'PSW_MANGLE', 'ip protocol ', ''),
             ('ip6', 'PSW_MANGLE_V6', 'meta l4proto ', '6'),
@@ -123,19 +136,25 @@ for choice in ('node', 'shunt', 'missing', 'disabled', 'main'):
             assert not any('udp dport {443}' in line for line in direct)
             for policy in (second, [line for line in lines if 'nxdev_' not in line]):
                 reject = next(i for i, line in enumerate(policy) if 'udp dport {443} counter reject' in line)
-                assert any('@psw_white' + suffix + ' ' in line and 'return' in line for line in policy[:reject])
+                expect_white = mode != 'all' if policy is second else mode != 'split'
+                assert any('@psw_white' + suffix + ' ' in line and 'return' in line for line in policy[:reject]) == expect_white
+                assert any('@psw_block' + suffix in line and 'reject' in line for line in policy[:reject])
                 assert not any('jump PSW_RULE' in line and protocol + 'udp' in line for line in policy[:reject])
                 assert not any('tcp dport {443}' in line for line in policy)
-            white = next(line for line in second if '@psw_white' + suffix + ' ' in line and 'return' in line)
+            if mode == 'all':
+                assert all('@psw_white' not in line and '@psw_chn' not in line for line in second)
+            else:
+                white = next(line for line in second if '@psw_white' + suffix + ' ' in line and 'return' in line)
             for proto in ('tcp', 'udp'):
                 assert any(protocol + proto in line and 'return' in line for line in direct)
                 flows = [line for line in second if protocol + proto in line]
-                assert any('@psw_black' + suffix + ' ' in line for line in flows)
-                assert any('@psw_gfw' + suffix + ' ' in line for line in flows)
-                assert any('@psw_chn' + suffix + ' ' in line for line in flows) == (choice != 'shunt')
+                assert any('@psw_black' + suffix + ' ' in line for line in flows) == (mode != 'all')
+                assert any('@psw_gfw' + suffix + ' ' in line for line in flows) == (mode != 'all')
+                assert any('@psw_chn' + suffix + ' ' in line for line in flows) == (mode != 'all' and selected != 'shunt')
                 forward = next(line for line in flows if 'jump PSW_RULE' in line and 'daddr' not in line)
-                assert second.index(white) < second.index(forward)
-                if choice == 'missing':
+                if mode != 'all':
+                    assert second.index(white) < second.index(forward)
+                if missing:
                     assert not any('tproxy' in line for line in flows)
                     drop = next(line for line in flows if 'meta mark 0x50005731 counter drop' in line)
                     assert flows.index(forward) < flows.index(drop)
@@ -143,4 +162,4 @@ for choice in ('node', 'shunt', 'missing', 'disabled', 'main'):
                     assert any('tproxy ' + family + ' to :' + port in line for line in flows), flows
             default = next(line for line in lines if 'tproxy ' + family + ' to :1041' in line and 'nxdev_' not in line)
             assert lines.index(direct[0]) < lines.index(second[0]) < lines.index(default)
-print('PASS dual-stack PassWall MAC ACLs, direct/node/shunt/global, DNS, missing-node drop, disabled service')
+print('PASS dual-stack PassWall MAC ACLs, follow/all/split, direct/node/shunt/global, DNS, missing-node drop, disabled service')

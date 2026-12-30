@@ -4,7 +4,7 @@
 import { readfile, writefile, rename, mkdir, unlink, popen, access } from 'fs';
 import { cursor } from 'uci';
 import { collect } from 'novax.collect';
-import { read_policy, section, plan, stage, running } from 'novax.policy';
+import { read_policy, section, plan, stage, running, destination } from 'novax.policy';
 
 const dir = '/var/run/novax-devices-job';
 const file = '/etc/config/passwall';
@@ -98,27 +98,32 @@ function manual(prior, rules, dns, ports) {
 	return join('\n', result);
 }
 
-function rule_active(m, choice, lan, v, rules, dns, ports) {
+function rule_active(m, choice, lan, v, rules, dns, ports, route) {
 	let key = section(m);
 	if (index(dns, key) >= 0) return false;
 	let ours = filter(rules, line => index(line, 'comment "' + key + '"') >= 0);
 	if (choice == 'inherit') return !length(ours);
 	let port = v['ACL_' + key + '_redir_port'];
 	if (choice != 'direct' && (v['ACL_' + key + '_node'] != choice || !ports.tcp[port] || !ports.udp[port])) return false;
-	let ok = {};
+	let ok = {}, white = false, capture = {};
 	for (let line in ours) {
+		if (match(line, /@psw_white/)) white = true;
+		if (route == 'all' && match(line, /@psw_(white|chn|shunt)/)) return false;
 		if (index(line, 'ether saddr') < 0 || index(lc(line), m) < 0 ||
 		    (index(line, 'iifname "' + lan + '"') < 0 && index(line, 'iifname ' + lan + ' ') < 0)) return false;
 		let proto = match(line, /(ip protocol|meta l4proto) (tcp|udp)/);
 		if (!proto) continue;
+		if (index(line, 'jump PSW_RULE') >= 0 && index(line, 'daddr') < 0) capture[proto[2]] = true;
 		if (choice == 'direct' && index(line, 'tproxy') >= 0) return false;
 		if (choice == 'direct' ? index(line, 'return') >= 0 && index(line, 'dport') < 0 :
 		    forwards(line, port)) ok[proto[2]] = true;
 	}
+	if (route == 'split' && !white) return false;
+	if (route == 'all' && (!capture.tcp || !capture.udp)) return false;
 	return ok.tcp && ok.udp;
 }
 
-function verify(m, choice, lan, expect_dns, prior) {
+function verify(m, choice, lan, expect_dns, prior, route) {
 	let v = running(), c = cursor(), g = c.get('passwall', '@global[0]', 'node');
 	if (!g || g != prior.global || v.ACL_GLOBAL_node != g || v.USE_TABLES != 'nftables')
 		return false;
@@ -136,11 +141,13 @@ function verify(m, choice, lan, expect_dns, prior) {
 	if (!dns || manual(prior, both, dns, ports) !== prior.manual) return false;
 	for (let rules in both) {
 		if (!defaults(rules, v.ACL_GLOBAL_redir_port, ports) ||
-		    !rule_active(m, choice, lan, v, rules, dns, ports)) return false;
+		    !rule_active(m, choice, lan, v, rules, dns, ports, route)) return false;
 		if (!prior.acl) continue;
 		for (let other, selected in prior.ours) {
-			if (other == m || (selected != 'direct' && !prior.nodes[selected])) continue;
-			if (!rule_active(other, selected, lan, v, rules, dns, ports)) return false;
+			if (other == m) continue;
+			let target = destination(prior, selected, prior.routes?.[other]);
+			if (!target) continue;
+			if (!rule_active(other, target, lan, v, rules, dns, ports, prior.routes?.[other])) return false;
 		}
 	}
 	return true;
@@ -150,11 +157,28 @@ function activated(a, lan, dns, prior) {
 	try {
 		if (!restart(dns)) return false;
 		for (let i = 0; i < 5; i++) {
-			if (verify(a.mac, a.choice, lan, dns, prior)) return true;
+			if (verify(a.mac, destination(prior, a.choice, a.route), lan, dns, prior, a.route)) return true;
 			sleep(1000);
 		}
 	} catch (e) {}
 	return false;
+}
+
+// New paths must not inherit hardware entries or conntrack marks from
+// old device policy. Limit cleanup to this MAC and its observed sources.
+function reroute(row) {
+	let ips = [];
+	for (let addr in row.addresses)
+		if (addr.src == 'ARP' && length(iptoarr(addr.ip)) == 4) push(ips, addr.ip);
+	if (length(ips) && system(['/usr/sbin/xwrt6ctl', 'revoke', 'out4', ...uniq(ips)]) != 0) return false;
+	if (system(['/usr/sbin/xwrt-ipv6', 'reroute', row.mac]) != 0) return false;
+	let hnat = '/sys/kernel/debug/hnat/hnat_entry';
+	if (access(hnat)) {
+		// The translated WAN half need not contain the client's MAC.
+		for (let cmd in [ '8 ' + row.mac, ...map(uniq(ips), ip => '9 ' + ip) ])
+			if (writefile(hnat, cmd) != length(cmd)) return false;
+	}
+	return true;
 }
 
 function apply() {
@@ -185,16 +209,22 @@ function apply() {
 	if (!mkdir(dir + '/delta', 0700) || writefile(dir + '/passwall', original) != length(original)) return 'storage';
 	let staged = cursor(dir, dir + '/delta', '');
 	assert(staged.load('passwall'), 'copy');
-	stage(staged, p, a.mac, a.choice);
+	stage(staged, p, a.mac, a.choice, a.route);
 	let proposed = readfile(dir + '/passwall');
 	if (!proposed || !install(original, proposed)) return 'changed';
 	// Removal is also available while the service is disabled. Never start it.
-	if (!loaded) return 'saved';
-	if (activated(a, snap.lan, dns, p)) return readfile(file) === proposed ? 'applied' : 'concurrent';
+	let guard = '/etc/init.d/xwrt-passwall-guard start';
+	if (!loaded) {
+		if (system(guard) == 0 && reroute(row)) return 'saved';
+		if (!install(proposed, original)) return 'concurrent';
+		return system(guard) == 0 ? 'restored' : 'verify';
+	}
+	if (activated(a, snap.lan, dns, p) && reroute(row))
+		return readfile(file) === proposed ? 'applied' : 'concurrent';
 	// An unrelated editor must win over the rollback.
 	if (!install(proposed, original)) return 'concurrent';
-	let before = p.acl && (a.before == 'direct' || p.nodes[a.before]) ? a.before : 'inherit';
-	let restored = activated({ mac: a.mac, choice: before }, snap.lan, dns, p);
+	let before = p.acl && p.ours[a.mac] ? p.ours[a.mac] : 'inherit';
+	let restored = activated({ mac: a.mac, choice: before, route: p.routes?.[a.mac] }, snap.lan, dns, p) && reroute(row);
 	return readfile(file) !== original ? 'concurrent' : restored ? 'restored' : 'verify';
 }
 

@@ -189,6 +189,22 @@ let preserved = sprintf('%J', rules[section(a)]);
 assert(!choose(phone, 'route') && !choose(phone, 'edge'), 'shunt and pinned node');
 assert(rules[section(mld)].sources == mld && !rules[section(l5)], 'only the routed MAC');
 assert(sprintf('%J', rules[section(a)]) == preserved && g.node == 'auto', 'other device and global unchanged');
+function changeRoute(choice, route, before, before_route) {
+	let p = read();
+	let err = plan(u, p, phone, dev, { mac: phone.mac, id: phone.id, choice, before, route, before_route });
+	if (!err) stage(u, p, phone.mac, choice, route);
+	return err;
+}
+assert(changeRoute('direct', 'all', 'edge') == 'profile', 'reject contradictory policy');
+assert(changeRoute('route', 'all', 'edge') == 'endpoint', 'reject direct or missing default');
+nodes[2].default_node = 'auto';
+assert(destination(read(), 'route', 'all') == 'auto', 'shunt with URLTest fallback');
+assert(!changeRoute('inherit', 'all', 'edge'), 'all via global exit');
+assert(rules[section(mld)].node == 'default' && read().routes[mld] == 'all', 'track global exit');
+assert(changeRoute('inherit', 'split', 'inherit') == 'changed', 'reject stale mode');
+assert(!changeRoute('inherit', 'split', 'inherit', 'all') && g.node == 'auto', 'only mode changes');
+assert(!changeRoute('edge', 'follow', 'inherit', 'split') && !rules[section(mld)].novax_route, 'legacy shape');
+
 nodes = filter(nodes, n => n['.name'] != 'edge');
 assert(describe(phone, read(), dev).missing, 'lost node');
 assert(!choose(phone, 'inherit') && !choose(laptop, 'inherit') && g.acl_enable == '0' && !length(rules), 'reversible');

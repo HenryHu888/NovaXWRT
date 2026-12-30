@@ -2,7 +2,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=xwrt-ipv6
-PKG_RELEASE:=7
+PKG_RELEASE:=8
 PKG_BUILD_FLAGS:=lto gc-sections
 PKG_ASLR_PIE_REGULAR:=1
 PKG_LICENSE:=GPL-2.0-only

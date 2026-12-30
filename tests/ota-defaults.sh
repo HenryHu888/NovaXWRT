@@ -136,6 +136,8 @@ for target in mt3600be x86_64; do
 			if [ "$mode" = --uci ]; then
 				test "$(native_uci get novax_devices.nxdev_020000000010.public6)" = 1
 				if native_uci -q get novax_devices.nxdev_020000000010.outbound6; then exit 1; fi
+				if native_uci -q get novax_devices.nxdev_020000000010.native6; then exit 1; fi
+				if native_uci -q show passwall | grep -q '\.novax_route='; then exit 1; fi
 				test "$(native_uci get novax_devices.nxdev_020000000010.inbound6)" = both:55555
 				test "$(native_uci get network.wg0.disabled)" = 0
 				test "$(native_uci get network.wan.proto)" = pppoe

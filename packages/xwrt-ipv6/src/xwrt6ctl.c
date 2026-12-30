@@ -69,7 +69,7 @@ struct revoke {
 	struct nfct_handle *delete;
 	struct in6_addr *local;
 	struct in6_addr remote;
-	int count, specific, both, failed;
+	int count, specific, both, failed, ipv4;
 };
 
 static int remove_flow(enum nf_conntrack_msg_type type, struct nf_conntrack *ct, void *data)
@@ -78,6 +78,25 @@ static int remove_flow(enum nf_conntrack_msg_type type, struct nf_conntrack *ct,
 	const struct in6_addr *src = nfct_get_attr(ct, ATTR_ORIG_IPV6_SRC);
 	const struct in6_addr *dst = nfct_get_attr(ct, ATTR_ORIG_IPV6_DST);
 	(void)type;
+	if (r->ipv4) {
+		const void *src4 = nfct_get_attr(ct, ATTR_ORIG_IPV4_SRC);
+		const uint8_t *dst4 = nfct_get_attr(ct, ATTR_ORIG_IPV4_DST);
+		/* Leave local management, LAN and broadcast traffic alone. */
+		if (!dst4 || !dst4[0] || dst4[0] == 10 || dst4[0] == 127 || dst4[0] >= 224 ||
+		    (dst4[0] == 100 && (dst4[1] & 192) == 64) ||
+		    (dst4[0] == 169 && dst4[1] == 254) ||
+		    (dst4[0] == 172 && (dst4[1] & 240) == 16) ||
+		    (dst4[0] == 192 && dst4[1] == 168))
+			return NFCT_CB_CONTINUE;
+		if (src4)
+			for (int i = 0; i < r->count; i++) {
+				if (memcmp(src4, &r->local[i], sizeof(struct in_addr))) continue;
+				if (nfct_query(r->delete, NFCT_Q_DESTROY, ct) < 0 && errno != ENOENT)
+					r->failed = 1;
+				break;
+			}
+		return NFCT_CB_CONTINUE;
+	}
 	if (!src || !dst || (r->specific && !IN6_ARE_ADDR_EQUAL(dst, &r->remote)))
 		return NFCT_CB_CONTINUE;
 	for (int i = 0; i < r->count; i++) {
@@ -96,14 +115,16 @@ static int revoke(int argc, char **argv)
 	struct revoke r = { .count = argc - 3, .both = !strcmp(argv[2], "*") };
 	r.specific = !r.both && strcmp(argv[2], "out");
 	struct nfct_handle *read;
-	uint8_t family = AF_INET6;
+	r.ipv4 = !strcmp(argv[2], "out4");
+	uint8_t family = r.ipv4 ? AF_INET : AF_INET6;
+	if (r.ipv4) r.specific = 0;
 	if (r.specific && inet_pton(AF_INET6, argv[2], &r.remote) != 1)
 		return 2;
 	r.local = calloc(r.count, sizeof(*r.local));
 	if (!r.local)
 		return 1;
 	for (int i = 0; i < r.count; i++)
-		if (inet_pton(AF_INET6, argv[i + 3], &r.local[i]) != 1)
+		if (inet_pton(family, argv[i + 3], &r.local[i]) != 1)
 			return 2;
 	read = nfct_open(CONNTRACK, 0);
 	r.delete = nfct_open(CONNTRACK, 0);

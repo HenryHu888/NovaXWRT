@@ -5,7 +5,7 @@
  PKG_NAME:=luci-app-passwall
  PKG_VERSION:=26.12.26
 -PKG_RELEASE:=1
-+PKG_RELEASE:=5
++PKG_RELEASE:=6
  PKG_PO_VERSION:=$(PKG_VERSION)
  
  PKG_CONFIG_DEPENDS:= \
@@ -283,7 +283,7 @@
  }
  
  get_direct_dns_mode() {
-@@ -1456,6 +1495,23 @@
+@@ -1456,8 +1495,42 @@
  		chinadns_port=11500
  		for sid in $items; do
  			[ "$(config_n_get $sid enabled)" = "1" ] || continue
@@ -298,6 +298,22 @@
 +					nx_device=1
 +					if [ "$(config_n_get "$sid" mode)" = 1 ]; then
 +						local nx_node="$(config_n_get "$sid" node)"
++						local nx_route="$(config_n_get "$sid" novax_route)"
++						if [ "$nx_route" = all ] || [ "$nx_route" = split ]; then
++							[ "$nx_node" != default ] || nx_node="$NODE"
++							# A shunt can contain direct branches. Full mode
++							# only uses its explicit proxy default, never the shunt.
++							if [ "$nx_route" = all ] && [ "$(config_n_get "$nx_node" protocol)" = _shunt ]; then
++								nx_node="$(config_n_get "$nx_node" default_node)"
++							fi
++							case "$nx_node" in ''|_direct|_blackhole|default|direct|*[!a-zA-Z0-9_]*) nx_device=missing ;; esac
++							if [ "$nx_route" = all ]; then
++								case "$(config_n_get "$nx_node" protocol)" in
++									_urltest) : ;;
++									_*|'') nx_device=missing ;;
++								esac
++							fi
++						fi
 +						[ -n "$nx_node" ] && [ "$(config_get_type "$nx_node")" = nodes ] &&
 +						[ "$(config_n_get "$nx_node" type)" = sing-box ] &&
 +						[ "$(config_n_get "$nx_node" fakedns)" != 1 ] || nx_device=missing
@@ -306,8 +322,11 @@
 +			esac
  			has_enabled=1
  			eval $(uci -q show "${CONFIG}.${sid}" | cut -d'.' -sf 3-)
++			if [ "$nx_device" = 1 ] && [ "$mode" = 1 ]; then node="$nx_node"; fi
  
-@@ -1486,6 +1542,7 @@
+ 			log=${log:-0}
+ 			loglevel=${loglevel:-warn}
+@@ -1486,6 +1559,7 @@
  				source_list="any"
  			fi
  
@@ -315,7 +334,7 @@
  			local acl_path=${TMP_ACL_PATH}/$sid
  			mkdir -p ${acl_path}
  			[ -n "${source_list}" ] && printf "%b\n" "${source_list}" | sed '/^$/d' > ${acl_path}/source_list
-@@ -1515,7 +1572,7 @@
+@@ -1515,7 +1589,7 @@
  				use_default_dns=${use_default_dns:-direct}
  			fi
  
@@ -324,7 +343,7 @@
  				local GLOBAL_NODE=$(get_cache_var "ACL_GLOBAL_node")
  				[ -n "${GLOBAL_NODE}" ] && {
  					local GLOBAL_redir_port=$(get_cache_var "ACL_GLOBAL_redir_port")
-@@ -1569,6 +1626,7 @@
+@@ -1569,6 +1643,7 @@
  						use_shunt_rules=0
  						need_shunt_rules "$tcp_proxy_mode" "$udp_proxy_mode" "$tcp_no_redir_ports" "$udp_no_redir_ports" && use_shunt_rules=1
  						run_dns() {
@@ -332,7 +351,7 @@
  							local dns_fwd_port=$1
  							[ -z "$dns_fwd_port" ] && {
  								dns_port=$(get_new_port $(expr $dns_port + 1))
-@@ -1679,7 +1737,7 @@
+@@ -1679,7 +1754,7 @@
  							if [ "${type}" = "sing-box" ] || [ "${type}" = "xray" ]; then
  								config_file="acl/${node}_${redir_port}.json"
  								_extra_param="socks_address=127.0.0.1 socks_port=$socks_port"
@@ -341,7 +360,7 @@
  									dns_port=$(get_new_port $(expr $dns_port + 1))
  									_dns_port=$dns_port
  									dnsmasq_filter_proxy_ipv6=0
-@@ -1766,17 +1824,21 @@
+@@ -1766,17 +1841,21 @@
  		mkdir -p ${GLOBAL_ACL_PATH}
  		start_global || {
  			echolog "全局节点启动失败，停止服务。"
@@ -366,7 +385,7 @@
  	if [ "$ENABLED_DEFAULT_ACL" = 1 ] || [ "$ENABLED_ACLS" = 1 ]; then
  		bridge_nf_ipt=$(sysctl -e -n net.bridge.bridge-nf-call-iptables)
  		set_cache_var "bak_bridge_nf_ipt" "$bridge_nf_ipt"
-@@ -1789,6 +1851,7 @@
+@@ -1789,6 +1868,7 @@
  	fi
  
  	start_crontab "$1"
@@ -374,7 +393,7 @@
  	echolog "运行完成！\n"
  
  	[ "$ENABLED" = 1 ] && [ "$1" = "boot" ] && {
-@@ -1875,6 +1938,19 @@
+@@ -1875,6 +1955,19 @@
  		fi
  	}
  	ENABLED_ACLS=$(config_n_get @global[0] acl_enable 0)
@@ -394,7 +413,7 @@
  	set_cache_var ENABLED_DEFAULT_ACL $ENABLED_DEFAULT_ACL
  	set_cache_var ENABLED_ACLS $ENABLED_ACLS
  
-@@ -1985,6 +2061,13 @@
+@@ -1985,6 +2078,13 @@
  
  arg1=$1
  shift
